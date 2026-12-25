@@ -1,0 +1,32 @@
+[package]
+name = "hxauth"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../std"
+
+[lib]
+path = "src/lib.rs"
+test = false
+
+[[bin]]
+name = "hxlogin"
+path = "src/bin/hxlogin.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxauth"
+path = "src/bin/hxauth.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxpw"
+path = "src/bin/hxpw.rs"
+test = false
+bench = false
+
+[dependencies]
+hxposix = { path = "../posix" }

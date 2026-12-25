@@ -1,0 +1,16 @@
+[package]
+name = "hxtop"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../std"
+
+[[bin]]
+name = "hxtop"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxposix = { path = "../posix" }

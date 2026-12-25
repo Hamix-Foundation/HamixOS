@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hello Vulkan
+Comment=A spinning triangle drawn by Vulkan on the CPU (Mesa lavapipe)
+Exec=hello-vulkan
+Icon=hello-vulkan
+Terminal=false
+Categories=Graphics;
+Keywords=vulkan;lavapipe;demo;3d;

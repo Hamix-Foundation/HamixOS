@@ -1,0 +1,218 @@
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
+use hxdraw::Path;
+
+use crate::svg::{self, Layer};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icon {
+    pub name: Cow<'static, str>,
+    pub svg: Cow<'static, str>,
+}
+
+macro_rules! builtin {
+    ($constant:ident, $name:literal) => {
+        pub const $constant: Icon = Icon {
+            name: Cow::Borrowed($name),
+            svg: Cow::Borrowed(include_str!(concat!("../../icons/", $name, ".svg"))),
+        };
+    };
+}
+
+builtin!(LOGO, "hamixos");
+builtin!(CLOSE, "window-close");
+builtin!(NEW, "document-new");
+builtin!(SAVE, "document-save");
+builtin!(CHECK, "object-select");
+builtin!(LEAVE, "system-log-out");
+builtin!(SEARCH, "system-search");
+builtin!(APPLICATION, "application-default");
+builtin!(FOLDER, "folder");
+builtin!(FOLDER_NEW, "folder-new");
+builtin!(DOCUMENT, "text-x-generic");
+builtin!(DELETE, "edit-delete");
+builtin!(RENAME, "edit-rename");
+builtin!(OPEN, "document-open");
+builtin!(WALLPAPER, "image-x-generic");
+builtin!(THEME, "preferences-desktop-theme");
+builtin!(DESKTOP, "user-desktop");
+builtin!(ABOUT, "help-about");
+pub const TERMINAL: Icon = Icon {
+    name: Cow::Borrowed("nook-terminal"),
+    svg: Cow::Borrowed(include_str!("../../apps/terminal/data/nook-terminal.svg")),
+};
+pub const SETTINGS: Icon = Icon {
+    name: Cow::Borrowed("nook-settings"),
+    svg: Cow::Borrowed(include_str!("../../apps/settings/data/nook-settings.svg")),
+};
+builtin!(MAXIMIZE, "window-maximize");
+builtin!(MINIMIZE, "window-minimize");
+builtin!(RESTORE, "window-restore");
+builtin!(EXPAND, "pan-down");
+builtin!(NEXT_LEVEL, "pan-end");
+builtin!(COPY, "edit-copy");
+builtin!(CUT, "edit-cut");
+builtin!(PASTE, "edit-paste");
+builtin!(VOLUME, "audio-volume-high");
+builtin!(VOLUME_LOW, "audio-volume-low");
+builtin!(MUTED, "audio-volume-muted");
+builtin!(NETWORK, "network-wired");
+builtin!(OFFLINE, "network-offline");
+builtin!(BACK, "go-previous");
+builtin!(FORWARD, "go-next");
+builtin!(UP, "go-up");
+builtin!(HOME, "go-home");
+builtin!(REFRESH, "view-refresh");
+builtin!(MENU, "open-menu");
+pub const FILES: Icon = Icon {
+    name: Cow::Borrowed("nook-files"),
+    svg: Cow::Borrowed(include_str!("../../apps/files/data/nook-files.svg")),
+};
+
+pub const NOTEPAD: Icon = Icon {
+    name: Cow::Borrowed("nook-notepad"),
+    svg: Cow::Borrowed(include_str!("../../apps/notepad/data/nook-notepad.svg")),
+};
+
+pub const BUILTIN: [&Icon; 41] = [
+    &LOGO,
+    &CLOSE,
+    &NEW,
+    &SAVE,
+    &CHECK,
+    &LEAVE,
+    &SEARCH,
+    &APPLICATION,
+    &FOLDER,
+    &FOLDER_NEW,
+    &DOCUMENT,
+    &DELETE,
+    &RENAME,
+    &OPEN,
+    &WALLPAPER,
+    &THEME,
+    &DESKTOP,
+    &ABOUT,
+    &TERMINAL,
+    &SETTINGS,
+    &MAXIMIZE,
+    &MINIMIZE,
+    &RESTORE,
+    &EXPAND,
+    &NEXT_LEVEL,
+    &COPY,
+    &CUT,
+    &PASTE,
+    &VOLUME,
+    &VOLUME_LOW,
+    &MUTED,
+    &NETWORK,
+    &OFFLINE,
+    &BACK,
+    &FORWARD,
+    &UP,
+    &HOME,
+    &REFRESH,
+    &MENU,
+    &FILES,
+    &NOTEPAD,
+];
+
+pub fn builtin(name: &str) -> Option<Icon> {
+    BUILTIN.iter().find(|i| i.name == name).map(|&i| i.clone())
+}
+
+fn number(text: &[u8], at: &mut usize) -> Option<f32> {
+    while *at < text.len() && (text[*at] == b' ' || text[*at] == b',' || text[*at].is_ascii_whitespace()) {
+        *at += 1;
+    }
+    let start = *at;
+    if *at < text.len() && (text[*at] == b'-' || text[*at] == b'+') {
+        *at += 1;
+    }
+    let mut dot = false;
+    while *at < text.len() && (text[*at].is_ascii_digit() || (text[*at] == b'.' && !dot)) {
+        dot |= text[*at] == b'.';
+        *at += 1;
+    }
+    core::str::from_utf8(&text[start..*at]).ok()?.parse().ok()
+}
+
+fn starts_number(text: &[u8], at: usize) -> bool {
+    let mut i = at;
+    while i < text.len() && (text[i] == b',' || text[i].is_ascii_whitespace()) {
+        i += 1;
+    }
+    i < text.len() && (text[i].is_ascii_digit() || text[i] == b'-' || text[i] == b'.' || text[i] == b'+')
+}
+
+pub fn trace(path: &mut Path, data: &str) -> Option<()> {
+    let text = data.as_bytes();
+    let (mut at, mut command) = (0usize, b'M');
+    let (mut x, mut y, mut start) = (0.0f32, 0.0f32, (0.0f32, 0.0f32));
+    while at < text.len() {
+        if text[at] == b',' || text[at].is_ascii_whitespace() {
+            at += 1;
+            continue;
+        }
+        if text[at].is_ascii_alphabetic() {
+            command = text[at];
+            at += 1;
+        } else if !starts_number(text, at) {
+            return None;
+        }
+        let relative = command.is_ascii_lowercase();
+        let (bx, by) = if relative { (x, y) } else { (0.0, 0.0) };
+        match command.to_ascii_uppercase() {
+            b'M' => {
+                x = bx + number(text, &mut at)?;
+                y = by + number(text, &mut at)?;
+                path.move_to(x, y);
+                start = (x, y);
+                command = if relative { b'l' } else { b'L' };
+            }
+            b'L' => {
+                x = bx + number(text, &mut at)?;
+                y = by + number(text, &mut at)?;
+                path.line_to(x, y);
+            }
+            b'H' => {
+                x = bx + number(text, &mut at)?;
+                path.line_to(x, y);
+            }
+            b'V' => {
+                y = by + number(text, &mut at)?;
+                path.line_to(x, y);
+            }
+            b'Q' => {
+                let (cx, cy) = (bx + number(text, &mut at)?, by + number(text, &mut at)?);
+                x = bx + number(text, &mut at)?;
+                y = by + number(text, &mut at)?;
+                path.quad_to(cx, cy, x, y);
+            }
+            b'C' => {
+                let (ax, ay) = (bx + number(text, &mut at)?, by + number(text, &mut at)?);
+                let (cx, cy) = (bx + number(text, &mut at)?, by + number(text, &mut at)?);
+                x = bx + number(text, &mut at)?;
+                y = by + number(text, &mut at)?;
+                path.cubic_to(ax, ay, cx, cy, x, y);
+            }
+            b'Z' => {
+                path.close();
+                (x, y) = start;
+                if starts_number(text, at) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+pub fn render(icon: &Icon, size: u32) -> Vec<Layer> {
+    svg::render(&icon.svg, size)
+        .or_else(|_| svg::render(&APPLICATION.svg, size))
+        .unwrap_or_default()
+}

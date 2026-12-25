@@ -1,0 +1,53 @@
+{
+    "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+    "logo": {
+        "type": "builtin",
+        "source": "HamixOS",
+        "color": {
+            "1": "default",
+            "2": "light_black"
+        },
+        "padding": {
+            "top": 1,
+            "left": 2,
+            "right": 3
+        }
+    },
+    "display": {
+        "separator": "  ",
+        "key": {
+            "width": 11
+        },
+        "color": {
+            "keys": "light_blue",
+            "title": "default"
+        },
+        "bar": {
+            "width": 12
+        },
+        "percent": {
+            "type": 9
+        }
+    },
+    "modules": [
+        "break",
+        "title",
+        "separator",
+        { "type": "os", "key": "OS", "format": "{pretty-name} {arch}" },
+        { "type": "kernel", "key": "Kernel", "format": "MicroHX {release}" },
+        { "type": "uptime", "key": "Uptime" },
+        { "type": "processes", "key": "Processes" },
+        { "type": "initsystem", "key": "Init" },
+        { "type": "shell", "key": "Shell" },
+        { "type": "terminal", "key": "Terminal" },
+        { "type": "wm", "key": "Desktop" },
+        { "type": "cpu", "key": "CPU", "showPeCoreCount": true },
+        { "type": "cpuusage", "key": "CPU usage" },
+        { "type": "memory", "key": "Memory" },
+        { "type": "disk", "key": "Disk", "folders": "/" },
+        { "type": "localip", "key": "Local IP", "showIpv6": false, "compact": true, "defaultRouteOnly": false },
+        { "type": "locale", "key": "Locale" },
+        "break",
+        { "type": "colors", "symbol": "block" }
+    ]
+}

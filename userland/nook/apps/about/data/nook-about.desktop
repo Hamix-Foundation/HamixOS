@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=About HamixOS
+Comment=System version and architecture
+Exec=nook-about
+Icon=nook-about
+Terminal=false
+Categories=System;
+Keywords=version;system;information;

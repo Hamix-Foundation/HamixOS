@@ -1,0 +1,13 @@
+diff --git a/main.c b/main.c
+index 4b162a3..2d792b3 100644
+--- a/main.c
++++ b/main.c
+@@ -6,7 +6,7 @@
+ #include <unistd.h>
+ #include <wayland-client.h>
+ #include <wayland-client-protocol.h>
+-#include <linux/input-event-codes.h>
++#define BTN_LEFT 0x110
+ 
+ #include "cat.h"
+ #include "shm.h"

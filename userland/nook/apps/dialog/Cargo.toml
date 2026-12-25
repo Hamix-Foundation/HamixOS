@@ -1,0 +1,22 @@
+[package]
+name = "nook-dialog"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "nook-dialog"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "hamixos")'.dependencies]
+hxproto = { path = "../../../proto" }
+hxdraw = { path = "../../../draw" }
+hxdisplay = { path = "../../../servers/display" }
+hxrt = { path = "../../../rt" }
+nook-ui-framework = { path = "../../ui" }
+
+[lints]
+workspace = true

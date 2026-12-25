@@ -1,0 +1,21 @@
+[package]
+name = "clicker"
+version = "1.0.0"
+edition.workspace = true
+publish = false
+description = "Spark: click to gather sparks, buy helpers, watch the number grow"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "clicker"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "hamixos")'.dependencies]
+hxdisplay = { path = "../../userland/servers/display" }
+hxrt = { path = "../../userland/rt" }
+nook-ui-framework = { path = "../../userland/nook/ui" }
+
+[lints]
+workspace = true

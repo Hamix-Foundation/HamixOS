@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src, clippy, rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: cargo xtask check
+      - run: cargo xtask model
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64, riscv64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y lld llvm qemu-system-x86 qemu-system-arm qemu-system-misc opensbi ovmf qemu-efi-aarch64 qemu-efi-riscv64 dosfstools mtools
+      - run: cargo xtask test --arch ${{ matrix.arch }}
+      - run: cargo xtask test --arch ${{ matrix.arch }} --release
+      - run: cargo xtask test --arch ${{ matrix.arch }} --config compact
+      - run: cargo xtask test --arch ${{ matrix.arch }} --config coverage
+      - run: cargo xtask test --arch ${{ matrix.arch }} --release --config production
+      - run: cargo xtask test --arch ${{ matrix.arch }} --boot hxboot
+      - run: cargo xtask test --arch ${{ matrix.arch }} --boot hxboot --chainload --smp 1
+      - run: cargo xtask system --arch ${{ matrix.arch }}
+      - run: cargo xtask panic-screen --arch ${{ matrix.arch }}
+      - run: cargo xtask boot-screen --arch ${{ matrix.arch }}
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask system --arch aarch64 -- -M gic-version=2
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask system --arch riscv64 -- -M aia=none
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask test --arch aarch64 --boot hxboot --acpi -- -M gic-version=3
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 --boot hxboot --acpi
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 -- -M aia=aplic
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 -- -M aia=aplic-imsic
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 --boot hxboot --acpi -- -M aia=aplic-imsic
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --disk nvme
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --disk sata
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --ps2
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --net e1000
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --net e1000e
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --net igb
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask system --arch x86_64 --usb ehci
+      - run: cargo xtask test --arch ${{ matrix.arch }} --boot iso --smp 1
+      - run: cargo xtask test --arch ${{ matrix.arch }} --boot iso-usb --smp 1
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask test --arch x86_64 --boot iso-bios --smp 1
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask test --arch x86_64 --boot iso-bios-usb --smp 1
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask test --arch x86_64 --boot bios
+      - if: matrix.arch == 'x86_64'
+        run: MICROHX_BIOS_FAT=16 cargo xtask test --arch x86_64 --boot bios --smp 1 -- -M pc
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask test --arch x86_64 -- -cpu max,la57=off
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask test --arch aarch64 -- -cpu max,lpa2=off
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask test --arch aarch64 -- -M gic-version=3
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 -- -cpu rv64,sv57=false
+      - if: matrix.arch == 'riscv64'
+        run: cargo xtask test --arch riscv64 -- -cpu rv64,sv57=false,sv48=false
+      - if: matrix.arch == 'x86_64'
+        run: cargo xtask test --arch x86_64 --cmdline kpti=on
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask test --arch aarch64 --cmdline kpti=on
+      - if: matrix.arch == 'aarch64'
+        run: cargo xtask test --arch aarch64 --cmdline kpti=on -- -cpu cortex-a72
+      - run: cargo xtask test --arch ${{ matrix.arch }} --smp 1 --cmdline nokaslr
+      - run: cargo xtask test --arch ${{ matrix.arch }} --smp 1 --cmdline fpu=lazy
+      - run: cargo xtask test --arch ${{ matrix.arch }} --cmdline fpu=eager
+      - run: cargo xtask test --arch ${{ matrix.arch }} --smp 1 --cmdline spectre=on
+      - run: cargo xtask test --arch ${{ matrix.arch }} --gdbstub

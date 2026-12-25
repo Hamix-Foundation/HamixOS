@@ -1,0 +1,31 @@
+[package]
+name = "hxdisplay"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "hxdisplay"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxdisplay-test"
+path = "test/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdraw = { path = "../../draw" }
+hxgpu = { path = "../gpu" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

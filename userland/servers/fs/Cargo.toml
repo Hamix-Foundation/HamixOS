@@ -1,0 +1,20 @@
+[package]
+name = "hxfs"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxfs"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxfs-volume = { path = "../../fs" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

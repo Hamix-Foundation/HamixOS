@@ -1,0 +1,25 @@
+diff --git a/src/render/gpu/shaders/scene.wgsl b/src/render/gpu/shaders/scene.wgsl
+index 9739d35..ea30e7e 100644
+--- a/src/render/gpu/shaders/scene.wgsl
++++ b/src/render/gpu/shaders/scene.wgsl
+@@ -36,8 +36,8 @@ struct VIn {
+ struct VOut {
+     @builtin(position) clip: vec4<f32>,
+     @location(0) uv: vec2<f32>,
+-    @location(1) tex: vec4<f32>,
+-    @location(2) light: f32,
++    @location(1) @interpolate(flat) tex: vec4<f32>,
++    @location(2) @interpolate(flat) light: f32,
+     @location(3) flags: u32,
+     @location(4) world: vec3<f32>,
+ };
+@@ -90,7 +90,8 @@ fn atlas_texel(uv: vec2<f32>, info: vec4<f32>, flags: u32) -> vec2<u32> {
+     } else {
+         t.y = clamp(t.y, 0.0, info.w - 1.0);
+     }
+-    let p = vec2<i32>(floor(t)) + vec2<i32>(i32(info.x), i32(info.y));
++    let inside = clamp(vec2<i32>(floor(t)), vec2<i32>(0), vec2<i32>(info.zw) - vec2<i32>(1));
++    let p = inside + vec2<i32>(i32(info.x), i32(info.y));
+     return textureLoad(atlas, p, 0).rg;
+ }
+ 

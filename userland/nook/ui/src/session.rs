@@ -1,0 +1,194 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use hxproto::proc::{self, ANY_CHILD, Exit, LAUNCH_BYTES, SAME_GROUP, STAGE_BYTES};
+use hxproto::{Bytes, Cap, vfs};
+use hxrt::ipc::{Endpoint, Notification};
+use hxrt::sys::abi::CPtr;
+
+use crate::app::{read_file, vfs_root};
+
+const PASSWD: &str = "/etc/passwd";
+const DEFAULT_SHELL: &str = "/bin/hxsh";
+const ROOT_PATH: &str = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin";
+const USER_PATH: &str = "/bin:/usr/bin:/usr/local/bin";
+const RUNTIME_BASE: &str = "/tmp/runtime-";
+const RUNTIME_MODE: u16 = 0o700;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub uid: u32,
+    pub name: String,
+    pub home: String,
+    pub shell: String,
+}
+
+#[derive(Debug)]
+pub enum SpawnError {
+    TooLong,
+    Stage(proc::Error),
+    Spawn(proc::Error),
+}
+
+impl core::fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "command too long"),
+            Self::Stage(e) | Self::Spawn(e) => write!(f, "spawn failed: {e:?}"),
+        }
+    }
+}
+
+pub struct Launch<'a> {
+    pub path: &'a str,
+    pub argv: &'a [String],
+    pub environment: &'a [String],
+    pub directory: Option<&'a str>,
+    pub stdio: [Option<CPtr>; 3],
+}
+
+pub struct Child {
+    pub pid: u64,
+    lent: Option<vfs::Client>,
+}
+
+fn account_line(line: &str, uid: u32) -> Option<Account> {
+    let fields: Vec<&str> = line.split(':').collect();
+    let [name, _, id, _, _, home, shell] = fields.as_slice() else {
+        return None;
+    };
+    (id.parse::<u32>().ok()? == uid).then(|| Account {
+        uid,
+        name: String::from(*name),
+        home: String::from(*home),
+        shell: match shell.is_empty() {
+            true => String::from(DEFAULT_SHELL),
+            false => String::from(*shell),
+        },
+    })
+}
+
+fn set(environment: &mut Vec<String>, key: &str, value: &str, replace: bool) {
+    let prefix = format!("{key}=");
+    let present = environment.iter().position(|e| e.starts_with(&prefix));
+    match (present, replace) {
+        (Some(_), false) => {}
+        (Some(i), true) => environment[i] = format!("{prefix}{value}"),
+        (None, _) => environment.push(format!("{prefix}{value}")),
+    }
+}
+
+pub struct Session {
+    proc: proc::Client,
+}
+
+impl Session {
+    pub fn connect() -> Option<Self> {
+        let proc = proc::Client::connect(Endpoint(hxrt::start_info()?.parent)).ok()?;
+        Some(Self { proc })
+    }
+
+    pub fn account(&self) -> Option<Account> {
+        let uid = self.proc.credentials().ok()?.uid;
+        read_file(PASSWD)?.lines().find_map(|line| account_line(line, uid))
+    }
+
+    pub const WAYLAND_DISPLAY: &'static str = "wayland-0";
+
+    pub fn runtime_dir(&self) -> Option<String> {
+        let uid = self.proc.credentials().ok()?.uid;
+        Some(format!("{RUNTIME_BASE}{uid}"))
+    }
+
+    pub fn prepare_runtime(&self) -> Option<String> {
+        let path = self.runtime_dir()?;
+        let wire = Bytes::<{ vfs::PATH_BYTES }>::from_slice(path.as_bytes())?;
+        match vfs_root()?.make_dir(wire, RUNTIME_MODE) {
+            Ok(()) | Err(vfs::Error::Exists) => Some(path),
+            Err(_) => None,
+        }
+    }
+
+    pub fn environment(&self, overrides: &[(&str, &str)]) -> Vec<String> {
+        let mut environment: Vec<String> = hxrt::environment()
+            .filter_map(|e| core::str::from_utf8(e).ok())
+            .filter(|e| e.contains('='))
+            .map(String::from)
+            .collect();
+        let account = self.account();
+        if let Some(a) = &account {
+            set(&mut environment, "HOME", &a.home, false);
+            set(&mut environment, "SHELL", &a.shell, false);
+            set(&mut environment, "USER", &a.name, false);
+            set(&mut environment, "LOGNAME", &a.name, false);
+        }
+        let path = match account.map(|a| a.uid) {
+            Some(0) => ROOT_PATH,
+            _ => USER_PATH,
+        };
+        set(&mut environment, "PATH", path, false);
+        if let Some(runtime) = self.runtime_dir() {
+            set(&mut environment, "XDG_RUNTIME_DIR", &runtime, false);
+        }
+        set(&mut environment, "WAYLAND_DISPLAY", Self::WAYLAND_DISPLAY, false);
+        for (key, value) in overrides {
+            set(&mut environment, key, value, true);
+        }
+        environment
+    }
+
+    pub fn spawn(&self, launch: &Launch) -> Result<Child, SpawnError> {
+        let mut staged = Vec::new();
+        let path = core::iter::once(launch.path);
+        let entries = launch.argv.iter().chain(launch.environment);
+        for entry in path.chain(entries.map(AsRef::as_ref)) {
+            staged.extend_from_slice(entry.as_bytes());
+            staged.push(0);
+        }
+        if staged.len() > LAUNCH_BYTES {
+            return Err(SpawnError::TooLong);
+        }
+        for (i, part) in staged.chunks(STAGE_BYTES).enumerate() {
+            let part = Bytes::from_slice(part).ok_or(SpawnError::TooLong)?;
+            self.proc.stage(part, i == 0).map_err(SpawnError::Stage)?;
+        }
+        let directory = launch
+            .directory
+            .and_then(|d| vfs_root()?.open_path(d, vfs::SEARCH | vfs::DIRECTORY, 0).ok());
+        if let Some(d) = &directory {
+            self.proc
+                .stage_directory(Cap::Slot(d.endpoint().0))
+                .map_err(SpawnError::Stage)?;
+        }
+        let stdio = launch.stdio.map(|s| s.map(Cap::Slot));
+        let argc = launch.argv.len() as u32;
+        match self.proc.launch(stdio, SAME_GROUP, argc) {
+            Ok(pid) => Ok(Child { pid, lent: directory }),
+            Err(e) => {
+                if let Some(d) = directory {
+                    let _ = d.release();
+                }
+                Err(SpawnError::Spawn(e))
+            }
+        }
+    }
+
+    pub fn watch(&self, waker: Notification) -> bool {
+        self.proc.notify(Cap::Slot(waker.0)).is_ok()
+    }
+
+    pub fn reap(&self, children: &mut Vec<Child>) -> Vec<Exit> {
+        let mut exits = Vec::new();
+        while let Ok(Some(exit)) = self.proc.wait(ANY_CHILD) {
+            if let Some(i) = children.iter().position(|c| c.pid == exit.pid) {
+                let child = children.swap_remove(i);
+                if let Some(lent) = child.lent {
+                    let _ = lent.release();
+                }
+            }
+            exits.push(exit);
+        }
+        exits
+    }
+}

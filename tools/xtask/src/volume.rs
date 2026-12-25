@@ -1,0 +1,171 @@
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hxfs_volume::{BLOCK, Disk, DiskError, FsError, Identity, Kind, LABEL_BYTES, Owner, ROOT, Time, Volume};
+
+use crate::root;
+
+const MIB: u64 = 1 << 20;
+const RUN_MIB: u64 = 1024;
+const TEST_MIB: u64 = 64;
+const RUN_LABEL: &str = "hamixos";
+const TEST_LABEL: &str = "system-test";
+const HOST_FILE: (&str, &[u8]) = ("from-host", b"written by the host\n");
+const GUEST_FILES: [(&str, &[u8]); 2] = [
+    ("from-guest", b"written by hamixos\n"),
+    ("tree/renamed", b"written by the host\nand by hamixos\n"),
+];
+const LARGE_FILE: &str = "tree/large";
+
+struct Image(File, u64);
+
+impl Image {
+    fn open(path: &Path) -> Result<Self, String> {
+        let named = |e| format!("{}: {e}", path.display());
+        let file = OpenOptions::new().read(true).write(true).open(path).map_err(named)?;
+        let blocks = file.metadata().map_err(named)?.len() / BLOCK as u64;
+        Ok(Self(file, blocks))
+    }
+
+    fn create(path: &Path, bytes: u64) -> Result<Self, String> {
+        let named = |e| format!("{}: {e}", path.display());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(named)?;
+        }
+        File::create(path).and_then(|f| f.set_len(bytes)).map_err(named)?;
+        Self::open(path)
+    }
+}
+
+impl Disk for Image {
+    fn blocks(&self) -> u64 {
+        self.1
+    }
+
+    fn read(&mut self, first: u64, out: &mut [u8]) -> Result<(), DiskError> {
+        self.0
+            .read_exact_at(out, first.checked_mul(BLOCK as u64).ok_or(DiskError::OutOfRange)?)
+            .map_err(|_| DiskError::Io)
+    }
+
+    fn write(&mut self, first: u64, data: &[u8]) -> Result<(), DiskError> {
+        self.0
+            .write_all_at(data, first * BLOCK as u64)
+            .map_err(|_| DiskError::Io)
+    }
+
+    fn flush(&mut self) -> Result<(), DiskError> {
+        self.0.sync_data().map_err(|_| DiskError::Io)
+    }
+}
+
+fn failure(e: FsError) -> String {
+    format!("hxfs volume: {e:?}")
+}
+
+fn now() -> Time {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Time {
+        seconds: since.as_secs() as i64,
+        nanos: since.subsec_nanos(),
+    }
+}
+
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut out = [0; N];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut out))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(out)
+}
+
+fn format(path: &Path, mebibytes: u64, name: &str) -> Result<Volume<Image>, String> {
+    let mut label = [0; LABEL_BYTES];
+    label
+        .get_mut(..name.len())
+        .ok_or("the label is longer than 32 bytes")?
+        .copy_from_slice(name.as_bytes());
+    let identity = Identity {
+        uuid: random()?,
+        hash_key: random()?,
+        label,
+    };
+    let bytes = mebibytes.checked_mul(MIB).ok_or("the volume is too large")?;
+    Volume::format(Image::create(path, bytes)?, identity, now()).map_err(failure)
+}
+
+fn check(path: &Path) -> Result<Volume<Image>, String> {
+    let mut volume = Volume::mount(Image::open(path)?).map_err(failure)?;
+    let report = volume.check().map_err(failure)?;
+    println!(
+        "{}: {:?}, generation {}, {} files, {} nodes, {} data blocks, {} healed",
+        path.display(),
+        volume.identity().label_text(),
+        volume.generation(),
+        report.files,
+        report.nodes,
+        report.data_blocks,
+        report.healed
+    );
+    match report.is_clean() {
+        true => Ok(volume),
+        false => Err(format!("{} is damaged: {report:#?}", path.display())),
+    }
+}
+
+pub fn for_run() -> Result<PathBuf, String> {
+    let path = root().join("target/system/hxfs.img");
+    if !path.exists() {
+        format(&path, RUN_MIB, RUN_LABEL)?;
+    }
+    Ok(path)
+}
+
+pub fn for_test(path: &Path) -> Result<(), String> {
+    let mut volume = format(path, TEST_MIB, TEST_LABEL)?;
+    let (name, data) = HOST_FILE;
+    volume
+        .create(ROOT, name.as_bytes(), Kind::File, 0o644, Owner::default())
+        .and_then(|id| volume.write(id, 0, data))
+        .and_then(|_| volume.commit())
+        .map_err(failure)
+}
+
+fn read(volume: &mut Volume<Image>, path: &str) -> Result<Vec<u8>, String> {
+    let node = path
+        .split('/')
+        .try_fold(ROOT, |dir, name| volume.lookup(dir, name.as_bytes()));
+    let named = |e| format!("{path} on the volume: {e:?}");
+    let node = node.map_err(named)?;
+    let mut data = vec![0; volume.inode(node).map_err(named)?.size as usize];
+    volume.read(node, 0, &mut data).map_err(named)?;
+    Ok(data)
+}
+
+pub fn verify_test(path: &Path, large: &[u8]) -> Result<(), String> {
+    let mut volume = check(path)?;
+    let expected = GUEST_FILES.into_iter().chain([(LARGE_FILE, large)]);
+    for (name, data) in expected {
+        if read(&mut volume, name)? != data {
+            return Err(format!("{name} on the volume differs from what the guest wrote"));
+        }
+    }
+    Ok(())
+}
+
+pub fn command(args: &[String]) -> Result<(), String> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["create", path, mebibytes, label @ ..] if label.len() <= 1 => {
+            if Path::new(path).exists() {
+                return Err(format!("{path} already exists"));
+            }
+            let mebibytes = mebibytes.parse().map_err(|_| "the size must be a number of MiB")?;
+            format(Path::new(path), mebibytes, label.first().unwrap_or(&RUN_LABEL)).map(drop)
+        }
+        ["check", path] => check(Path::new(path)).map(drop),
+        _ => Err("volume: -- create <file> <MiB> [label] | -- check <file>".into()),
+    }
+}

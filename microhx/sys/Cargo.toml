@@ -1,0 +1,15 @@
+[package]
+name = "microhx-sys"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+microhx-abi = { path = "../abi" }
+
+[lints]
+workspace = true

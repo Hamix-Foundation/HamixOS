@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spark
+Comment=Click to gather sparks and buy helpers
+Exec=clicker
+Icon=clicker
+Terminal=false
+Categories=Game;
+Keywords=game;clicker;idle;

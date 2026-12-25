@@ -1,0 +1,52 @@
+diff --git a/src/sdl2/raw_window_handle.rs b/src/sdl2/raw_window_handle.rs
+index 7ed209a..3867361 100644
+--- a/src/sdl2/raw_window_handle.rs
++++ b/src/sdl2/raw_window_handle.rs
+@@ -77,6 +77,7 @@ impl HasWindowHandle for Window {
+                 target_os = "freebsd",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
++                target_os = "hamixos",
+             ))]
+             SDL_SYSWM_WAYLAND => {
+                 use self::raw_window_handle::WaylandWindowHandle;
+@@ -100,6 +101,7 @@ impl HasWindowHandle for Window {
+                 target_os = "freebsd",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
++                target_os = "hamixos",
+             ))]
+             SDL_SYSWM_X11 => {
+                 use self::raw_window_handle::XlibWindowHandle;
+@@ -223,6 +225,7 @@ impl HasDisplayHandle for Window {
+                 target_os = "freebsd",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
++                target_os = "hamixos",
+             ))]
+             SDL_SYSWM_WAYLAND => {
+                 use self::raw_window_handle::WaylandDisplayHandle;
+@@ -245,6 +248,7 @@ impl HasDisplayHandle for Window {
+                 target_os = "freebsd",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
++                target_os = "hamixos",
+             ))]
+             SDL_SYSWM_X11 => {
+                 use self::raw_window_handle::XlibDisplayHandle;
+@@ -351,6 +355,7 @@ pub struct SDL_SysWMinfo {
+         target_os = "freebsd",
+         target_os = "netbsd",
+         target_os = "openbsd",
++        target_os = "hamixos",
+     ))]
+     pub info: linux::LinuxSysWMinfo,
+ 
+@@ -440,6 +445,7 @@ pub mod windows {
+     target_os = "freebsd",
+     target_os = "netbsd",
+     target_os = "openbsd",
++    target_os = "hamixos",
+ ))]
+ pub mod linux {
+     #[repr(C)]

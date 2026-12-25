@@ -1,0 +1,15 @@
+[package]
+name = "hxstd-test"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxstd-test"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxlibc-link = { path = "../link" }

@@ -1,0 +1,37 @@
+use crate::Cap;
+
+pub const MAX_CLIENTS: usize = 4;
+pub const BYTES_PER_PIXEL: u32 = 4;
+
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Mode {
+        pub width: u32,
+        pub height: u32,
+        pub format: u32,
+    }
+}
+
+crate::protocol! {
+    name "hxgpu";
+    version (1, 0);
+    errors {
+        NoMemory = 1,
+        NoOutput = 2,
+        TooManyClients = 3,
+        NotAttached = 4,
+        NotActive = 5,
+        OutOfRange = 6,
+    }
+    messages {
+        16 outputs() -> u8;
+        17 mode(output: u8) -> Mode;
+        18 attach(output: u8) -> u32;
+        19 page(output: u8, index: u32) -> Cap;
+        20 present(output: u8) -> ();
+        21 flush(output: u8, x: u32, y: u32, width: u32, height: u32) -> ();
+        22 notify(output: u8, signal: Cap) -> ();
+        23 active(output: u8) -> bool;
+        24 detach(output: u8) -> ();
+    }
+}

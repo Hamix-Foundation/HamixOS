@@ -1,0 +1,28 @@
+[package]
+name = "hxroot"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxroot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxroot-test"
+path = "selftest/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxabi = { path = "../../abi" }
+hxproto = { path = "../../proto" }
+hxspawn = { path = "../../spawn" }
+hxrt = { path = "../../rt" }
+microhx-boot = { path = "../../../microhx/boot" }
+
+[lints]
+workspace = true

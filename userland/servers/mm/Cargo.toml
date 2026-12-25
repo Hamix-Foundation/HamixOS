@@ -1,0 +1,25 @@
+[package]
+name = "hxmm"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxmm"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxmm-test"
+path = "selftest/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

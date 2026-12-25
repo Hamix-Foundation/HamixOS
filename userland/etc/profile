@@ -1,0 +1,8 @@
+PATH=/bin:/usr/bin:/usr/local/bin
+export PATH
+if [ "$(id -u)" -eq 0 ]; then
+	PS1='hx# '
+else
+	PS1='hx$ '
+fi
+echo "HamixOS $(uname -r) on MicroHX. Type 'help' for the shell's commands."

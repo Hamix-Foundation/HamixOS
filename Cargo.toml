@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["microhx/kernel", "microhx/abi", "microhx/boot", "microhx/sys", "microhx/selftest", "microhx/model", "boot/hxboot", "userland/abi", "userland/font", "userland/keymap", "userland/tty", "userland/draw", "userland/nook/ui", "userland/nook/shell",
+    "userland/nook/apps/notepad", "userland/nook/apps/files", "userland/nook/apps/dialog", "userland/nook/apps/settings", "userland/nook/apps/about", "userland/nook/apps/terminal", "packages/clicker", "userland/regex", "userland/net/ip", "userland/crypt", "userland/sign", "userland/pantry-format", "userland/fs", "userland/math", "userland/drivers/hid", "userland/drivers/nic", "userland/drivers/usbhost", "userland/heap", "userland/mem", "userland/rt", "userland/proto", "userland/spawn", "userland/servers/root", "userland/servers/mm", "userland/servers/proc", "userland/servers/vfs", "userland/init", "userland/init/services", "userland/drivers/lib", "userland/drivers/input", "userland/drivers/usb", "userland/drivers/blk", "userland/servers/fs", "userland/servers/con", "userland/servers/gpu", "userland/servers/display", "userland/servers/wayland", "userland/servers/wayland/wire", "userland/servers/time", "userland/servers/dev", "userland/servers/net",
+    "userland/servers/audio", "userland/libc", "userland/libc/crt", "tools/xtask"]
+default-members = ["microhx/kernel", "microhx/abi", "microhx/boot", "microhx/sys", "microhx/selftest", "microhx/model", "boot/hxboot", "userland/abi", "userland/font", "userland/keymap", "userland/tty", "userland/draw", "userland/nook/ui", "userland/nook/shell",
+    "userland/nook/apps/notepad", "userland/nook/apps/files", "userland/nook/apps/dialog", "userland/nook/apps/settings", "userland/nook/apps/about", "userland/nook/apps/terminal", "packages/clicker", "userland/regex", "userland/net/ip", "userland/crypt", "userland/sign", "userland/pantry-format", "userland/fs", "userland/math", "userland/drivers/hid", "userland/drivers/nic", "userland/drivers/usbhost", "userland/heap", "userland/mem", "userland/rt", "userland/proto", "userland/spawn", "userland/servers/root", "userland/servers/mm", "userland/servers/proc", "userland/servers/vfs", "userland/init", "userland/init/services", "userland/drivers/lib", "userland/drivers/input", "userland/drivers/usb", "userland/drivers/blk", "userland/servers/fs", "userland/servers/con", "userland/servers/gpu", "userland/servers/display", "userland/servers/wayland", "userland/servers/wayland/wire", "userland/servers/time", "userland/servers/dev", "userland/servers/net",
+    "userland/servers/audio", "userland/libc", "userland/libc/crt", "tools/xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("hamixos"))'] }
+
+[workspace.lints.clippy]
+not_unsafe_ptr_arg_deref = "allow"
+missing_safety_doc = "allow"
+too_many_arguments = "allow"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.dev.package.microhx]
+opt-level = 3
+
+[profile.dev.package.hxrt]
+opt-level = 3
+
+[profile.dev.package.hxspawn]
+opt-level = 3
+
+[profile.dev.package.hxproto]
+opt-level = 3
+
+[profile.dev.package.hxproc]
+opt-level = 3
+
+[profile.dev.package.hxvfs]
+opt-level = 3
+
+[profile.dev.package.hxlibc]
+opt-level = 3
+
+[profile.dev.package.hxmem]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.hxheap]
+opt-level = 3
+
+[profile.dev.package.hxdraw]
+opt-level = 3
+
+[profile.dev.package.hxfont]
+opt-level = 3
+
+[profile.dev.package.nook-ui-framework]
+opt-level = 3
+
+[profile.dev.package.hxwayland]
+opt-level = 3
+
+[profile.dev.package.hxdisplay]
+opt-level = 3
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = true

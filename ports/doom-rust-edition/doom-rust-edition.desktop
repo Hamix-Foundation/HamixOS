@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Doom Rust Edition
+Comment=Doom rewritten in Rust, with the SDL2 software and the wgpu Vulkan renderer
+Exec=doom-rust-edition
+Icon=doom-rust-edition
+Terminal=false
+Categories=Game;
+Keywords=doom;game;shooter;fps;

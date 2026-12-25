@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hello Wayland
+Comment=The smallest Wayland client: a cat in a window
+Exec=hello-wayland
+Icon=hello-wayland
+Terminal=false
+Categories=Utility;
+Keywords=wayland;demo;cat;

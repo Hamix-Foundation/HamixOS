@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=Use the command line
+Exec=nook-terminal
+Icon=nook-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;console;command;prompt;

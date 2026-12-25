@@ -1,0 +1,20 @@
+[package]
+name = "hxcrt"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "c"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+test = false
+bench = false
+
+[dependencies]
+hxlibc = { path = ".." }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "hxdev"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxdev"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxdev-probe"
+path = "probe/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdriver = { path = "../../drivers/lib" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

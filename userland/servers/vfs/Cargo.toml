@@ -1,0 +1,26 @@
+[package]
+name = "hxvfs"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxvfs"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxvfs-test"
+path = "selftest/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+hxtty = { path = "../../tty" }
+
+[lints]
+workspace = true

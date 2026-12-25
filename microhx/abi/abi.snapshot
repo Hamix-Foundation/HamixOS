@@ -1,0 +1,343 @@
+version 2.20
+syscall 1 Call
+syscall 2 Send
+syscall 3 NbSend
+syscall 4 Recv
+syscall 5 NbRecv
+syscall 6 ReplyRecv
+syscall 7 Wait
+syscall 8 NbWait
+syscall 9 Yield
+syscall 32 DebugPutChar debug
+syscall 33 DebugHalt debug
+syscall 34 DebugLogRead debug
+syscall 35 DebugClock debug
+syscall 36 DebugCounters debug
+syscall 37 DebugTraceControl debug
+syscall 38 DebugTraceRead debug
+syscall 39 DebugCoverage debug
+syscall 40 DebugIdle debug
+syscall 41 DebugPutString debug
+label 1 UntypedRetype
+label 2 TcbConfigure
+label 3 TcbSetPriority
+label 4 TcbSetSpace
+label 5 TcbSetIpcBuffer
+label 6 TcbWriteRegisters
+label 7 TcbReadRegisters
+label 8 TcbResume
+label 9 TcbSuspend
+label 10 TcbBindNotification
+label 11 TcbUnbindNotification
+label 12 TcbSetTlsBase
+label 13 TcbSetVectorState
+label 14 TcbSetSchedParams
+label 15 TcbSetTimeoutEndpoint
+label 16 CNodeCopy
+label 17 CNodeMint
+label 18 CNodeMove
+label 19 CNodeMutate
+label 20 CNodeDelete
+label 21 CNodeRevoke
+label 22 CNodeRotate
+label 23 TcbRedirect
+label 24 TcbSetHeld
+label 25 CNodeDescribe
+label 26 CNodeCopyRange
+label 27 CNodeDeleteRange
+label 28 CNodeMapFrames
+label 29 CNodeUnmapFrames
+label 30 CNodeSameObject
+label 32 PageTableMap
+label 33 PageTableUnmap
+label 34 FrameMap
+label 35 FrameUnmap
+label 36 FrameGetAddress
+label 37 AsidControlMakePool
+label 38 AsidPoolAssign
+label 39 FrameMapIo
+label 40 FrameMapReply
+label 48 IrqControlGet
+label 49 IrqHandlerAck
+label 50 IrqHandlerSetNotification
+label 51 IrqHandlerClear
+label 52 IrqControlGetMsi
+label 64 SchedControlConfigure
+label 65 SchedContextBind
+label 66 SchedContextUnbind
+label 67 SchedContextUnbindObject
+label 68 SchedContextConsumed
+label 69 SchedContextYieldTo
+label 70 SchedContextTotal
+label 71 SchedControlIdleTime
+label 72 SchedContextSetAccount
+label 80 IoPortControlIssue
+label 81 IoPortIn8
+label 82 IoPortIn16
+label 83 IoPortIn32
+label 84 IoPortOut8
+label 85 IoPortOut16
+label 86 IoPortOut32
+label 96 DomainSetSet
+label 97 DomainSetSchedule
+label 112 IoSpaceControlIssue
+label 113 IoSpaceControlFault
+label 114 IoDeviceAttach
+label 115 IoDeviceDetach
+label 116 IoPageTableMap
+label 117 IoPageTableUnmap
+label 128 VcpuSetSpace
+label 129 VcpuWriteRegisters
+label 130 VcpuReadRegisters
+label 131 VcpuRun
+label 132 PageTableMapGuest
+label 133 FrameMapGuest
+label 144 PlatformControlReset
+label 145 PlatformControlPowerOff
+label 146 PlatformControlReleaseConsole
+label 147 PlatformControlReleaseScreen
+label 160 TimerSetNotification
+label 161 TimerArm
+label 162 TimerCancel
+label 163 TimerRead
+error 0 Ok
+error 1 InvalidArgument
+error 2 InvalidCapability
+error 3 IllegalOperation
+error 4 RangeError
+error 5 AlignmentError
+error 6 FailedLookup
+error 7 TruncatedMessage
+error 8 DeleteFirst
+error 9 RevokeFirst
+error 10 NotEnoughMemory
+error 11 Interrupted
+object 0 Untyped variable
+object 1 Tcb bits 11
+object 2 Endpoint bits 5
+object 3 Notification bits 6
+object 4 CNode variable
+object 5 Reply bits 5
+object 6 SmallFrame bits 12
+object 7 LargeFrame bits 21
+object 8 HugeFrame bits 30
+object 9 PageTable bits 12
+object 10 VSpace bits 12
+object 11 SchedContext bits 8
+object 12 IoSpace bits 14
+object 13 IoPageTable bits 12
+object 14 Vcpu bits 14
+object 15 GuestSpace bits 14
+object 16 Timer bits 7
+capability 0 Empty
+capability 1 Untyped
+capability 2 Endpoint
+capability 3 Notification
+capability 4 Reply
+capability 5 CNode
+capability 6 Tcb
+capability 7 Frame
+capability 8 PageTable
+capability 9 SchedContext
+capability 10 Timer
+capability 11 Other
+trace 1 Syscall
+trace 2 Fastpath
+trace 3 Switch
+trace 4 Interrupt
+trace 5 Fault
+trace 6 Idle
+trace 7 Preempt
+slot SLOT_NULL 0
+slot SLOT_TCB 1
+slot SLOT_CNODE 2
+slot SLOT_VSPACE 3
+slot SLOT_IRQ_CONTROL 4
+slot SLOT_ASID_CONTROL 5
+slot SLOT_ASID_POOL 6
+slot SLOT_IPC_BUFFER 7
+slot SLOT_BOOTINFO_FRAME 8
+slot SLOT_SCHED_CONTEXT 9
+slot SLOT_IO_PORT_CONTROL 10
+slot SLOT_DOMAIN_SET 11
+slot SLOT_IO_SPACE_CONTROL 12
+slot SLOT_FIRST_FREE_FIXED 13
+const MAX_UNTYPEDS 240
+const MAX_CPUS 16
+const BOOTINFO_MAGIC 6504695733097221967
+const MSG_MAX_LENGTH 120
+const MSG_MAX_EXTRA_CAPS 3
+const MSG_MAX_RECEIVE_SLOTS 3
+const DEBUG_STRING_BYTES 928
+const DEBUG_STRING_UNLOGGED 1
+const RECEIVE_DEPTH_BITS 8
+const IPC_BUFFER_BITS 10
+const PAGE_BITS 12
+const LARGE_PAGE_BITS 21
+const HUGE_PAGE_BITS 30
+const MIN_BUDGET_US 50
+const MAX_REFILLS 8
+const CLUSTER_CPUS 18446744073709551615
+const MAX_DOMAINS 16
+const MAX_DOMAIN_ENTRIES 16
+const SLOT_BITS 5
+const MIN_UNTYPED_BITS 4
+const MAX_UNTYPED_BITS 47
+const REG_CPTR 0
+const REG_INFO 1
+const REG_MR0 2
+const REG_REPLY 6
+const REG_SYSNO 7
+const MSG_REGS_IN_CPU 4
+const LOG_BYTES_OFFSET 4
+const EVENTS_OFFSET 4
+const EVENTS_PER_READ 38
+const ALL 254
+const ALL_CPUS 18446744073709551615
+const COUNTERS 10
+const COUNTER_SYSCALLS 0
+const COUNTER_FASTPATH 1
+const COUNTER_SWITCHES 2
+const COUNTER_INTERRUPTS 3
+const COUNTER_FAULTS 4
+const COUNTER_IDLE 5
+const COUNTER_IDLE_TIME 6
+const COUNTER_PREEMPTIONS 7
+const COUNTER_FPU_TRAPS 8
+const COUNTER_FPU_EAGER 9
+const IO_PAGE_BITS 12
+const IO_SPACE_BITS 14
+const IO_LEVELS 3
+const IOVA_BITS 39
+const MAX_IO_DEVICES 256
+const VCPU_BITS 14
+const GUEST_SPACE_BITS 14
+const GUEST_ADDRESS_BITS 39
+const TIMER_BITS 7
+const MIN_TIMER_PERIOD_US 50
+fault VM_FAULT 1
+fault UNKNOWN_SYSCALL 2
+fault USER_EXCEPTION 3
+fault CAP_FAULT 4
+fault TIMEOUT 5
+vcpu REG_PC 32
+vcpu REG_FLAGS 33
+vcpu REGS 34
+vcpu EXIT_HYPERCALL 1
+vcpu EXIT_GUEST_FAULT 2
+vcpu EXIT_INTERRUPT 3
+vcpu EXIT_UNHANDLED 4
+vcpu FAULT_READ 1
+vcpu FAULT_WRITE 2
+vcpu FAULT_EXEC 4
+vcpu MAP_EXEC 1
+vcpu MAP_DEVICE 2
+redirect RESUME 1
+redirect SP_BELOW 2
+redirect STACK_ALIGN 16
+redirect INTERRUPTED 1
+redirect FAULT 2
+io FAULT_READ 1
+io FAULT_WRITE 2
+io FAULT_TRANSLATION 4
+io FAULT_PERMISSION 8
+io FAULT_BLOCKED 16
+vm ATTR_EXECUTE 1
+vm ATTR_UNCACHED 2
+vm ATTR_WRITE_COMBINE 4
+rights READ 1
+rights WRITE 2
+rights GRANT 4
+rights GRANT_REPLY 8
+messageinfo length 7 extra_caps 2 unwrapped 3 label_shift 12
+layout BootInfo extensible align 8
+field BootInfo.magic 0 size 8
+field BootInfo.abi_version 8 size 8
+field BootInfo.node_id 16 size 8
+field BootInfo.num_nodes 24 size 8
+field BootInfo.ipc_buffer 32 size 8
+field BootInfo.cnode_bits 40 size 8
+field BootInfo.max_priority 48 size 8
+field BootInfo.acpi_rsdp 56 size 8
+field BootInfo.fdt 64 size 8
+field BootInfo.fdt_size 72 size 8
+field BootInfo.user_top 80 size 8
+field BootInfo.domains 88 size 8
+field BootInfo.empty 96 size 16
+field BootInfo.user_image_frames 112 size 16
+field BootInfo.user_image_paging 128 size 16
+field BootInfo.untyped 144 size 16
+field BootInfo.sched_control 160 size 16
+field BootInfo.untyped_list 176 size 3840
+field BootInfo.vector_bytes 4016 size 8
+field BootInfo.clusters 4024 size 8
+field BootInfo.cpu_cluster 4032 size 16
+field BootInfo.counter_frequency 4048 size 8
+field BootInfo.extra 4056 size 8
+field BootInfo.extra_size 4064 size 8
+field BootInfo.platform_control 4072 size 8
+extra CMDLINE 1
+extra ENTROPY 2
+extra FRAMEBUFFER 3
+extra INITRD 4
+extra INITRD_MEMORY 5
+extra WALL_CLOCK 6
+extra CPU_FEATURES 7
+extra ENTROPY_BYTES 32
+extra INITRD_BYTES 40
+extra INITRD_MEMORY_BYTES 40
+extra WALL_CLOCK_BYTES 16
+extra CPU_FEATURES_BYTES 8
+extra RECORD_ALIGN 8
+extra HEADER_SIZE 8
+cpu ARM_CRC32 1
+cpu ARM_RANDOM 2
+pixel RGBX8888 1
+pixel BGRX8888 2
+layout Header size 8 align 4
+field Header.kind 0 size 4
+field Header.len 4 size 4
+layout Framebuffer size 32 align 8
+field Framebuffer.base 0 size 8
+field Framebuffer.size 8 size 8
+field Framebuffer.width 16 size 4
+field Framebuffer.height 20 size 4
+field Framebuffer.stride 24 size 4
+field Framebuffer.format 28 size 4
+layout Initrd size 40 align 8
+field Initrd.vaddr 0 size 8
+field Initrd.size 8 size 8
+field Initrd.frames_start 16 size 8
+field Initrd.frames_end 24 size 8
+field Initrd.frame_bits 32 size 8
+layout InitrdMemory size 40 align 8
+field InitrdMemory.paddr 0 size 8
+field InitrdMemory.size 8 size 8
+field InitrdMemory.untyped_start 16 size 8
+field InitrdMemory.untyped_end 24 size 8
+field InitrdMemory.cluster 32 size 8
+layout WallClock size 16 align 8
+field WallClock.unix_ns 0 size 8
+field WallClock.counter 8 size 8
+layout SlotRegion size 16 align 8
+field SlotRegion.start 0 size 8
+field SlotRegion.end 8 size 8
+layout UntypedDesc size 16 align 8
+field UntypedDesc.paddr 0 size 8
+field UntypedDesc.size_bits 8 size 1
+field UntypedDesc.is_device 9 size 1
+field UntypedDesc.cluster 10 size 1
+layout IpcBuffer size 1024 align 1024
+field IpcBuffer.tag 0 size 8
+field IpcBuffer.msg 8 size 960
+field IpcBuffer.user_data 968 size 8
+field IpcBuffer.caps_or_badges 976 size 24
+field IpcBuffer.receive_cnode 1000 size 8
+field IpcBuffer.receive_index 1008 size 8
+field IpcBuffer.receive_depth 1016 size 8
+layout Event size 24 align 8
+field Event.time 0 size 8
+field Event.kind 8 size 1
+field Event.cpu 9 size 1
+field Event.thread 12 size 4
+field Event.arg 16 size 8

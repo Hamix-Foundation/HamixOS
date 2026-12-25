@@ -1,0 +1,159 @@
+diff --git a/meson.build b/meson.build
+index f676f57..5f22a5b 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2255,7 +2255,11 @@ with_wayland_bind_display = with_platform_wayland and get_option('legacy-wayland
+ if with_platform_wayland
+   dep_wl_protocols = dependency('wayland-protocols', version : '>= 1.49', default_options: [ 'tests=false' ])
+   dep_wayland_client = dependency('wayland-client', version : '>=1.18')
+-  dep_wayland_server = dependency('wayland-server', version : '>=1.18')
++  if with_egl or with_gbm
++    dep_wayland_server = dependency('wayland-server', version : '>=1.18')
++  else
++    dep_wayland_server = null_dep
++  endif
+   if with_egl
+     dep_wayland_egl = dependency('wayland-egl-backend', version : '>= 3')
+     dep_wayland_egl_headers = dep_wayland_egl.partial_dependency(compile_args : true)
+diff --git a/src/util/detect_os.h b/src/util/detect_os.h
+index 7403724..5295102 100644
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -91,6 +91,11 @@
+ #define DETECT_OS_POSIX 1
+ #endif
+ 
++#if defined(__hamixos__)
++#define DETECT_OS_HAMIXOS 1
++#define DETECT_OS_POSIX 1
++#endif
++
+ 
+ /*
+  * Make sure DETECT_OS_* are always defined, so that they can be used with #if
+@@ -146,5 +151,8 @@
+ #ifndef DETECT_OS_MANAGARM
+ #define DETECT_OS_MANAGARM 0
+ #endif
++#ifndef DETECT_OS_HAMIXOS
++#define DETECT_OS_HAMIXOS 0
++#endif
+ 
+ #endif /* DETECT_OS_H */
+diff --git a/src/util/os_misc.c b/src/util/os_misc.c
+index ea73839..79993c8 100644
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -60,7 +60,7 @@
+ #  include <unistd.h>
+ #  include <android/log.h>
+ #  include <sys/system_properties.h>
+-#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
++#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM || DETECT_OS_HAMIXOS
+ #  include <unistd.h>
+ #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
+ #  include <sys/resource.h>
+diff --git a/src/util/os_time.c b/src/util/os_time.c
+index 71fc7e3..f5523e6 100644
+--- a/src/util/os_time.c
++++ b/src/util/os_time.c
+@@ -64,7 +64,7 @@ os_time_get_nano(void)
+ void
+ os_time_nanosleep_until(int64_t deadline)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM
++#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_HAMIXOS
+    struct timespec time;
+    time.tv_sec = deadline / INT64_C(1000000000);
+    time.tv_nsec = deadline % INT64_C(1000000000);
+@@ -80,7 +80,7 @@ os_time_nanosleep_until(int64_t deadline)
+ void
+ os_time_sleep(int64_t usecs)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA
++#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA || DETECT_OS_HAMIXOS
+    struct timespec time;
+    time.tv_sec = usecs / 1000000;
+    time.tv_nsec = (usecs % 1000000) * 1000;
+diff --git a/src/util/u_process.c b/src/util/u_process.c
+index 6846acd..1833f2f 100644
+--- a/src/util/u_process.c
++++ b/src/util/u_process.c
+@@ -101,7 +101,7 @@ __getProgramName()
+ {
+    return strdup(program_invocation_short_name);
+ }
+-#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__APPLE__) || DETECT_OS_ANDROID || defined(__NetBSD__)
++#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__APPLE__) || DETECT_OS_ANDROID || defined(__NetBSD__) || defined(__hamixos__)
+ #if defined(__NetBSD__)
+ #    include <sys/param.h>
+ #endif
+diff --git a/src/util/u_thread.c b/src/util/u_thread.c
+index d1cf085..eaa45d9 100644
+--- a/src/util/u_thread.c
++++ b/src/util/u_thread.c
+@@ -97,7 +97,7 @@ int u_thread_create(thrd_t *thrd, int (*routine)(void *), void *param)
+ void u_thread_setname( const char *name )
+ {
+ #if defined(HAVE_PTHREAD)
+-#if DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || defined(__GLIBC__) || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA
++#if DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || defined(__GLIBC__) || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA || DETECT_OS_HAMIXOS
+    int ret = pthread_setname_np(pthread_self(), name);
+    if (ret == ERANGE) {
+       char buf[16];
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 8a1e86f..bff3b2c 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -287,8 +287,10 @@ clock_id_to_vk_time_domain(clockid_t id)
+    switch (id) {
+       case CLOCK_MONOTONIC:
+          return VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
++#ifdef CLOCK_MONOTONIC_RAW
+       case CLOCK_MONOTONIC_RAW:
+          return VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR;
++#endif
+       default:
+          /* Default fallback. Will likely not be used, but is safe to use. */
+          return VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+@@ -301,8 +303,10 @@ vk_time_domain_to_clock_id(VkTimeDomainKHR id)
+    switch (id) {
+       case VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR:
+          return CLOCK_MONOTONIC;
++#ifdef CLOCK_MONOTONIC_RAW
+       case VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR:
+          return CLOCK_MONOTONIC_RAW;
++#endif
+       default:
+          /* Default fallback. Will not be used. */
+          return 0;
+@@ -2170,8 +2174,13 @@ wsi_wl_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+          /* We could deal with esoteric clock domains by exposing VK_TIME_DOMAIN_SWAPCHAIN or PRESENT_STAGE_LOCAL,
+           * but that requires a lot more scaffolding, and there's no need to add extra complexity if we can
+           * get away with this. */
++#ifdef CLOCK_MONOTONIC_RAW
+          if (clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_MONOTONIC_RAW)
+             break;
++#else
++         if (clock_id != CLOCK_MONOTONIC)
++            break;
++#endif
+ 
+          /* Presentation timing spec talks about the reported time targeting "pixel being visible".
+           * From presentation-time spec: "Note, that if the display path has a non-zero latency,
+diff --git a/subprojects/llvm/meson.build b/subprojects/llvm/meson.build
+new file mode 100644
+index 0000000..22bd79d
+--- /dev/null
++++ b/subprojects/llvm/meson.build
+@@ -0,0 +1,10 @@
++project('llvm', 'cpp', version : '23.1.7')
++
++libraries = meson.get_external_property('hamixos_llvm_libraries')
++
++dep_llvm = declare_dependency(
++  link_args : libraries,
++  version : meson.project_version(),
++)
++
++has_rtti = false

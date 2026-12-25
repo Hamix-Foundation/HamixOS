@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Change the look of the desktop
+Exec=nook-settings
+Icon=nook-settings
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=theme;appearance;preferences;

@@ -1,0 +1,20 @@
+[package]
+name = "hxblk"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxblk"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdriver = { path = "../lib" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

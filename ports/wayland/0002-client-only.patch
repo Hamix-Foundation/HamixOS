@@ -1,0 +1,117 @@
+diff --git a/src/wayland-os.c b/src/wayland-os.c
+index f00ead4..32e1acf 100644
+--- a/src/wayland-os.c
++++ b/src/wayland-os.c
+@@ -33,7 +33,6 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <string.h>
+-#include <sys/epoll.h>
+ #include <sys/mman.h>
+ #include <sys/un.h>
+ #ifdef HAVE_SYS_UCRED_H
+@@ -46,7 +45,6 @@
+ int (*wl_fcntl)(int fildes, int cmd, ...) = fcntl;
+ int (*wl_socket)(int domain, int type, int protocol) = socket;
+ ssize_t (*wl_recvmsg)(int socket, struct msghdr *message, int flags) = recvmsg;
+-int (*wl_epoll_create1)(int flags) = epoll_create1;
+ 
+ static int
+ set_cloexec_or_close(int fd)
+@@ -85,49 +83,6 @@ wl_os_socket_cloexec(int domain, int type, int protocol)
+ 	return set_cloexec_or_close(fd);
+ }
+ 
+-#if defined(__FreeBSD__)
+-int
+-wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid)
+-{
+-	socklen_t len;
+-	struct xucred ucred;
+-
+-	len = sizeof(ucred);
+-	if (getsockopt(sockfd, SOL_LOCAL, LOCAL_PEERCRED, &ucred, &len) < 0 ||
+-	    ucred.cr_version != XUCRED_VERSION)
+-		return -1;
+-	*uid = ucred.cr_uid;
+-	*gid = ucred.cr_gid;
+-#if HAVE_XUCRED_CR_PID
+-	/* Since https://cgit.freebsd.org/src/commit/?id=c5afec6e895a */
+-	*pid = ucred.cr_pid;
+-#else
+-	*pid = 0;
+-#endif
+-	return 0;
+-}
+-#elif defined(SO_PEERCRED)
+-int
+-wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid)
+-{
+-	socklen_t len;
+-#if defined(__OpenBSD__)
+-	struct sockpeercred ucred;
+-#else
+-	struct ucred ucred;
+-#endif
+-
+-	len = sizeof(ucred);
+-	if (getsockopt(sockfd, SOL_SOCKET, SO_PEERCRED, &ucred, &len) < 0)
+-		return -1;
+-	*uid = ucred.uid;
+-	*gid = ucred.gid;
+-	*pid = ucred.pid;
+-	return 0;
+-}
+-#else
+-#error "Don't know how to read ucred on this platform"
+-#endif
+ 
+ int
+ wl_os_dupfd_cloexec(int fd, int minfd)
+@@ -198,23 +153,6 @@ wl_os_recvmsg_cloexec(int sockfd, struct msghdr *msg, int flags)
+ 	return recvmsg_cloexec_fallback(sockfd, msg, flags);
+ }
+ 
+-int
+-wl_os_epoll_create_cloexec(void)
+-{
+-	int fd;
+-
+-#ifdef EPOLL_CLOEXEC
+-	fd = wl_epoll_create1(EPOLL_CLOEXEC);
+-	if (fd >= 0)
+-		return fd;
+-	if (errno != EINVAL)
+-		return -1;
+-#endif
+-
+-	fd = epoll_create(1);
+-	return set_cloexec_or_close(fd);
+-}
+-
+ int
+ wl_os_accept_cloexec(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
+ {
+diff --git a/src/wayland-os.h b/src/wayland-os.h
+index 068fd2f..93028ca 100644
+--- a/src/wayland-os.h
++++ b/src/wayland-os.h
+@@ -32,18 +32,12 @@
+ int
+ wl_os_socket_cloexec(int domain, int type, int protocol);
+ 
+-int
+-wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid);
+-
+ int
+ wl_os_dupfd_cloexec(int fd, int minfd);
+ 
+ ssize_t
+ wl_os_recvmsg_cloexec(int sockfd, struct msghdr *msg, int flags);
+ 
+-int
+-wl_os_epoll_create_cloexec(void);
+-
+ int
+ wl_os_accept_cloexec(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+ 

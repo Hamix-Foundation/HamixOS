@@ -1,0 +1,22 @@
+[package]
+name = "hxlibc"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+hxcrypt = { path = "../crypt" }
+hxmath = { path = "../math" }
+hxmem = { path = "../mem" }
+hxproto = { path = "../proto" }
+hxregex = { path = "../regex" }
+hxrt = { path = "../rt" }
+
+[lints]
+workspace = true

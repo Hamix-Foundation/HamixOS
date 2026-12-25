@@ -1,0 +1,12 @@
+[package]
+name = "hxdraw"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxfont = { path = "../font" }
+
+[lints]
+workspace = true

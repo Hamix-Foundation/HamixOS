@@ -1,0 +1,456 @@
+use hxdriver::DeviceError;
+use hxdriver::wake::{Interrupt, ticks_after_ns};
+use hxproto::Cap;
+use hxproto::device::{Client, PS2_COMMAND, PS2_DATA};
+use hxproto::input::{
+    BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, PRESSED, PointerEvent, RELEASED,
+};
+use hxrt::ipc::Notification;
+use hxrt::sync::Mutex;
+use hxrt::sys;
+use hxrt::sys::abi::CPtr;
+use hxrt::sys::invoke::{io_port_in8, io_port_out8};
+
+use crate::hub::{Hub, INTERNAL, SourceId};
+
+const HAS_OUTPUT: u8 = 1 << 0;
+const INPUT_BUSY: u8 = 1 << 1;
+const FROM_POINTER: u8 = 1 << 5;
+const NOTHING_THERE: u8 = 0xff;
+
+const READ_CONFIGURATION: u8 = 0x20;
+const WRITE_CONFIGURATION: u8 = 0x60;
+const DISABLE_POINTER: u8 = 0xa7;
+const ENABLE_POINTER: u8 = 0xa8;
+const TEST_CONTROLLER: u8 = 0xaa;
+const DISABLE_KEYBOARD: u8 = 0xad;
+const ENABLE_KEYBOARD: u8 = 0xae;
+const TO_POINTER: u8 = 0xd4;
+const CONTROLLER_IS_FINE: u8 = 0x55;
+
+const KEYBOARD_INTERRUPT: u8 = 1 << 0;
+const POINTER_INTERRUPT: u8 = 1 << 1;
+const KEYBOARD_OFF: u8 = 1 << 4;
+const POINTER_OFF: u8 = 1 << 5;
+const TRANSLATES: u8 = 1 << 6;
+
+const SET_RATE: u8 = 0xf3;
+const IDENTIFY: u8 = 0xf2;
+const REPORT: u8 = 0xf4;
+const RESTORE_DEFAULTS: u8 = 0xf6;
+const ACCEPTED: u8 = 0xfa;
+const RESEND: u8 = 0xfe;
+const ATTEMPTS: usize = 3;
+const WHEEL_KNOCK: [u8; 3] = [200, 100, 80];
+const BUTTON_KNOCK: [u8; 3] = [200, 200, 80];
+const REPORTS_PER_SECOND: u8 = 100;
+const HAS_WHEEL: u8 = 3;
+const HAS_SIDE_BUTTONS: u8 = 4;
+
+const ANSWER_NS: u64 = 250_000_000;
+const MOST_STALE_BYTES: usize = 256;
+const MOST_BYTES_AT_ONCE: usize = 1024;
+
+const EXTENDED: u8 = 0xe0;
+const PAUSE_SEQUENCE: u8 = 0xe1;
+const PAUSE_TAIL: u8 = 2;
+const IS_RELEASE: u8 = 1 << 7;
+const KEY_PAUSE: u16 = 119;
+const LAST_PLAIN: u8 = 0x58;
+
+const SYNC: u8 = 1 << 3;
+const X_NEGATIVE: u8 = 1 << 4;
+const Y_NEGATIVE: u8 = 1 << 5;
+const OVERFLOW: u8 = 0b11 << 6;
+
+fn plain_key(scan: u8) -> Option<u16> {
+    Some(match scan {
+        0x54 => 99,
+        0x01..=LAST_PLAIN => scan.into(),
+        0x70 => 93,
+        0x73 => 89,
+        0x79 => 92,
+        0x7b => 94,
+        0x7d => 124,
+        _ => return None,
+    })
+}
+
+fn extended_key(scan: u8) -> Option<u16> {
+    Some(match scan {
+        0x10 => 165,
+        0x19 => 163,
+        0x1c => 96,
+        0x1d => 97,
+        0x20 => 113,
+        0x21 => 140,
+        0x22 => 164,
+        0x24 => 166,
+        0x2e => 114,
+        0x30 => 115,
+        0x32 => 172,
+        0x35 => 98,
+        0x37 => 99,
+        0x38 => 100,
+        0x46 => KEY_PAUSE,
+        0x47 => 102,
+        0x48 => 103,
+        0x49 => 104,
+        0x4b => 105,
+        0x4d => 106,
+        0x4f => 107,
+        0x50 => 108,
+        0x51 => 109,
+        0x52 => 110,
+        0x53 => 111,
+        0x5b => 125,
+        0x5c => 126,
+        0x5d => 127,
+        0x5e => 116,
+        0x5f => 142,
+        0x63 => 143,
+        _ => return None,
+    })
+}
+
+#[derive(Default)]
+enum Prefix {
+    #[default]
+    None,
+    Extended,
+    Pause(u8),
+}
+
+#[derive(Default)]
+struct Scanner(Prefix);
+
+impl Scanner {
+    fn take(&mut self, byte: u8) -> Option<(u16, u8)> {
+        let action = if byte & IS_RELEASE == 0 { PRESSED } else { RELEASED };
+        let scan = byte & !IS_RELEASE;
+        let key = match (core::mem::take(&mut self.0), byte) {
+            (Prefix::Pause(left), _) if left > 1 => {
+                self.0 = Prefix::Pause(left - 1);
+                None
+            }
+            (Prefix::Pause(_), _) => Some(KEY_PAUSE),
+            (_, EXTENDED) => {
+                self.0 = Prefix::Extended;
+                None
+            }
+            (_, PAUSE_SEQUENCE) => {
+                self.0 = Prefix::Pause(PAUSE_TAIL);
+                None
+            }
+            (Prefix::Extended, _) => extended_key(scan),
+            (Prefix::None, _) => plain_key(scan),
+        };
+        key.map(|code| (code, action))
+    }
+}
+
+struct Packets {
+    bytes: [u8; 4],
+    filled: usize,
+    model: u8,
+    buttons: u8,
+}
+
+fn moved(value: u8, is_negative: bool) -> i32 {
+    i32::from(value) - if is_negative { 256 } else { 0 }
+}
+
+impl Packets {
+    fn length(&self) -> usize {
+        match self.model {
+            HAS_WHEEL | HAS_SIDE_BUTTONS => 4,
+            _ => 3,
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> Option<PointerEvent> {
+        if self.filled == 0 && byte & SYNC == 0 {
+            return None;
+        }
+        self.bytes[self.filled] = byte;
+        self.filled += 1;
+        if self.filled < self.length() {
+            return None;
+        }
+        self.filled = 0;
+        let [flags, x, y, extra] = self.bytes;
+        let (x, y) = match flags & OVERFLOW {
+            0 => (moved(x, flags & X_NEGATIVE != 0), -moved(y, flags & Y_NEGATIVE != 0)),
+            _ => (0, 0),
+        };
+        let wheel = match self.model {
+            HAS_WHEEL => -i32::from(extra as i8),
+            HAS_SIDE_BUTTONS => -i32::from((extra << 4) as i8 >> 4),
+            _ => 0,
+        };
+        let pressed = [
+            (flags & 1 << 0 != 0, BUTTON_LEFT),
+            (flags & 1 << 1 != 0, BUTTON_RIGHT),
+            (flags & 1 << 2 != 0, BUTTON_MIDDLE),
+            (self.model == HAS_SIDE_BUTTONS && extra & 1 << 4 != 0, BUTTON_SIDE),
+            (self.model == HAS_SIDE_BUTTONS && extra & 1 << 5 != 0, BUTTON_EXTRA),
+        ];
+        let buttons = pressed
+            .iter()
+            .filter(|(is_down, _)| *is_down)
+            .fold(0, |all, (_, bit)| all | bit);
+        let event = PointerEvent {
+            absolute: false,
+            x,
+            y,
+            wheel,
+            buttons,
+        };
+        let has_news = (x, y, wheel) != (0, 0, 0) || buttons != self.buttons;
+        self.buttons = buttons;
+        has_news.then_some(event)
+    }
+}
+
+struct Ports {
+    data: CPtr,
+    command: CPtr,
+}
+
+impl Ports {
+    fn open(devices: &Client) -> Result<Self, DeviceError> {
+        let port = |port| match devices.ps2_port(port)? {
+            Cap::Slot(cap) => Ok(cap),
+            _ => Err(DeviceError::Malformed),
+        };
+        Ok(Self {
+            data: port(PS2_DATA)?,
+            command: port(PS2_COMMAND)?,
+        })
+    }
+
+    fn status(&self) -> Result<u8, DeviceError> {
+        Ok(io_port_in8(self.command, PS2_COMMAND)?)
+    }
+
+    fn data(&self) -> Result<u8, DeviceError> {
+        Ok(io_port_in8(self.data, PS2_DATA)?)
+    }
+
+    fn await_status(&self, bit: u8, wanted: bool) -> Result<(), DeviceError> {
+        let deadline = ticks_after_ns(ANSWER_NS);
+        while (self.status()? & bit != 0) != wanted {
+            if sys::counter() >= deadline {
+                return Err(DeviceError::Unresponsive);
+            }
+            sys::yield_now();
+        }
+        Ok(())
+    }
+
+    fn command(&self, command: u8) -> Result<(), DeviceError> {
+        self.await_status(INPUT_BUSY, false)?;
+        Ok(io_port_out8(self.command, PS2_COMMAND, command)?)
+    }
+
+    fn send(&self, byte: u8) -> Result<(), DeviceError> {
+        self.await_status(INPUT_BUSY, false)?;
+        Ok(io_port_out8(self.data, PS2_DATA, byte)?)
+    }
+
+    fn receive(&self) -> Result<u8, DeviceError> {
+        self.await_status(HAS_OUTPUT, true)?;
+        self.data()
+    }
+
+    fn discard_stale(&self) -> Result<(), DeviceError> {
+        for _ in 0..MOST_STALE_BYTES {
+            if self.status()? & HAS_OUTPUT == 0 {
+                return Ok(());
+            }
+            self.data()?;
+        }
+        Err(DeviceError::Malformed)
+    }
+
+    fn configure(&self, configuration: u8) -> Result<(), DeviceError> {
+        self.command(WRITE_CONFIGURATION)?;
+        self.send(configuration)
+    }
+
+    fn configuration(&self) -> Result<u8, DeviceError> {
+        self.command(READ_CONFIGURATION)?;
+        self.receive()
+    }
+
+    fn ask(&self, unit: Unit, byte: u8) -> Result<(), DeviceError> {
+        for _ in 0..ATTEMPTS {
+            if unit == Unit::Pointer {
+                self.command(TO_POINTER)?;
+            }
+            self.send(byte)?;
+            match self.receive()? {
+                ACCEPTED => return Ok(()),
+                RESEND => {}
+                _ => self.discard_stale()?,
+            }
+        }
+        Err(DeviceError::Unresponsive)
+    }
+
+    fn rate(&self, per_second: u8) -> Result<(), DeviceError> {
+        self.ask(Unit::Pointer, SET_RATE)?;
+        self.ask(Unit::Pointer, per_second)
+    }
+
+    fn model_after(&self, knock: [u8; 3]) -> Result<u8, DeviceError> {
+        knock.into_iter().try_for_each(|rate| self.rate(rate))?;
+        self.ask(Unit::Pointer, IDENTIFY)?;
+        self.receive()
+    }
+
+    fn start_keyboard(&self) -> Result<(), DeviceError> {
+        self.command(ENABLE_KEYBOARD)?;
+        self.ask(Unit::Keyboard, RESTORE_DEFAULTS)?;
+        self.ask(Unit::Keyboard, REPORT)
+    }
+
+    fn start_pointer(&self) -> Result<u8, DeviceError> {
+        self.command(ENABLE_POINTER)?;
+        self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
+        let model = match self.model_after(WHEEL_KNOCK)? {
+            HAS_WHEEL => self.model_after(BUTTON_KNOCK)?,
+            plain => plain,
+        };
+        self.rate(REPORTS_PER_SECOND)?;
+        self.ask(Unit::Pointer, REPORT)?;
+        Ok(model)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Keyboard,
+    Pointer,
+}
+
+struct Line {
+    source: SourceId,
+    interrupt: Interrupt,
+}
+
+pub struct Controller {
+    ports: Ports,
+    keyboard: Option<(Line, Scanner)>,
+    pointer: Option<(Line, Packets)>,
+}
+
+impl Controller {
+    pub fn open(devices: &Client, signal: Notification, hub: &Mutex<Hub>) -> Result<Self, DeviceError> {
+        let ports = Ports::open(devices)?;
+        if ports.status()? == NOTHING_THERE {
+            return Err(DeviceError::NotFound);
+        }
+        ports.command(DISABLE_KEYBOARD)?;
+        ports.command(DISABLE_POINTER)?;
+        ports.discard_stale()?;
+        let quiet = ports.configuration()? & !(KEYBOARD_INTERRUPT | POINTER_INTERRUPT) | TRANSLATES;
+        ports.command(TEST_CONTROLLER)?;
+        if ports.receive()? != CONTROLLER_IS_FINE {
+            return Err(DeviceError::Malformed);
+        }
+        ports.configure(quiet)?;
+        let has_keyboard = ports.start_keyboard().is_ok();
+        ports.command(DISABLE_KEYBOARD)?;
+        ports.discard_stale()?;
+        let model = ports.start_pointer().ok();
+        ports.command(DISABLE_POINTER)?;
+        ports.discard_stale()?;
+        let line = |unit: Unit| -> Result<Line, DeviceError> {
+            Ok(Line {
+                interrupt: Interrupt::ps2(devices, unit == Unit::Pointer, signal)?,
+                source: hub
+                    .lock()
+                    .attach(INTERNAL, unit == Unit::Keyboard)
+                    .map_err(|_| DeviceError::Malformed)?,
+            })
+        };
+        let keyboard = match has_keyboard {
+            true => Some((line(Unit::Keyboard)?, Scanner::default())),
+            false => None,
+        };
+        let pointer = match model {
+            Some(model) => {
+                let packets = Packets {
+                    bytes: [0; 4],
+                    filled: 0,
+                    model,
+                    buttons: 0,
+                };
+                Some((line(Unit::Pointer)?, packets))
+            }
+            None => None,
+        };
+        let mut configuration = quiet | KEYBOARD_OFF | POINTER_OFF;
+        if keyboard.is_some() {
+            configuration = configuration & !KEYBOARD_OFF | KEYBOARD_INTERRUPT;
+        }
+        if pointer.is_some() {
+            configuration = configuration & !POINTER_OFF | POINTER_INTERRUPT;
+        }
+        ports.configure(configuration)?;
+        Ok(Self {
+            ports,
+            keyboard,
+            pointer,
+        })
+    }
+
+    fn acknowledge(&self) {
+        let lines = [
+            self.keyboard.as_ref().map(|(line, _)| line),
+            self.pointer.as_ref().map(|(line, _)| line),
+        ];
+        lines.into_iter().flatten().for_each(|line| line.interrupt.ack());
+    }
+
+    pub fn describe(&self) -> &'static str {
+        match (&self.keyboard, &self.pointer) {
+            (Some(_), Some(_)) => "keyboard and mouse",
+            (Some(_), None) => "keyboard",
+            (None, Some(_)) => "mouse",
+            (None, None) => "nothing",
+        }
+    }
+
+    pub fn drain(&mut self, hub: &Mutex<Hub>) {
+        self.acknowledge();
+        for _ in 0..MOST_BYTES_AT_ONCE {
+            let Ok(status) = self.ports.status() else {
+                return;
+            };
+            if status & HAS_OUTPUT == 0 {
+                return;
+            }
+            let Ok(byte) = self.ports.data() else {
+                return;
+            };
+            match status & FROM_POINTER {
+                0 => {
+                    if let Some((line, scanner)) = &mut self.keyboard
+                        && let Some((code, action)) = scanner.take(byte)
+                    {
+                        let _ = hub.lock().key(line.source, code, action);
+                    }
+                }
+                _ => {
+                    if let Some((line, packets)) = &mut self.pointer
+                        && let Some(event) = packets.take(byte)
+                    {
+                        let _ = hub.lock().pointer(line.source, event);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "hxposix"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../std"
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+hxlibc-link = { path = "../std/link" }

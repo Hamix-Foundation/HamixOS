@@ -1,0 +1,475 @@
+diff --git a/src/common/impl/FFPlatform_unix.c b/src/common/impl/FFPlatform_unix.c
+index 8ec80ab..0797fbb 100644
+--- a/src/common/impl/FFPlatform_unix.c
++++ b/src/common/impl/FFPlatform_unix.c
+@@ -175,6 +175,9 @@ static void getExePath(FFPlatform* platform) {
+     if (exePathLen > 0) {
+         exePath[exePathLen] = '\0';
+     }
++#elif defined(__HAMIXOS__)
++    size_t exePathLen = 0;
++    (void) exePath;
+ #elif defined(__HAIKU__)
+     size_t exePathLen = 0;
+     image_info info;
+diff --git a/src/common/impl/netif_hamixos.c b/src/common/impl/netif_hamixos.c
+new file mode 100644
+index 0000000..118e583
+--- /dev/null
++++ b/src/common/impl/netif_hamixos.c
+@@ -0,0 +1,9 @@
++#include "common/netif.h"
++
++bool ffNetifGetDefaultRouteImplV4([[maybe_unused]] FFNetifDefaultRouteResult* result) {
++    return false;
++}
++
++bool ffNetifGetDefaultRouteImplV6([[maybe_unused]] FFNetifDefaultRouteResult* result) {
++    return false;
++}
+diff --git a/src/common/impl/processing_linux.c b/src/common/impl/processing_linux.c
+index 1b599fa..0159c70 100644
+--- a/src/common/impl/processing_linux.c
++++ b/src/common/impl/processing_linux.c
+@@ -17,7 +17,7 @@
+     #include <spawn.h>
+ #endif
+ 
+-#if defined(__FreeBSD__) || defined(__APPLE__)
++#if defined(__FreeBSD__) || defined(__APPLE__) || defined(__HAMIXOS__)
+     #include <sys/types.h>
+     #include <sys/user.h>
+     #include <sys/sysctl.h>
+@@ -678,6 +678,23 @@ const char* ffProcessGetBasicInfoLinux(pid_t pid, FFstrbuf* name, pid_t* ppid, i
+         return "sysctl(KERN_PROC_PID) failed";
+     }
+ 
++#elif defined(__HAMIXOS__)
++
++    struct kinfo_proc proc;
++    size_t size = sizeof(proc);
++    if (sysctl((int[]) { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid }, 4, &proc, &size, nullptr, 0)) {
++        FF_DEBUG("sysctl(KERN_PROC_PID) failed: %s", strerror(errno));
++        return "sysctl(KERN_PROC_PID) failed";
++    }
++
++    ffStrbufSetS(name, proc.ki_comm);
++    if (ppid) {
++        *ppid = (pid_t) proc.ki_ppid;
++    }
++    if (tty) {
++        *tty = -1;
++    }
++
+ #elif defined(__HAIKU__)
+ 
+     team_info info;
+diff --git a/src/detection/codec/codec_hamixos.c b/src/detection/codec/codec_hamixos.c
+new file mode 100644
+index 0000000..daf6a0e
+--- /dev/null
++++ b/src/detection/codec/codec_hamixos.c
+@@ -0,0 +1,5 @@
++#include "codec.h"
++
++const char* ffDetectCodecNative([[maybe_unused]] FFCodecOptions* options, [[maybe_unused]] FFlist* result) {
++    return "HamixOS has no media codec service";
++}
+diff --git a/src/detection/disk/disk_hamixos.c b/src/detection/disk/disk_hamixos.c
+new file mode 100644
+index 0000000..a6426d5
+--- /dev/null
++++ b/src/detection/disk/disk_hamixos.c
+@@ -0,0 +1,40 @@
++#include "disk.h"
++
++#include <sys/statvfs.h>
++
++static void addVolume(FFlist* disks, const char* mountpoint, const char* source, FFDiskVolumeType type) {
++    struct statvfs fs;
++    if (statvfs(mountpoint, &fs) != 0 || fs.f_blocks == 0) {
++        return;
++    }
++
++    FFDisk* disk = FF_LIST_ADD(FFDisk, *disks);
++    ffStrbufInitS(&disk->mountFrom, source);
++    ffStrbufInitS(&disk->mountpoint, mountpoint);
++    ffStrbufInitStatic(&disk->filesystem, "hxvfs");
++    ffStrbufInit(&disk->name);
++    disk->type = type;
++    disk->bytesTotal = (uint64_t) fs.f_blocks * fs.f_frsize;
++    disk->bytesFree = (uint64_t) fs.f_bavail * fs.f_frsize;
++    disk->filesTotal = (uint32_t) fs.f_files;
++    disk->filesUsed = (uint32_t) (fs.f_files - fs.f_ffree);
++    disk->createTime = 0;
++}
++
++const char* ffDetectDisksImpl(FFDiskOptions* options, FFlist* disks) {
++    if (options->folders.length > 0) {
++        FF_STRBUF_AUTO_DESTROY folder = ffStrbufCreate();
++        uint32_t start = 0;
++        while (start < options->folders.length) {
++            uint32_t end = ffStrbufNextIndexC(&options->folders, start, ':');
++            ffStrbufSetNS(&folder, end - start, options->folders.chars + start);
++            addVolume(disks, folder.chars, folder.chars, FF_DISK_VOLUME_TYPE_REGULAR_BIT);
++            start = end + 1;
++        }
++        return nullptr;
++    }
++
++    addVolume(disks, "/", "initrd", FF_DISK_VOLUME_TYPE_REGULAR_BIT);
++    addVolume(disks, "/tmp", "tmpfs", FF_DISK_VOLUME_TYPE_HIDDEN_BIT);
++    return nullptr;
++}
+diff --git a/src/detection/displayserver/displayserver_hamixos.c b/src/detection/displayserver/displayserver_hamixos.c
+new file mode 100644
+index 0000000..fb94e46
+--- /dev/null
++++ b/src/detection/displayserver/displayserver_hamixos.c
+@@ -0,0 +1,41 @@
++#include "displayserver.h"
++#include "common/debug.h"
++
++#include <errno.h>
++#include <string.h>
++#include <sys/sysctl.h>
++#include <sys/types.h>
++#include <sys/user.h>
++#include <stdlib.h>
++
++static bool isRunning(const char* command) {
++    int request[] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
++    size_t length = 0;
++    if (sysctl(request, ARRAY_SIZE(request), nullptr, &length, nullptr, 0) != 0) {
++        FF_DEBUG("sysctl({CTL_KERN, KERN_PROC, KERN_PROC_PROC}) failed: %s", strerror(errno));
++        return false;
++    }
++
++    length += 8 * sizeof(struct kinfo_proc);
++    struct kinfo_proc* procs = malloc(length);
++    bool found = false;
++    if (procs && sysctl(request, ARRAY_SIZE(request), procs, &length, nullptr, 0) == 0) {
++        for (size_t i = 0; i < length / sizeof(struct kinfo_proc) && !found; ++i) {
++            found = strcmp(procs[i].ki_comm, command) == 0;
++        }
++    }
++    free(procs);
++    return found;
++}
++
++void ffConnectDisplayServerImpl(FFDisplayServerResult* ds) {
++    if (!isRunning("nook-shell")) {
++        return;
++    }
++
++    ffStrbufSetStatic(&ds->wmProcessName, "nook-shell");
++    ffStrbufSetStatic(&ds->wmPrettyName, "Nook");
++    ffStrbufSetStatic(&ds->wmProtocolName, "hxdisplay");
++    ffStrbufSetStatic(&ds->deProcessName, "nook-shell");
++    ffStrbufSetStatic(&ds->dePrettyName, "Nook");
++}
+diff --git a/src/detection/font/font_hamixos.c b/src/detection/font/font_hamixos.c
+new file mode 100644
+index 0000000..856aae8
+--- /dev/null
++++ b/src/detection/font/font_hamixos.c
+@@ -0,0 +1,5 @@
++#include "font.h"
++
++const char* ffDetectFontImpl([[maybe_unused]] FFFontResult* result) {
++    return "Nook themes do not configure fonts";
++}
+diff --git a/src/detection/gpu/gpu_hamixos.c b/src/detection/gpu/gpu_hamixos.c
+new file mode 100644
+index 0000000..6b19284
+--- /dev/null
++++ b/src/detection/gpu/gpu_hamixos.c
+@@ -0,0 +1,5 @@
++#include "gpu.h"
++
++const char* ffDetectGPUImpl([[maybe_unused]] const FFGPUOptions* options, [[maybe_unused]] FFlist* gpus) {
++    return "GPU detection is not supported on HamixOS";
++}
+diff --git a/src/detection/initsystem/initsystem_hamixos.c b/src/detection/initsystem/initsystem_hamixos.c
+new file mode 100644
+index 0000000..662ddba
+--- /dev/null
++++ b/src/detection/initsystem/initsystem_hamixos.c
+@@ -0,0 +1,15 @@
++#include "initsystem.h"
++#include "common/processing.h"
++
++const char* ffDetectInitSystem(FFInitSystemResult* result) {
++    FF_STRBUF_AUTO_DESTROY name = ffStrbufCreate();
++    const char* error = ffProcessGetBasicInfoLinux(1, &name, nullptr, nullptr);
++    if (error) {
++        return error;
++    }
++
++    ffStrbufSet(&result->name, &name);
++    ffStrbufSetF(&result->exe, "/bin/%s", name.chars);
++    result->pid = 1;
++    return nullptr;
++}
+diff --git a/src/detection/libc/libc_hamixos.c b/src/detection/libc/libc_hamixos.c
+new file mode 100644
+index 0000000..7ba067d
+--- /dev/null
++++ b/src/detection/libc/libc_hamixos.c
+@@ -0,0 +1,7 @@
++#include "libc.h"
++
++const char* ffDetectLibc(FFLibcResult* result) {
++    result->name = "hxlibc";
++    result->version = FF_HAMIXOS_RELEASE;
++    return nullptr;
++}
+diff --git a/src/detection/localip/localip_linux.c b/src/detection/localip/localip_linux.c
+index 3a4d49e..abdf30b 100644
+--- a/src/detection/localip/localip_linux.c
++++ b/src/detection/localip/localip_linux.c
+@@ -23,7 +23,7 @@
+ #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__APPLE__) || defined(__NetBSD__) || defined(__HAIKU__)
+     #include <net/if_media.h>
+     #include <net/if_dl.h>
+-#elif !defined(__GNU__)
++#elif !defined(__GNU__) && !defined(__HAMIXOS__)
+     #include <netpacket/packet.h>
+ #endif
+ #if defined(__sun) || defined(__HAIKU__)
+@@ -364,7 +364,7 @@ const char* ffDetectLocalIps(const FFLocalIpOptions* options, FFlist* results) {
+                 adapter->mac = ifa;
+                 FF_DEBUG("Updated MAC entry for interface %s", ifa->ifa_name);
+                 break;
+-#elif !__sun && !__GNU__
++#elif !__sun && !__GNU__ && !__HAMIXOS__
+             case AF_PACKET:
+                 adapter->mac = ifa;
+                 FF_DEBUG("Updated MAC entry for interface %s", ifa->ifa_name);
+@@ -510,7 +510,7 @@ const char* ffDetectLocalIps(const FFLocalIpOptions* options, FFlist* results) {
+             }
+         }
+     mac:
+-#if !defined(__sun) && !defined(__GNU__)
++#if !defined(__sun) && !defined(__GNU__) && !defined(__HAMIXOS__)
+         if (options->showType & FF_LOCALIP_TYPE_MAC_BIT) {
+             if (adapter->mac->ifa_addr) {
+     #if __FreeBSD__ || __OpenBSD__ || __APPLE__ || __NetBSD__ || __HAIKU__
+@@ -545,6 +545,7 @@ const char* ffDetectLocalIps(const FFLocalIpOptions* options, FFlist* results) {
+         FF_DEBUG("Cleaned up interface address structures");
+     }
+ 
++#ifndef __HAMIXOS__
+     if ((options->showType & FF_LOCALIP_TYPE_MTU_BIT) || (options->showType & FF_LOCALIP_TYPE_SPEED_BIT)
+ #ifdef __sun
+         || (options->showType & FF_LOCALIP_TYPE_MAC_BIT)
+@@ -1004,6 +1005,7 @@ const char* ffDetectLocalIps(const FFLocalIpOptions* options, FFlist* results) {
+             FF_DEBUG("Failed to create socket for interface property retrieval");
+         }
+     }
++#endif
+ 
+     FF_DEBUG("Local IP detection completed, found %u interfaces", results->length);
+     return nullptr;
+diff --git a/src/detection/media/media_hamixos.c b/src/detection/media/media_hamixos.c
+new file mode 100644
+index 0000000..85fc1e0
+--- /dev/null
++++ b/src/detection/media/media_hamixos.c
+@@ -0,0 +1,5 @@
++#include "media.h"
++
++void ffDetectMediaImpl(FFMediaResult* media, [[maybe_unused]] bool saveCover) {
++    ffStrbufAppendS(&media->error, "HamixOS has no media player service");
++}
+diff --git a/src/detection/opengl/opengl_hamixos.c b/src/detection/opengl/opengl_hamixos.c
+new file mode 100644
+index 0000000..bdbb317
+--- /dev/null
++++ b/src/detection/opengl/opengl_hamixos.c
+@@ -0,0 +1,5 @@
++#include "opengl.h"
++
++const char* ffDetectOpenGL([[maybe_unused]] FFOpenGLOptions* options, [[maybe_unused]] FFOpenGLResult* result) {
++    return "HamixOS has no OpenGL implementation";
++}
+diff --git a/src/detection/os/os_hamixos.c b/src/detection/os/os_hamixos.c
+new file mode 100644
+index 0000000..38532b9
+--- /dev/null
++++ b/src/detection/os/os_hamixos.c
+@@ -0,0 +1,16 @@
++#include "os.h"
++
++#include <sys/utsname.h>
++
++void ffDetectOSImpl(FFOSResult* os) {
++    ffStrbufSetStatic(&os->name, "HamixOS");
++    ffStrbufSetStatic(&os->id, "hamixos");
++
++    struct utsname uts;
++    if (uname(&uts) == 0) {
++        ffStrbufSetS(&os->version, uts.release);
++        ffStrbufSetS(&os->versionID, uts.release);
++    }
++
++    ffStrbufSetF(&os->prettyName, "HamixOS %s", os->version.chars);
++}
+diff --git a/src/detection/packages/packages_hamixos.c b/src/detection/packages/packages_hamixos.c
+new file mode 100644
+index 0000000..facc9f5
+--- /dev/null
++++ b/src/detection/packages/packages_hamixos.c
+@@ -0,0 +1,4 @@
++#include "packages.h"
++
++void ffDetectPackagesImpl([[maybe_unused]] FFPackagesResult* result, [[maybe_unused]] FFPackagesOptions* options) {
++}
+diff --git a/src/detection/processes/processes_hamixos.c b/src/detection/processes/processes_hamixos.c
+new file mode 100644
+index 0000000..6f54e47
+--- /dev/null
++++ b/src/detection/processes/processes_hamixos.c
+@@ -0,0 +1,21 @@
++#include "processes.h"
++#include "common/debug.h"
++
++#include <errno.h>
++#include <string.h>
++#include <sys/sysctl.h>
++#include <sys/types.h>
++#include <sys/user.h>
++
++const char* ffDetectProcesses([[maybe_unused]] const FFProcessesOptions* options, FFProcessesResult* result) {
++    int request[] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
++    size_t length = 0;
++    if (sysctl(request, ARRAY_SIZE(request), nullptr, &length, nullptr, 0) != 0) {
++        FF_DEBUG("sysctl({CTL_KERN, KERN_PROC, KERN_PROC_PROC}) failed: %s", strerror(errno));
++        return "sysctl({CTL_KERN, KERN_PROC, KERN_PROC_PROC}) failed";
++    }
++
++    result->processes = (uint32_t) (length / sizeof(struct kinfo_proc));
++    result->threads = result->processes;
++    return nullptr;
++}
+diff --git a/src/detection/swap/swap_hamixos.c b/src/detection/swap/swap_hamixos.c
+new file mode 100644
+index 0000000..103d821
+--- /dev/null
++++ b/src/detection/swap/swap_hamixos.c
+@@ -0,0 +1,5 @@
++#include "swap.h"
++
++const char* ffDetectSwap([[maybe_unused]] FFlist* result) {
++    return nullptr;
++}
+diff --git a/src/detection/terminalfont/terminalfont_hamixos.c b/src/detection/terminalfont/terminalfont_hamixos.c
+new file mode 100644
+index 0000000..3d34db1
+--- /dev/null
++++ b/src/detection/terminalfont/terminalfont_hamixos.c
+@@ -0,0 +1,10 @@
++#include "terminalfont.h"
++#include "detection/terminalshell/terminalshell.h"
++
++bool ffDetectTerminalFontPlatform(const FFTerminalResult* terminal, FFTerminalFontResult* terminalFont) {
++    if (!ffStrbufEqualS(&terminal->processName, "nook-terminal") && !ffStrbufEqualS(&terminal->processName, "hxcon")) {
++        return false;
++    }
++    ffFontInitValues(&terminalFont->font, "Terminus", "16");
++    return true;
++}
+diff --git a/src/detection/top/top_hamixos.c b/src/detection/top/top_hamixos.c
+new file mode 100644
+index 0000000..944ba93
+--- /dev/null
++++ b/src/detection/top/top_hamixos.c
+@@ -0,0 +1,41 @@
++#include "top.h"
++
++#include <stdlib.h>
++#include <unistd.h>
++#include <sys/sysctl.h>
++#include <sys/types.h>
++#include <sys/user.h>
++
++const char* ffTopGetProcessSnapshot(FFlist* snapshots, [[maybe_unused]] FFTopTypes showTypes) {
++    int request[] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
++    size_t length = 0;
++    if (sysctl(request, ARRAY_SIZE(request), nullptr, &length, nullptr, 0) != 0) {
++        return "sysctl({CTL_KERN, KERN_PROC, KERN_PROC_PROC}) failed";
++    }
++
++    length += 8 * sizeof(struct kinfo_proc);
++    struct kinfo_proc* procs = malloc(length);
++    if (!procs) {
++        return "malloc() failed";
++    }
++    if (sysctl(request, ARRAY_SIZE(request), procs, &length, nullptr, 0) != 0) {
++        free(procs);
++        return "sysctl({CTL_KERN, KERN_PROC, KERN_PROC_PROC}) failed";
++    }
++
++    long pageSize = sysconf(_SC_PAGESIZE);
++    for (size_t i = 0; i < length / sizeof(struct kinfo_proc); ++i) {
++        FFTopProcessSnapshot* item = FF_LIST_ADD(FFTopProcessSnapshot, *snapshots);
++        ffStrbufInitS(&item->name, procs[i].ki_comm);
++        item->pid = (uint32_t) procs[i].ki_pid;
++        item->cpuTime = procs[i].ki_runtime;
++        item->memBytes = (uint64_t) procs[i].ki_rssize * (uint64_t) pageSize;
++        item->startTime = 0;
++        item->bytesRead = 0;
++        item->bytesWritten = 0;
++        item->threads = 1;
++    }
++
++    free(procs);
++    return nullptr;
++}
+diff --git a/src/logo/ascii/h.inc b/src/logo/ascii/h.inc
+index d4efd6c..566efca 100644
+--- a/src/logo/ascii/h.inc
++++ b/src/logo/ascii/h.inc
+@@ -3,6 +3,19 @@
+ #include "common/color.h"
+ 
+ static const FFlogo H[] = {
++    #ifdef FASTFETCH_DATATEXT_LOGO_HAMIXOS
++    // HamixOS
++    {
++        .names = { "HamixOS" },
++        .lines = FASTFETCH_DATATEXT_LOGO_HAMIXOS,
++        .colors = {
++            FF_COLOR_FG_DEFAULT,
++            FF_COLOR_FG_LIGHT_BLACK,
++        },
++        .colorKeys = FF_COLOR_FG_LIGHT_BLUE,
++        .colorTitle = FF_COLOR_FG_DEFAULT,
++    },
++    #endif
+     #ifdef FASTFETCH_DATATEXT_LOGO_HAIKU
+     // Haiku
+     {
+diff --git a/src/logo/ascii/h/hamixos.txt b/src/logo/ascii/h/hamixos.txt
+new file mode 100644
+index 0000000..3a8659e
+--- /dev/null
++++ b/src/logo/ascii/h/hamixos.txt
+@@ -0,0 +1,17 @@
++    $2▄▄▄▄▄▄              $1▄▄▄▄▄▄
++    $2▀████$1██▄          ▄██████▀
++     $2▀█$1██████        ███████▀
++       $1███████      ███████
++ $2▄▄$1▄    ███████▄  ▄███████    ▄▄▄
++ $1███     ▀██████▄▄██████▀     ███
++ $1███      ▀████████████▀      ███
++ $1███        ██████████        ███
++ $1████████████████████████████████
++ $1███        ██████████        ███
++ $1███      ▄████████████▄      ███
++ $1███     ▄██████▀▀██████▄     ███
++ $2▀▀$1▀    ███████▀  ▀███████    ▀$2▀▀
++       $1███████      ███████
++     $2▄█$1██████        ██████$2█▄
++    $2▄████$1██▀          ▀██$2████▄
++    $2▀▀▀▀▀▀              ▀▀▀▀▀▀

@@ -1,0 +1,19 @@
+[package]
+name = "microhx"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "microhx"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+microhx-abi = { path = "../abi" }
+microhx-boot = { path = "../boot" }
+hxfont = { path = "../../userland/font" }
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse and organise your files
+Exec=nook-files %f
+Icon=nook-files
+Terminal=false
+Categories=System;FileManager;
+Keywords=folder;files;browser;explorer;
+MimeType=inode/directory;

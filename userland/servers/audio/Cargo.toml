@@ -1,0 +1,21 @@
+[package]
+name = "hxaudio"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxaudio"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdriver = { path = "../../drivers/lib" }
+hxmath = { path = "../../math" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

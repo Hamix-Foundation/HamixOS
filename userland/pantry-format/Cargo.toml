@@ -1,0 +1,12 @@
+[package]
+name = "hxpantry"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxsign = { path = "../sign" }
+
+[lints]
+workspace = true

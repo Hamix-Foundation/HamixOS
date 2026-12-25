@@ -1,0 +1,5 @@
+wheel:*:0:root,user,live
+daemon:*:1:
+operator:*:5:root
+user:*:1000:
+live:*:1001:

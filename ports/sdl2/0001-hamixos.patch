@@ -1,0 +1,241 @@
+diff --git a/cmake/sdlchecks.cmake b/cmake/sdlchecks.cmake
+index ea4c0ff..bd26fa3 100644
+--- a/cmake/sdlchecks.cmake
++++ b/cmake/sdlchecks.cmake
+@@ -658,7 +658,7 @@ endmacro()
+ macro(CheckWayland)
+   if(SDL_WAYLAND)
+     set(WAYLAND_FOUND FALSE)
+-    pkg_check_modules(PKG_WAYLAND "wayland-client>=1.18" wayland-egl wayland-cursor egl "xkbcommon>=0.5.0")
++    pkg_check_modules(PKG_WAYLAND "wayland-client>=1.18" wayland-egl wayland-cursor "xkbcommon>=0.5.0")
+ 
+     if(PKG_WAYLAND_FOUND)
+       set(WAYLAND_FOUND TRUE)
+diff --git a/src/misc/unix/SDL_sysurl.c b/src/misc/unix/SDL_sysurl.c
+index 42218a7..a805b1c 100644
+--- a/src/misc/unix/SDL_sysurl.c
++++ b/src/misc/unix/SDL_sysurl.c
+@@ -28,6 +28,21 @@
+ #include <sys/wait.h>
+ #include <errno.h>
+ 
++#ifdef __hamixos__
++#include <spawn.h>
++
++int SDL_SYS_OpenURL(const char *url)
++{
++    pid_t pid;
++    const char *args[] = { "xdg-open", url, NULL };
++    int error = posix_spawnp(&pid, args[0], NULL, NULL, (char **)args, environ);
++
++    if (error != 0) {
++        return SDL_SetError("posix_spawnp() failed: %s", strerror(error));
++    }
++    return 0;
++}
++#else
+ int SDL_SYS_OpenURL(const char *url)
+ {
+     const pid_t pid1 = fork();
+@@ -80,3 +95,4 @@ int SDL_SYS_OpenURL(const char *url)
+ }
+ 
+ /* vi: set ts=4 sw=4 expandtab: */
++#endif
+diff --git a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_waylandframebuffer.c
+new file mode 100644
+index 0000000..9f1e61f
+--- /dev/null
++++ b/src/video/wayland/SDL_waylandframebuffer.c
+@@ -0,0 +1,54 @@
++#include "../../SDL_internal.h"
++
++#ifdef SDL_VIDEO_DRIVER_WAYLAND
++
++#include "../SDL_sysvideo.h"
++#include "SDL_waylandvideo.h"
++#include "SDL_waylandwindow.h"
++#include "SDL_waylandshmbuffer.h"
++#include "SDL_waylandframebuffer.h"
++
++void Wayland_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
++{
++    SDL_WindowData *data = window->driverdata;
++
++    if (data) {
++        Wayland_ReleaseSHMBuffer(&data->framebuffer);
++    }
++}
++
++int Wayland_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, void **pixels, int *pitch)
++{
++    SDL_WindowData *data = window->driverdata;
++    int width, height;
++
++    SDL_GetWindowSizeInPixels(window, &width, &height);
++    Wayland_DestroyWindowFramebuffer(_this, window);
++    if (Wayland_AllocSHMBufferFormat(width, height, WL_SHM_FORMAT_XRGB8888, &data->framebuffer) < 0) {
++        return -1;
++    }
++    *format = SDL_PIXELFORMAT_RGB888;
++    *pixels = data->framebuffer.shm_data;
++    *pitch = width * 4;
++    return 0;
++}
++
++int Wayland_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects)
++{
++    SDL_WindowData *data = window->driverdata;
++    SDL_VideoData *video = _this->driverdata;
++    int i;
++
++    if (!data->framebuffer.wl_buffer) {
++        return SDL_SetError("The window has no framebuffer");
++    }
++    wl_surface_attach(data->surface, data->framebuffer.wl_buffer, 0, 0);
++    for (i = 0; i < numrects; i++) {
++        wl_surface_damage(data->surface, rects[i].x, rects[i].y, rects[i].w, rects[i].h);
++    }
++    wl_surface_commit(data->surface);
++    WAYLAND_wl_display_flush(video->display);
++    return 0;
++}
++
++#endif
+diff --git a/src/video/wayland/SDL_waylandframebuffer.h b/src/video/wayland/SDL_waylandframebuffer.h
+new file mode 100644
+index 0000000..5b4c4a9
+--- /dev/null
++++ b/src/video/wayland/SDL_waylandframebuffer.h
+@@ -0,0 +1,10 @@
++#include "../../SDL_internal.h"
++
++#ifndef SDL_waylandframebuffer_h_
++#define SDL_waylandframebuffer_h_
++
++extern int Wayland_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, void **pixels, int *pitch);
++extern int Wayland_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects);
++extern void Wayland_DestroyWindowFramebuffer(_THIS, SDL_Window *window);
++
++#endif
+diff --git a/src/video/wayland/SDL_waylandmessagebox.c b/src/video/wayland/SDL_waylandmessagebox.c
+index 1744dbd..87a3b0b 100644
+--- a/src/video/wayland/SDL_waylandmessagebox.c
++++ b/src/video/wayland/SDL_waylandmessagebox.c
+@@ -37,6 +37,38 @@
+ 
+ #define MAX_BUTTONS 8 /* Maximum number of buttons supported */
+ 
++#ifdef __hamixos__
++#include <spawn.h>
++
++extern char **environ;
++
++static int run_zenity(const char **args, int fd_pipe[2]) {
++    int status;
++    int error;
++    pid_t pid;
++    posix_spawn_file_actions_t actions;
++
++    posix_spawn_file_actions_init(&actions);
++    posix_spawn_file_actions_addclose(&actions, fd_pipe[0]);
++    posix_spawn_file_actions_adddup2(&actions, fd_pipe[1], STDOUT_FILENO);
++    error = posix_spawnp(&pid, "zenity", &actions, NULL, (char **)args, environ);
++    posix_spawn_file_actions_destroy(&actions);
++    close(fd_pipe[1]);
++    if (error != 0) {
++        return SDL_SetError("zenity failed to launch: %s", strerror(error));
++    }
++    if (waitpid(pid, &status, 0) != pid) {
++        return SDL_SetError("Waiting on zenity failed: %s", strerror(errno));
++    }
++    if (!WIFEXITED(status)) {
++        return SDL_SetError("zenity failed for some reason");
++    }
++    if (WEXITSTATUS(status) >= 128) {
++        return SDL_SetError("zenity reported error or failed to launch: %d", WEXITSTATUS(status));
++    }
++    return 0;
++}
++#else
+ static int run_zenity(const char **args, int fd_pipe[2]) {
+     int status;
+     pid_t pid1;
+@@ -73,6 +105,7 @@ static int run_zenity(const char **args, int fd_pipe[2]) {
+         return 0; /* success! */
+     }
+ }
++#endif
+ 
+ static int get_zenity_version(int *major, int *minor) {
+     int fd_pipe[2]; /* fd_pipe[0]: read end of pipe, fd_pipe[1]: write end of pipe */
+diff --git a/src/video/wayland/SDL_waylandshmbuffer.c b/src/video/wayland/SDL_waylandshmbuffer.c
+index a64c7c3..84a82d1 100644
+--- a/src/video/wayland/SDL_waylandshmbuffer.c
++++ b/src/video/wayland/SDL_waylandshmbuffer.c
+@@ -115,13 +115,17 @@ static struct wl_buffer_listener buffer_listener = {
+ };
+ 
+ int Wayland_AllocSHMBuffer(int width, int height, struct Wayland_SHMBuffer *shmBuffer)
++{
++    return Wayland_AllocSHMBufferFormat(width, height, WL_SHM_FORMAT_ARGB8888, shmBuffer);
++}
++
++int Wayland_AllocSHMBufferFormat(int width, int height, Uint32 SHM_FMT, struct Wayland_SHMBuffer *shmBuffer)
+ {
+     SDL_VideoDevice *vd = SDL_GetVideoDevice();
+     SDL_VideoData *data = vd->driverdata;
+     struct wl_shm_pool *shm_pool;
+     int shm_fd;
+     int stride;
+-    const Uint32 SHM_FMT = WL_SHM_FORMAT_ARGB8888;
+ 
+     if (!shmBuffer) {
+         return SDL_InvalidParamError("shmBuffer");
+diff --git a/src/video/wayland/SDL_waylandshmbuffer.h b/src/video/wayland/SDL_waylandshmbuffer.h
+index fb6649a..ab727cd 100644
+--- a/src/video/wayland/SDL_waylandshmbuffer.h
++++ b/src/video/wayland/SDL_waylandshmbuffer.h
+@@ -29,6 +29,7 @@ struct Wayland_SHMBuffer
+ 
+ /* Allocates an SHM buffer with the format WL_SHM_FORMAT_ARGB8888 */
+ extern int Wayland_AllocSHMBuffer(int width, int height, struct Wayland_SHMBuffer *shmBuffer);
++extern int Wayland_AllocSHMBufferFormat(int width, int height, Uint32 format, struct Wayland_SHMBuffer *shmBuffer);
+ extern void Wayland_ReleaseSHMBuffer(struct Wayland_SHMBuffer *shmBuffer);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_waylandvideo.c
+index 0549520..af126b9 100644
+--- a/src/video/wayland/SDL_waylandvideo.c
++++ b/src/video/wayland/SDL_waylandvideo.c
+@@ -31,6 +31,7 @@
+ #include "SDL_waylandvideo.h"
+ #include "SDL_waylandevents_c.h"
+ #include "SDL_waylandwindow.h"
++#include "SDL_waylandframebuffer.h"
+ #include "SDL_waylandopengles.h"
+ #include "SDL_waylandmouse.h"
+ #include "SDL_waylandkeyboard.h"
+@@ -255,6 +256,9 @@ static SDL_VideoDevice *Wayland_CreateDevice(void)
+     device->GL_DeleteContext = Wayland_GLES_DeleteContext;
+ #endif
+ 
++    device->CreateWindowFramebuffer = Wayland_CreateWindowFramebuffer;
++    device->UpdateWindowFramebuffer = Wayland_UpdateWindowFramebuffer;
++    device->DestroyWindowFramebuffer = Wayland_DestroyWindowFramebuffer;
+     device->CreateSDLWindow = Wayland_CreateWindow;
+     device->ShowWindow = Wayland_ShowWindow;
+     device->HideWindow = Wayland_HideWindow;
+diff --git a/src/video/wayland/SDL_waylandwindow.h b/src/video/wayland/SDL_waylandwindow.h
+index 618fd21..bcc23a5 100644
+--- a/src/video/wayland/SDL_waylandwindow.h
++++ b/src/video/wayland/SDL_waylandwindow.h
+@@ -78,6 +78,7 @@ typedef struct
+     } shell_surface_type;
+ 
+     struct wl_egl_window *egl_window;
++    struct Wayland_SHMBuffer framebuffer;
+     struct SDL_WaylandInput *keyboard_device;
+ #ifdef SDL_VIDEO_OPENGL_EGL
+     EGLSurface egl_surface;

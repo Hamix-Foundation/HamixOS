@@ -1,0 +1,66 @@
+#ifndef _LIMITS_H_
+#define _LIMITS_H_
+
+#include <sys/cdefs.h>
+#include_next <limits.h>
+
+__BEGIN_DECLS
+
+#undef MB_LEN_MAX
+#define MB_LEN_MAX 6
+
+#define SSIZE_MAX LONG_MAX
+#define PATH_MAX 1024
+#define NAME_MAX 255
+#define PIPE_BUF 512
+#define IOV_MAX 1024
+#define LINE_MAX 2048
+#define LINK_MAX 32767
+#define MAX_CANON 255
+#define MAX_INPUT 255
+#define HOST_NAME_MAX 255
+#define LOGIN_NAME_MAX 33
+#define TTY_NAME_MAX 32
+#define TZNAME_MAX 255
+#define SYMLOOP_MAX 32
+#define CHILD_MAX 1024
+#define STREAM_MAX 256
+#define ATEXIT_MAX 32
+#define NL_ARGMAX 9
+#define NL_LANGMAX 31
+#define NL_MSGMAX 32767
+#define NL_SETMAX 255
+#define NL_TEXTMAX 2048
+#define NZERO 0
+#define PTHREAD_KEYS_MAX 128
+#define PTHREAD_STACK_MIN 16384
+#define PTHREAD_DESTRUCTOR_ITERATIONS 4
+#define SEM_VALUE_MAX 0x7fffffff
+#define RE_DUP_MAX 255
+#ifndef NGROUPS_MAX
+#define NGROUPS_MAX 16
+#endif
+
+#define _POSIX_ARG_MAX 4096
+#define _POSIX_CHILD_MAX 25
+#define _POSIX_HOST_NAME_MAX 255
+#define _POSIX_LINK_MAX 8
+#define _POSIX_LOGIN_NAME_MAX 9
+#define _POSIX_MAX_CANON 255
+#define _POSIX_MAX_INPUT 255
+#define _POSIX_NAME_MAX 14
+#define _POSIX_NGROUPS_MAX 8
+#define _POSIX_OPEN_MAX 20
+#define _POSIX_PATH_MAX 256
+#define _POSIX_PIPE_BUF 512
+#define _POSIX_SSIZE_MAX 32767
+#define _POSIX_STREAM_MAX 8
+#define _POSIX_SYMLOOP_MAX 8
+#define _POSIX_TTY_NAME_MAX 9
+#define _POSIX_TZNAME_MAX 6
+#define _POSIX2_LINE_MAX 2048
+#define _XOPEN_IOV_MAX 16
+
+__END_DECLS
+
+#endif

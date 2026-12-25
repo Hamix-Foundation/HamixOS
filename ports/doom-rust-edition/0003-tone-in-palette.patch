@@ -1,0 +1,209 @@
+diff --git a/src/render/gpu/context.rs b/src/render/gpu/context.rs
+index 36c41bc..518cc9b 100644
+--- a/src/render/gpu/context.rs
++++ b/src/render/gpu/context.rs
+@@ -33,11 +33,15 @@ pub struct GpuRenderer {
+     vbuf: wgpu::Buffer,
+     vcap: u64,
+     materials: Materials,
++    palettes: Vec<u32>,
++    tone: Option<(f32, i32)>,
+     srgb: bool,
+     pub backend: &'static str,
+     pub adapter_name: String,
+ }
+ 
++const PALETTE_BASE: usize = 32 * 256;
++
+ fn shader(device: &wgpu::Device, label: &str, src: &str) -> wgpu::ShaderModule {
+     device.create_shader_module(wgpu::ShaderModuleDescriptor {
+         label: Some(label),
+@@ -59,6 +63,29 @@ fn depth_state(write: bool, compare: wgpu::CompareFunction) -> wgpu::DepthStenci
+     }
+ }
+ 
++fn graded(c: [f32; 3], graphics: i32) -> [f32; 3] {
++    let contrast = |v: f32, k: f32| ((v - 0.5) * k + 0.5).clamp(0.0, 1.0);
++    match graphics {
++        i32::MIN..=0 => c,
++        1 => c.map(|v| contrast(v, 1.03)),
++        _ => {
++            let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
++            c.map(|v| contrast(luma + (v - luma) * 1.16, 1.08))
++        }
++    }
++}
++
++fn exponent(gamma: f32) -> f32 {
++    1.0 / gamma.max(0.25)
++}
++
++fn toned(rgba: u32, gamma: f32, graphics: i32) -> u32 {
++    let channel = |shift: u32| ((rgba >> shift) & 0xFF) as f32 / 255.0;
++    graded([channel(16), channel(8), channel(0)], graphics)
++        .iter()
++        .fold(0xFF, |out, v| (out << 8) | (v.powf(exponent(gamma)) * 255.0).round() as u32)
++}
++
+ fn material_data(wad: &WadData) -> Vec<u32> {
+     let mut data = Vec::with_capacity(32 * 256 + 14 * 256);
+     for c in 0..32 {
+@@ -279,7 +306,7 @@ impl GpuRenderer {
+         let mat_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+             label: Some("materials"),
+             contents: bytemuck::cast_slice(&mat_data),
+-            usage: wgpu::BufferUsages::STORAGE,
++            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+         });
+ 
+         let scene_ubo = device.create_buffer(&wgpu::BufferDescriptor {
+@@ -528,6 +555,8 @@ impl GpuRenderer {
+             vbuf,
+             vcap,
+             materials,
++            palettes: mat_data[PALETTE_BASE..].to_vec(),
++            tone: None,
+             srgb,
+             backend: backend_name,
+             adapter_name: name,
+@@ -597,6 +626,15 @@ impl GpuRenderer {
+         }
+     }
+ 
++    fn update_tone(&mut self, gamma: f32, graphics: i32) {
++        if self.tone.replace((gamma, graphics)) == Some((gamma, graphics)) {
++            return;
++        }
++        let data: Vec<u32> = self.palettes.iter().map(|&c| toned(c, gamma, graphics)).collect();
++        let offset = (PALETTE_BASE * std::mem::size_of::<u32>()) as wgpu::BufferAddress;
++        self.queue.write_buffer(&self.mat_buf, offset, bytemuck::cast_slice(&data));
++    }
++
+     pub fn render(&mut self, r: &Renderer, scene: &Scene, logo: Option<(i32, i32, i32)>, gamma: f32, palette: i32, dim: f32, light_mode: i32, graphics: i32) -> bool {
+         if r.w as u32 != self.config.width || r.h as u32 != self.config.height {
+             self.resize(r.w as u32, r.h as u32);
+@@ -605,6 +643,7 @@ impl GpuRenderer {
+             return false;
+         }
+         let (w, h) = (self.config.width, self.config.height);
++        self.update_tone(gamma, graphics);
+         let vh = (r.view_h as u32).clamp(1, h);
+         let (sky_x, sky_y, sky_w, sky_h) = match scene.sky {
+             Some(t) => (t.x, t.y, t.w, t.h),
+@@ -622,7 +661,7 @@ impl GpuRenderer {
+             angle: r.viewangle,
+             extralight: r.extralight as f32,
+             fixed_cmap: r.fixedcolormap as f32,
+-            dim,
++            dim: dim.max(0.0).powf(exponent(gamma)),
+             sky_x,
+             sky_y,
+             sky_w,
+diff --git a/src/render/gpu/shaders/overlay.wgsl b/src/render/gpu/shaders/overlay.wgsl
+index 6ef1c0c..f3524a7 100644
+--- a/src/render/gpu/shaders/overlay.wgsl
++++ b/src/render/gpu/shaders/overlay.wgsl
+@@ -27,21 +27,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+     return select(hi, lo, c <= vec3<f32>(0.04045));
+ }
+ 
+-fn grade_color(c: vec3<f32>) -> vec3<f32> {
+-    if (u.graphics < 0.5) {
+-        return c;
+-    }
+-    var out = c;
+-    if (u.graphics > 1.5) {
+-        let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+-        out = mix(vec3<f32>(l), c, 1.16);
+-        out = clamp((out - vec3<f32>(0.5)) * 1.08 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    } else {
+-        out = clamp((out - vec3<f32>(0.5)) * 1.03 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    }
+-    return out;
+-}
+-
+ @fragment
+ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     let p = vec2<i32>(i32(pos.x), i32(pos.y));
+@@ -55,8 +40,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+         f32((rgba >> 8u) & 255u),
+         f32(rgba & 255u),
+     ) / 255.0;
+-    rgb = grade_color(rgb) * u.dim;
+-    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / max(u.gamma, 0.25)));
++    rgb = rgb * u.dim;
+     if (u.srgb > 0.5) {
+         rgb = srgb_to_linear(rgb);
+     }
+diff --git a/src/render/gpu/shaders/scene.wgsl b/src/render/gpu/shaders/scene.wgsl
+index 9739d35..561e335 100644
+--- a/src/render/gpu/shaders/scene.wgsl
++++ b/src/render/gpu/shaders/scene.wgsl
+@@ -114,21 +114,6 @@ fn cmap_color(cmap: u32, idx: u32) -> vec3<f32> {
+     return palette_color(lit);
+ }
+ 
+-fn grade_color(c: vec3<f32>) -> vec3<f32> {
+-    if (u.graphics < 0.5) {
+-        return c;
+-    }
+-    var out = c;
+-    if (u.graphics > 1.5) {
+-        let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+-        out = mix(vec3<f32>(l), c, 1.16);
+-        out = clamp((out - vec3<f32>(0.5)) * 1.08 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    } else {
+-        out = clamp((out - vec3<f32>(0.5)) * 1.03 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    }
+-    return out;
+-}
+-
+ @fragment
+ fn fs(in: VOut) -> @location(0) vec4<f32> {
+     let texel = atlas_texel(in.uv, in.tex, in.flags);
+@@ -177,8 +162,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
+             rgb = cmap_color(u32(floor(lp)), idx);
+         }
+     }
+-    rgb = grade_color(rgb) * u.dim;
+-    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / max(u.gamma, 0.25)));
++    rgb = rgb * u.dim;
+     if (u.srgb > 0.5) {
+         rgb = srgb_to_linear(rgb);
+     }
+diff --git a/src/render/gpu/shaders/sky.wgsl b/src/render/gpu/shaders/sky.wgsl
+index c50a1d6..3b9c99b 100644
+--- a/src/render/gpu/shaders/sky.wgsl
++++ b/src/render/gpu/shaders/sky.wgsl
+@@ -44,21 +44,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+     return select(hi, lo, c <= vec3<f32>(0.04045));
+ }
+ 
+-fn grade_color(c: vec3<f32>) -> vec3<f32> {
+-    if (u.graphics < 0.5) {
+-        return c;
+-    }
+-    var out = c;
+-    if (u.graphics > 1.5) {
+-        let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+-        out = mix(vec3<f32>(l), c, 1.16);
+-        out = clamp((out - vec3<f32>(0.5)) * 1.08 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    } else {
+-        out = clamp((out - vec3<f32>(0.5)) * 1.03 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+-    }
+-    return out;
+-}
+-
+ fn rem_euclid(v: i32, m: i32) -> i32 {
+     var r = v % m;
+     if (r < 0) {
+@@ -91,8 +76,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+         f32((rgba >> 8u) & 255u),
+         f32(rgba & 255u),
+     ) / 255.0;
+-    rgb = grade_color(rgb) * u.dim;
+-    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / max(u.gamma, 0.25)));
++    rgb = rgb * u.dim;
+     if (u.srgb > 0.5) {
+         rgb = srgb_to_linear(rgb);
+     }

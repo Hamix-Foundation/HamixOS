@@ -1,0 +1,68 @@
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 671de7c..1b81998 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -239,6 +239,8 @@ pub(crate) fn find_wad(args: &[String]) -> Option<PathBuf> {
+         }
+     }
+     let mut dirs = vec![PathBuf::from(".")];
++    #[cfg(target_os = "hamixos")]
++    dirs.push(PathBuf::from(crate::config::SHARED_DATA));
+     if let Ok(exe) = std::env::current_exe() {
+         let mut d = exe.parent().map(|p| p.to_path_buf());
+         for _ in 0..4 {
+diff --git a/src/audio/mod.rs b/src/audio/mod.rs
+index a4fb315..14eaeb3 100644
+--- a/src/audio/mod.rs
++++ b/src/audio/mod.rs
+@@ -386,6 +386,8 @@ struct OggTrack {
+ 
+ fn music_dirs() -> Vec<std::path::PathBuf> {
+     let mut v = vec![std::path::PathBuf::from("music")];
++    #[cfg(target_os = "hamixos")]
++    v.push(std::path::Path::new(crate::config::SHARED_DATA).join("music"));
+     if let Ok(exe) = std::env::current_exe() {
+         if let Some(dir) = exe.parent() {
+             v.push(dir.join("music"));
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index d405566..f630f73 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -92,14 +92,37 @@ impl Default for Settings {
+     }
+ }
+ 
++#[cfg(not(target_os = "hamixos"))]
+ pub fn config_path() -> PathBuf {
+     PathBuf::from("doom_hx.cfg")
+ }
+ 
++#[cfg(not(target_os = "hamixos"))]
+ pub fn saves_dir() -> PathBuf {
+     PathBuf::from("saves")
+ }
+ 
++#[cfg(target_os = "hamixos")]
++fn data_dir() -> PathBuf {
++    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
++    let dir = home.join(".local/share/doom-rust-edition");
++    let _ = fs::create_dir_all(&dir);
++    dir
++}
++
++#[cfg(target_os = "hamixos")]
++pub fn config_path() -> PathBuf {
++    data_dir().join("doom_hx.cfg")
++}
++
++#[cfg(target_os = "hamixos")]
++pub fn saves_dir() -> PathBuf {
++    data_dir().join("saves")
++}
++
++#[cfg(target_os = "hamixos")]
++pub const SHARED_DATA: &str = "/usr/local/share/doom-rust-edition";
++
+ impl Settings {
+     pub fn load() -> Self {
+         let mut s = Self::default();

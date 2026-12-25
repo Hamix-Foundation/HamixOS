@@ -1,0 +1,19 @@
+[package]
+name = "xtask"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+microhx-abi = { path = "../../microhx/abi" }
+microhx-boot = { path = "../../microhx/boot" }
+hxfs-volume = { path = "../../userland/fs" }
+hxabi = { path = "../../userland/abi" }
+hxproto = { path = "../../userland/proto" }
+hxfont = { path = "../../userland/font" }
+hxpantry = { path = "../../userland/pantry-format" }
+hxsign = { path = "../../userland/sign" }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "nook-ui-framework"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "nook_ui"
+bench = false
+
+[dependencies]
+hxdraw = { path = "../../draw" }
+hxfont = { path = "../../font" }
+hxkeymap = { path = "../../keymap" }
+
+[target.'cfg(target_os = "hamixos")'.dependencies]
+hxdisplay = { path = "../../servers/display" }
+hxmath = { path = "../../math" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

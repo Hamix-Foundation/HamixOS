@@ -1,0 +1,19 @@
+[package]
+name = "microhx-selftest"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "microhx-selftest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+microhx-boot = { path = "../boot" }
+microhx-sys = { path = "../sys" }
+
+[lints]
+workspace = true

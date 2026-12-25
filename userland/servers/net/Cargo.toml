@@ -1,0 +1,22 @@
+[package]
+name = "hxnet"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxnet"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdriver = { path = "../../drivers/lib" }
+hxip = { path = "../../net/ip" }
+hxnic = { path = "../../drivers/nic" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

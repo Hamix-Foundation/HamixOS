@@ -1,0 +1,25 @@
+[package]
+name = "hxproto"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "hxproto-test"
+path = "selftest/main.rs"
+test = false
+bench = false
+
+[dependencies]
+microhx-abi = { path = "../../microhx/abi" }
+
+[target.'cfg(target_os = "hamixos")'.dependencies]
+hxrt = { path = "../rt" }
+
+[lints]
+workspace = true

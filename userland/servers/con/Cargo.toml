@@ -1,0 +1,24 @@
+[package]
+name = "hxcon"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxcon"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxgpu = { path = "../gpu" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+hxfont = { path = "../../font" }
+hxkeymap = { path = "../../keymap" }
+hxtty = { path = "../../tty" }
+microhx-boot = { path = "../../../microhx/boot" }
+
+[lints]
+workspace = true

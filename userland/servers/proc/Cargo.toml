@@ -1,0 +1,26 @@
+[package]
+name = "hxproc"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxproc"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxproc-test"
+path = "selftest/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+hxspawn = { path = "../../spawn" }
+
+[lints]
+workspace = true

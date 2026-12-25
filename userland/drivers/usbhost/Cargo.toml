@@ -1,0 +1,12 @@
+[package]
+name = "hxusbhost"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxhid = { path = "../hid" }
+
+[lints]
+workspace = true

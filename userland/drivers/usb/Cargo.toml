@@ -1,0 +1,22 @@
+[package]
+name = "hxusb"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxusb"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxdriver = { path = "../lib" }
+hxhid = { path = "../hid" }
+hxusbhost = { path = "../usbhost" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

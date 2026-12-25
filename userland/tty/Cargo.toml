@@ -1,0 +1,16 @@
+[package]
+name = "hxtty"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+hxproto = { path = "../proto" }
+
+[lints]
+workspace = true

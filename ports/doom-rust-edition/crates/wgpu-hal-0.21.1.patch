@@ -1,0 +1,55 @@
+diff --git a/src/vulkan/instance.rs b/src/vulkan/instance.rs
+index e18c10e..d244ec0 100644
+--- a/src/vulkan/instance.rs
++++ b/src/vulkan/instance.rs
+@@ -590,6 +590,7 @@ impl crate::Instance for super::Instance {
+         profiling::scope!("Init Vulkan Backend");
+         use crate::auxil::cstr_from_bytes_until_nul;
+ 
++        #[cfg(not(target_os = "hamixos"))]
+         let entry = unsafe {
+             profiling::scope!("Load vk library");
+             ash::Entry::load()
+@@ -597,6 +598,12 @@ impl crate::Instance for super::Instance {
+         .map_err(|err| {
+             crate::InstanceError::with_source(String::from("missing Vulkan entry points"), err)
+         })?;
++        #[cfg(target_os = "hamixos")]
++        let entry = unsafe {
++            ash::Entry::from_static_fn(vk::StaticFn {
++                get_instance_proc_addr: linked_icd::vk_icdGetInstanceProcAddr,
++            })
++        };
+         let version = {
+             profiling::scope!("vkEnumerateInstanceVersion");
+             entry.try_enumerate_instance_version()
+@@ -638,10 +645,13 @@ impl crate::Instance for super::Instance {
+ 
+         let extensions = Self::desired_extensions(&entry, instance_api_version, desc.flags)?;
+ 
++        #[cfg(not(target_os = "hamixos"))]
+         let instance_layers = {
+             profiling::scope!("vkEnumerateInstanceLayerProperties");
+             entry.enumerate_instance_layer_properties()
+         };
++        #[cfg(target_os = "hamixos")]
++        let instance_layers: Result<Vec<vk::LayerProperties>, vk::Result> = Ok(Vec::new());
+         let instance_layers = instance_layers.map_err(|e| {
+             log::debug!("enumerate_instance_layer_properties: {:?}", e);
+             crate::InstanceError::with_source(
+@@ -1115,3 +1125,15 @@ impl crate::Surface for super::Surface {
+ 
+     unsafe fn discard_texture(&self, _texture: super::SurfaceTexture) {}
+ }
++
++#[cfg(target_os = "hamixos")]
++mod linked_icd {
++    use ash::vk;
++
++    extern "system" {
++        pub fn vk_icdGetInstanceProcAddr(
++            instance: vk::Instance,
++            name: *const std::os::raw::c_char,
++        ) -> vk::PFN_vkVoidFunction;
++    }
++}

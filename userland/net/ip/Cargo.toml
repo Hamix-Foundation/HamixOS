@@ -1,0 +1,13 @@
+[package]
+name = "hxip"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[lints]
+workspace = true

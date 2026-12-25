@@ -1,0 +1,12 @@
+[package]
+name = "hxlibc-link"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false

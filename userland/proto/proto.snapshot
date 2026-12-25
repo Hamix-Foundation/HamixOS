@@ -1,0 +1,702 @@
+wire 2.0
+  label hello 0
+  hello request (id: usize, major: usize, minor: usize) -> (usize, usize, usize)
+  label ring_open 1 (pages_log2: usize, slot_words: usize, notify: cap) -> (usize, usize, cap)
+  label ring_page 2 (ring: usize, page: usize) -> cap
+  label ring_close 3 (ring: usize) -> ()
+  label first_ordinal 16
+  badge ring_signal 0x8000000000000000
+  label reply 0x80000000
+  status ok 0
+  status protocol_base 0x10000
+  status Malformed 0x10001
+  status TooLong 0x10002
+  status TooManyCaps 0x10003
+  status Unsendable 0x10004
+  status UnknownMessage 0x10005
+  status Version 0x10006
+  status BadStatus 0x10007
+  status Transport 0x10008
+  status NoMemory 0x10009
+  status Busy 0x1000a
+  status Broken 0x1000b
+  id fnv1a64
+  encode integer one word, signed sign-extended, range checked
+  encode bool one word 0 or 1
+  encode option tag word 0 or 1, then the value
+  encode array and tuple elements in order
+  encode struct fields in declaration order
+  encode bytes length word, then little-endian words with zero padding
+  encode cap transferred capabilities in field order, at most 3 per message, received into consecutive slots
+  ring page 4096 pages 1..=16 per ring
+  ring slot words 4..=32 power of two
+  ring word tail 0 head 16 sleeping 17 entries 32
+  ring capacity power of two, indices free running
+  ring entry tag, code << 8 | len, payload
+  ring pair submission then completion
+start 2.5
+  magic 0x54524154535848
+  page 4096 bytes, argument 3352
+  max untyped 32
+  label exit 0x100 (code: isize)
+  args NUL-terminated, first is the program path
+  environment (2.1) after args_len: NUL-terminated entries, then one more NUL
+  max names 16, name 24 bytes NUL-padded
+  name '/' then [a-z0-9._-] components joined by '/', unique
+  name entry 32 bytes: cap 0 8, bytes 8 24
+  cnode_bits 1..=16, empty slots below 2^cnode_bits
+  seed 32 random bytes, fresh for every process
+  inheritance (2.2) after the environment terminator, aligned to 8: ignored_signals, blocked_signals (bit n = signal n), umask as little-endian u64; absent means none ignored, none blocked, umask 0o22
+  cpu features (2.3) one little-endian u64 right after the inheritance: the boot record CPU_FEATURES; absent means 0
+  limits (2.5) four little-endian u64 right after the cpu features: descriptors current and ceiling, cores current and ceiling; 0xffffffffffffffff or absent means unlimited
+  spilled launch (2.4) when args_len is 0xffffffffffffffff: args holds three little-endian words: address, bytes (at most 262144), args_len; the area has the layout of args
+  field magic 0 8
+  field version 8 8
+  field ipc_buffer 16 8
+  field user_top 24 8
+  field counter_frequency 32 8
+  field tcb 40 8
+  field cnode 48 8
+  field cnode_bits 56 8
+  field vspace 64 8
+  field sched_context 72 8
+  field exit 80 8
+  field parent 88 8
+  field priority 96 8
+  field empty 104 16
+  field untyped 120 16
+  field sched_control 136 16
+  field untyped_bits 152 32
+  field names_len 184 8
+  field names 192 512
+  field seed 704 32
+  field args_len 736 8
+  field args 744 3352
+protocol hxroot 1.3
+  struct Usage { limit: u64, used: u64 }
+  struct Processor { model: bytes<64>, cpus: u32 }
+  struct ServerInfo { id: u64, memory: u64, cpu_us: u64, name: bytes<32> }
+  message 16 memory(size_bits: u8) -> cap
+  message 17 usage() -> Usage
+  message 18 system_usage() -> Usage
+  message 19 processor() -> Processor
+  message 20 server(index: u32) -> option<ServerInfo>
+  message 21 lend(size_bits: u8, id: u64) -> cap
+  message 22 reclaim(id: u64) -> ()
+  error 1 Quota
+  error 2 NoMemory
+  error 3 BadSize
+  error 4 Unknown
+  error 5 NotLent
+protocol hxmm 1.0
+  struct MemoryUsage { limit: u64, used: u64 }
+  message 16 attach(vspace: cap) -> ()
+  message 17 map(va: usize, pages: usize, prot: u8) -> ()
+  message 18 unmap(va: usize, pages: usize) -> ()
+  message 19 protect(va: usize, pages: usize, prot: u8) -> ()
+  message 20 usage() -> MemoryUsage
+  message 21 detach() -> ()
+  error 1 Quota
+  error 2 NoMemory
+  error 3 BadRange
+  error 4 BadProtection
+  error 5 Mapped
+  error 6 NotMapped
+  error 7 NotAttached
+  error 8 Attached
+  error 9 BadSpace
+protocol hxinitrd 3.0
+  struct Entry { name: bytes<64>, size: u64, mode: u32, uid: u32, gid: u32 }
+  message 16 size(path: bytes<64>) -> u64
+  message 17 read(path: bytes<64>, offset: u64) -> bytes<768>
+  message 18 list(index: u64) -> option<Entry>
+  message 19 window_page(index: u8) -> cap
+  message 20 read_window(path: bytes<64>, offset: u64) -> u32
+  error 1 NotFound
+  error 2 BadOffset
+  error 3 NoWindow
+protocol hxproc 2.15
+  struct Exit { pid: u64, how: u8, code: i64 }
+  struct Credentials { uid: u32, euid: u32, suid: u32, gid: u32, egid: u32, sgid: u32, groups_len: u8, groups: [u32; 16] }
+  struct Inherited { fd: u32, status: u32 }
+  struct System { model: bytes<64>, cpus: u32, memory_total: u64, memory_used: u64, processes: u32, uptime_ns: u64 }
+  struct ProcessInfo { pid: u64, parent: u64, group: u64, session: u64, uid: u32, gid: u32, state: u8, memory: u64, cpu_us: u64, name: bytes<32> }
+  struct CpuLoad { busy_us: u64, idle_us: u64 }
+  struct ServerInfo { id: u64, memory: u64, cpu_us: u64, name: bytes<32> }
+  struct ReceivedSignal { number: u8, how: u8, pid: u64, uid: u32, code: i64, more: bool }
+  struct ChildReport { pid: u64, how: u8, code: i64, uid: u32, cpu_us: u64 }
+  struct LoadAverage { one: u32, five: u32, fifteen: u32 }
+  message 16 spawn(path: bytes<64>, args: bytes<512>) -> u64
+  message 17 wait(pid: u64) -> option<Exit>
+  message 18 notify(signal: cap) -> ()
+  message 19 kill(pid: u64) -> ()
+  message 20 getpid() -> u64
+  message 21 getppid() -> u64
+  message 22 spawn_io(path: bytes<64>, args: bytes<512>, stdio: [option<cap>; 3]) -> u64
+  message 23 signal(pid: u64, number: u8) -> ()
+  message 24 receive_signals(signal: cap) -> ()
+  message 25 take_signals() -> u64
+  message 26 terminate(number: u8) -> ()
+  message 27 set_group(pid: u64, group: u64) -> ()
+  message 28 group_of(pid: u64) -> u64
+  message 29 new_session() -> u64
+  message 30 session_of(pid: u64) -> u64
+  message 31 signal_group(group: u64, number: u8) -> ()
+  message 32 wait_group(group: u64) -> option<Exit>
+  message 33 spawn_job(path: bytes<64>, args: bytes<512>, stdio: [option<cap>; 3], group: u64) -> u64
+  message 34 session_signaler() -> cap
+  message 35 stage(part: bytes<768>, first: bool) -> ()
+  message 36 spawn_staged(path: bytes<64>, stdio: [option<cap>; 3], group: u64, argc: u32) -> u64
+  message 37 credentials() -> Credentials
+  message 38 set_user_ids(real: u32, effective: u32, saved: u32) -> ()
+  message 39 set_group_ids(real: u32, effective: u32, saved: u32) -> ()
+  message 40 set_groups(count: u8, groups: [u32; 16]) -> ()
+  message 41 stage_directory(directory: cap) -> ()
+  message 42 report_stop(number: u8) -> ()
+  message 43 wait_event(pid: u64, group: bool, report: u8) -> option<Exit>
+  message 44 exec_staged(path: bytes<64>, stdio: [option<cap>; 3], argc: u32) -> ()
+  message 45 stage_file(file: Inherited, handle: cap) -> ()
+  message 46 take_file() -> (cap, Inherited)
+  message 47 report_child_stops(report: bool) -> ()
+  message 48 memory(size_bits: u8) -> cap
+  message 49 stage_inheritance(ignored_signals: u64, blocked_signals: u64, umask: u16) -> ()
+  message 50 system() -> System
+  message 51 process(index: u32) -> option<ProcessInfo>
+  message 52 cpu_load(cpu: u32) -> option<CpuLoad>
+  message 53 server(index: u32) -> option<ServerInfo>
+  message 54 take_signal() -> option<ReceivedSignal>
+  message 55 fork_begin() -> (u64, cap, cap, option<cap>)
+  message 56 fork_memory(size_bits: u8) -> cap
+  message 57 fork_start(entry: u64, stack: u64, argument: u64, thread_pointer: u64) -> ()
+  message 58 fork_abandon() -> ()
+  message 59 report_child(pid: u64, group: bool, report: u8, keep: bool) -> option<ChildReport>
+  message 60 children_usage() -> u64
+  message 61 discard_children(discard: bool) -> ()
+  message 62 launch(stdio: [option<cap>; 3], group: u64, argc: u32) -> u64
+  message 63 replace(stdio: [option<cap>; 3], argc: u32) -> ()
+  message 64 queue_signal(pid: u64, number: u8, value: i64) -> ()
+  message 65 signal_all(number: u8) -> ()
+  message 67 stage_limits(descriptors: u64, descriptor_ceiling: u64, cores: u64, core_ceiling: u64) -> ()
+  message 68 host_name() -> bytes<64>
+  message 69 set_host_name(name: bytes<64>) -> ()
+  message 70 set_clock(realtime_at_zero: i64) -> ()
+  message 71 load_average() -> LoadAverage
+  message 72 pledge(own: option<u32>, programs: option<u32>) -> ()
+  message 73 program_path(pid: u64) -> bytes<768>
+  message 74 command_line(pid: u64, offset: u32) -> bytes<768>
+  message 75 set_command_line(line: bytes<768>) -> ()
+  message 76 niceness(scope: u8, who: u64) -> i32
+  message 77 set_niceness(scope: u8, who: u64, value: i32) -> ()
+  message 78 session_terminal() -> option<u32>
+  message 79 set_session_terminal(number: u32) -> ()
+  message 80 stage_program(program: cap) -> ()
+  message 66 watch_exit(pid: u64, waiter: u64, signal: option<cap>) -> option<Exit>
+  error 1 NotFound
+  error 2 BadImage
+  error 3 NoMemory
+  error 4 NoChild
+  error 5 NotAProcess
+  error 6 BadArguments
+  error 7 BadSignal
+  error 8 Unsupported
+  error 9 NotPermitted
+  error 10 NoAccess
+  error 11 TooLong
+  error 12 TooManyProcesses
+protocol hxplatform 1.5
+  struct Framebuffer { base: u64, size: u64, width: u32, height: u32, stride: u32, format: u32 }
+  struct PciHost { ecam: u64, first_bus: u8, last_bus: u8 }
+  struct Msi { address: u64, data: u32 }
+  struct Rtc { kind: u8, base: u64, century: u8 }
+  struct WallClock { unix_ns: i64, ticks: u64 }
+  message 16 framebuffer() -> Framebuffer
+  message 17 pci_host() -> PciHost
+  message 18 device_page(paddr: u64) -> cap
+  message 19 msi(requester: u16) -> (cap, Msi)
+  message 20 rtc() -> Rtc
+  message 21 io_ports(first: u16, last: u16) -> cap
+  message 22 wall_clock() -> WallClock
+  message 23 splash() -> u8
+  message 24 isa_interrupt(line: u8) -> cap
+  message 25 io_device(requester: u16) -> cap
+  error 1 Absent
+  error 2 NotDevice
+  error 3 NoMemory
+  error 4 Unsupported
+  error 5 Exhausted
+  error 6 Quota
+protocol hxdevice 1.2
+  struct Address { bus: u8, device: u8, function: u8 }
+  struct Framebuffer { base: u64, size: u64, width: u32, height: u32, stride: u32, format: u32 }
+  struct Rtc { kind: u8, base: u64, century: u8 }
+  struct WallClock { unix_ns: i64, ticks: u64 }
+  message 16 functions() -> u32
+  message 17 address(function: u32) -> Address
+  message 18 config(function: u32) -> bytes<256>
+  message 19 enable(function: u32) -> ()
+  message 20 page(function: u32, bar: u8, index: u32) -> cap
+  message 21 interrupt(function: u32) -> cap
+  message 22 framebuffer() -> Framebuffer
+  message 23 screen_page(index: u32) -> cap
+  message 24 rtc() -> Rtc
+  message 25 rtc_page() -> cap
+  message 26 rtc_ports() -> cap
+  message 27 wall_clock() -> WallClock
+  message 28 splash() -> u8
+  message 29 ps2_port(port: u16) -> cap
+  message 30 ps2_interrupt(of_pointer: bool) -> cap
+  message 31 io_space() -> cap
+  error 1 Absent
+  error 2 Denied
+  error 3 NoMemory
+  error 4 Unsupported
+  error 5 Exhausted
+  error 6 Malformed
+protocol hxpower 1.0
+  message 16 power_off() -> ()
+  message 17 reset() -> ()
+  error 1 Unsupported
+protocol hxcon 1.3
+  struct Size { columns: u16, rows: u16 }
+  message 16 write(data: bytes<768>) -> ()
+  message 17 read() -> bytes<256>
+  message 18 notify(signal: cap) -> ()
+  message 19 size() -> Size
+  message 20 terminal() -> cap
+  message 21 boot_progress(permille: u16) -> ()
+  message 22 boot_finished() -> ()
+  message 23 boot_handoff() -> ()
+  error 1 NoMemory
+  error 2 BadSignal
+protocol hxgpu 1.0
+  struct Mode { width: u32, height: u32, format: u32 }
+  message 16 outputs() -> u8
+  message 17 mode(output: u8) -> Mode
+  message 18 attach(output: u8) -> u32
+  message 19 page(output: u8, index: u32) -> cap
+  message 20 present(output: u8) -> ()
+  message 21 flush(output: u8, x: u32, y: u32, width: u32, height: u32) -> ()
+  message 22 notify(output: u8, signal: cap) -> ()
+  message 23 active(output: u8) -> bool
+  message 24 detach(output: u8) -> ()
+  error 1 NoMemory
+  error 2 NoOutput
+  error 3 TooManyClients
+  error 4 NotAttached
+  error 5 NotActive
+  error 6 OutOfRange
+protocol hxinput 1.2
+  struct KeyEvent { code: u16, action: u8 }
+  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8 }
+  message 16 next() -> option<KeyEvent>
+  message 17 notify(signal: cap) -> ()
+  message 18 pointer() -> option<PointerEvent>
+  message 19 notify_pointer(signal: cap) -> ()
+  message 20 grab() -> ()
+  message 21 release() -> ()
+  error 1 NoMemory
+  error 2 BadSignal
+  error 3 TooManyClients
+protocol hxinputfeed 1.0
+  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8 }
+  message 16 attach(repeats: bool) -> u32
+  message 17 key(device: u32, code: u16, pressed: bool) -> ()
+  message 18 pointer(device: u32, event: PointerEvent) -> ()
+  message 19 detach(device: u32) -> ()
+  error 1 NoMemory
+  error 2 UnknownDevice
+  error 3 TooManyDevices
+protocol hxvfs 2.21
+  struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
+  struct DirEntry { inode: u64, kind: u8, name: bytes<255>, next: u64 }
+  struct FsStat { block_size: u32, blocks: u64, free: u64, files: u64, free_files: u64, read_only: bool }
+  struct Termios { iflag: u32, oflag: u32, cflag: u32, lflag: u32, cc: [u8; 20], ispeed: u32, ospeed: u32 }
+  struct Credentials { uid: u32, euid: u32, suid: u32, gid: u32, egid: u32, sgid: u32, groups_len: u8, groups: [u32; 16] }
+  struct Time { seconds: i64, nanos: u32 }
+  struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
+  struct MountOptions { no_set_id: bool, no_execute: bool }
+  struct FileLock { exclusive: bool, start: u64, length: u64, process: u32 }
+  struct Alarm { deadline: u64, period: u64 }
+  struct Mounted { kind: bytes<16>, point: bytes<255>, options: MountOptions, usage: FsStat }
+  message 16 attach(token: cap) -> cap
+  message 17 open(path: bytes<256>, flags: u32, mode: u16) -> cap
+  message 18 duplicate() -> cap
+  message 19 close() -> ()
+  message 20 read(count: u32) -> bytes<768>
+  message 21 read_at(offset: u64, count: u32) -> bytes<768>
+  message 22 write(data: bytes<768>) -> u32
+  message 23 write_at(offset: u64, data: bytes<768>) -> u32
+  message 24 seek(offset: i64, whence: u8) -> u64
+  message 25 stat() -> Stat
+  message 26 stat_at(path: bytes<256>) -> Stat
+  message 27 truncate(length: u64) -> ()
+  message 28 read_dir(cookie: u64) -> option<DirEntry>
+  message 29 make_dir(path: bytes<256>, mode: u16) -> ()
+  message 30 remove(path: bytes<256>, directory: bool) -> ()
+  message 31 rename(from: bytes<256>, to_dir: cap, to: bytes<256>) -> ()
+  message 32 fs_stat() -> FsStat
+  message 33 pipe() -> (cap, cap)
+  message 34 claim(handle: cap) -> ()
+  message 35 reap() -> u32
+  message 36 terminal_get() -> Termios
+  message 37 terminal_set(attributes: Termios, flush: bool) -> ()
+  message 38 terminal_size() -> (u16, u16)
+  message 39 terminal_attach(signaler: cap) -> ()
+  message 40 terminal_set_group(group: u64) -> ()
+  message 41 terminal_group() -> u64
+  message 42 attach_as(token: cap, credentials: Credentials) -> cap
+  message 43 set_credentials(handle: cap, credentials: Credentials) -> ()
+  message 44 status() -> Status
+  message 45 status_at(path: bytes<256>) -> Status
+  message 46 change_mode(path: bytes<256>, mode: u16) -> ()
+  message 47 change_owner(path: bytes<256>, uid: u32, gid: u32) -> ()
+  message 48 access(path: bytes<256>, wanted: u8, real: bool) -> ()
+  message 49 open_image(handle: cap) -> cap
+  message 50 poll(events: u16, signal: option<cap>) -> u16
+  message 51 read_now(count: u32) -> bytes<768>
+  message 52 write_now(data: bytes<768>) -> u32
+  message 53 window_page(index: u8) -> cap
+  message 54 read_window_at(offset: u64, count: u32) -> u32
+  message 55 read_window(count: u32) -> u32
+  message 56 set_times(accessed: Time, modified: Time) -> ()
+  message 57 set_times_at(path: bytes<256>, accessed: Time, modified: Time) -> ()
+  message 58 link(from: bytes<256>, to_dir: cap, to: bytes<256>) -> ()
+  message 59 sync() -> ()
+  message 60 map_page(index: u64, writable: bool) -> cap
+  message 61 terminal_resize(rows: u16, columns: u16) -> ()
+  message 62 terminal_number() -> u32
+  message 63 socket_pair() -> (cap, cap)
+  message 64 socket() -> cap
+  message 65 bind_socket(socket: cap, path: bytes<256>, mode: u16) -> ()
+  message 66 listen(backlog: u32) -> ()
+  message 67 accept(wait: bool) -> cap
+  message 68 connect_socket(socket: cap, path: bytes<256>) -> ()
+  message 69 send_right(right: cap) -> ()
+  message 70 take_right() -> option<cap>
+  message 71 shutdown(how: u8) -> ()
+  message 72 symlink(target: bytes<256>, path: bytes<256>) -> ()
+  message 73 read_link(path: bytes<256>) -> bytes<256>
+  message 74 status_link(path: bytes<256>) -> Status
+  message 75 change_owner_link(path: bytes<256>, uid: u32, gid: u32) -> ()
+  message 76 set_times_link(path: bytes<256>, accessed: Time, modified: Time) -> ()
+  message 77 link_resolved(from: bytes<256>, to_dir: cap, to: bytes<256>) -> ()
+  message 78 image_status(handle: cap) -> Status
+  message 79 sync_all() -> ()
+  message 80 mount_options() -> MountOptions
+  message 81 lock(wanted: FileLock, whole: bool, wait: bool) -> ()
+  message 82 unlock(start: u64, length: u64, whole: bool) -> ()
+  message 83 lock_obstacle(wanted: FileLock) -> option<FileLock>
+  message 84 access_link(path: bytes<256>, wanted: u8, real: bool) -> ()
+  message 85 peer_credentials() -> Credentials
+  message 86 sleep(offset: u64, ticket: u64, signal: cap) -> ()
+  message 87 leave(ticket: u64) -> bool
+  message 88 wake(offset: u64, limit: u32) -> u32
+  message 89 make_fifo(path: bytes<256>, mode: u16) -> ()
+  message 90 peek(offset: u32, count: u32) -> bytes<768>
+  message 91 stage_message(part: bytes<768>, first: bool) -> ()
+  message 92 send_message(last: bytes<768>, staged: bool, wait: bool) -> u32
+  message 93 send_message_to(socket: cap, path: bytes<104>, last: bytes<768>, staged: bool, wait: bool) -> u32
+  message 94 receive_message(count: u32, keep: bool) -> (bytes<768>, u32, bytes<104>)
+  message 95 message_rest() -> bytes<768>
+  message 96 socket_of_kind(kind: u8) -> cap
+  message 97 socket_pair_of_kind(kind: u8) -> (cap, cap)
+  message 98 socket_name(peer: bool) -> bytes<104>
+  message 99 socket_kind() -> (u8, bool)
+  message 130 set_append(enabled: bool) -> ()
+  message 131 make_counter(initial: u64, semaphore: bool) -> cap
+  message 132 make_timer(realtime: bool) -> cap
+  message 133 set_alarm(alarm: Alarm) -> Alarm
+  message 134 alarm() -> (Alarm, bool)
+  message 135 mounted(index: u32) -> option<Mounted>
+  message 136 await_lock(wanted: FileLock, whole: bool, ticket: u64, signal: cap) -> bool
+  message 137 leave_lock(ticket: u64) -> bool
+  message 138 change_root() -> ()
+  message 139 unveil(path: bytes<256>, permits: u8) -> ()
+  message 140 seal_view() -> ()
+  message 141 inherit_view(child: cap, parent: cap, forked: bool) -> ()
+  message 142 waiting() -> (u32, u32)
+  message 143 node_events(since: u64, wanted: u16, signal: option<cap>) -> (u64, u16)
+  message 144 restrict(handle: cap, promises: u32) -> ()
+  message 145 seals() -> u8
+  message 146 add_seals(seals: u8) -> ()
+  message 147 permit_seals() -> ()
+  message 148 hold_size() -> ()
+  message 149 rename_new(from: bytes<256>, to_dir: cap, to: bytes<256>) -> ()
+  message 150 write_window(count: u32) -> u32
+  message 151 write_window_at(offset: u64, count: u32) -> u32
+  error 1 NotFound
+  error 2 Exists
+  error 3 NotDirectory
+  error 4 IsDirectory
+  error 5 NotEmpty
+  error 6 ReadOnly
+  error 7 BadHandle
+  error 8 NoAccess
+  error 9 NoSpace
+  error 10 NameTooLong
+  error 11 Invalid
+  error 12 CrossDevice
+  error 13 Busy
+  error 14 TooManyHandles
+  error 15 Io
+  error 16 NoMemory
+  error 17 BrokenPipe
+  error 18 NotSeekable
+  error 19 NotTerminal
+  error 20 NotPermitted
+  error 21 PermissionDenied
+  error 22 WouldBlock
+  error 23 NotMappable
+  error 24 BeyondEnd
+  error 25 NotSocket
+  error 26 NotConnected
+  error 27 AlreadyConnected
+  error 28 ConnectionRefused
+  error 29 AddressInUse
+  error 30 Loop
+  error 31 ConnectionReset
+  error 32 TimedOut
+  error 33 NetworkUnreachable
+  error 34 HostUnreachable
+  error 35 AddressNotAvailable
+  error 36 Unsupported
+  error 37 InProgress
+  error 38 NetworkDown
+  error 39 MessageTooLong
+  error 40 Deadlock
+  error 41 NoLocks
+  error 42 WrongSocketType
+protocol hxtime 1.1
+  struct Clock { realtime_at_zero: i64, source: u8 }
+  message 16 clock() -> Clock
+  message 17 page() -> cap
+  message 18 set(realtime_at_zero: i64) -> ()
+  error 1 Unsupported
+  error 2 NotPermitted
+protocol hxproto.selftest 2.3
+  struct Extent { start: u64, len: u32 }
+  struct Record { id: u16, offset: i32, name: bytes<20>, extents: [Extent; 2], parent: option<Extent>, hidden: bool }
+  struct Grant { tag: u8, cap: cap }
+  message 16 add(a: u32, b: u32) -> u32
+  message 17 negate(value: i64) -> i64
+  message 18 reverse(data: bytes<512>) -> bytes<512>
+  message 19 whoami() -> usize
+  message 20 give(cap: cap) -> option<usize>
+  message 21 take() -> cap
+  message 22 mix(bytes: [u8; 4], flag: bool, small: option<i8>) -> (u16, bool, option<i8>)
+  message 23 stop() -> ()
+  message 24 inspect(record: Record) -> Record
+  message 25 grant(grant: Grant) -> (u8, option<usize>)
+  message 26 trio(a: cap, b: cap, c: cap) -> (option<usize>, option<usize>, option<usize>)
+  message 27 deal() -> (cap, cap, cap)
+  message 28 later(value: u32) -> u32
+  message 29 waiting() -> u32
+  message 30 release() -> u32
+  message 31 abandon() -> u32
+  error 1 Overflow
+  error 2 Denied
+protocol hxwin 1.9
+  struct Size { width: u32, height: u32 }
+  struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
+  struct Area { x: i32, y: i32, width: u32, height: u32 }
+  struct Toplevel { surface: u32, state: u8, title: bytes<96> }
+  struct Point { x: i32, y: i32 }
+  message 16 session() -> cap
+  message 17 screen() -> Size
+  message 18 create(width: u32, height: u32) -> u32
+  message 19 pages(surface: u32) -> u32
+  message 20 page(surface: u32, index: u32) -> cap
+  message 21 place(surface: u32, x: i32, y: i32) -> ()
+  message 22 show(surface: u32, visible: bool) -> ()
+  message 23 commit(surface: u32, x: u32, y: u32, width: u32, height: u32) -> ()
+  message 24 destroy(surface: u32) -> ()
+  message 25 notify(signal: cap) -> ()
+  message 26 event() -> option<Event>
+  message 27 layer(surface: u32, layer: u8) -> ()
+  message 28 reserve(surface: u32, top: u32, bottom: u32) -> ()
+  message 29 work_area() -> Area
+  message 30 cursor(surface: u32, shape: u8) -> ()
+  message 31 clip_write(offset: u32, data: bytes<768>, last: bool) -> ()
+  message 32 clip_read(offset: u32) -> bytes<768>
+  message 33 title(surface: u32, text: bytes<96>) -> ()
+  message 34 minimize(surface: u32) -> ()
+  message 35 manage(surface: u32) -> ()
+  message 36 toplevel(index: u32) -> option<Toplevel>
+  message 37 activate(surface: u32) -> ()
+  message 38 pointer() -> Point
+  message 39 outline(surface: u32, x: i32, y: i32, width: u32, height: u32) -> ()
+  message 40 confine(surface: u32, mode: u8) -> ()
+  message 41 identify(surface: u32, app: bytes<64>) -> ()
+  message 42 identity(surface: u32) -> bytes<64>
+  error 1 NoMemory
+  error 2 NoScreen
+  error 3 TooManySessions
+  error 4 TooManySurfaces
+  error 5 NoSurface
+  error 6 BadSize
+  error 7 OutOfRange
+  error 8 BadSignal
+  error 9 NoSession
+  error 10 BadLayer
+  error 11 BadCursor
+  error 12 ClipTooLarge
+  error 13 NotFocused
+  error 14 Taken
+  error 15 NotManager
+  error 16 BadConfinement
+protocol hxnet 1.9
+  struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
+  struct Time { seconds: i64, nanos: u32 }
+  struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
+  struct Address { family: u8, port: u16, high: u64, low: u64 }
+  struct Link { name: bytes<16>, kind: u8, enabled: bool, carrier: bool, configured: bool, hardware: u64, address: Address, prefix: u8, gateway: Address, dns: Address, received: u64, sent: u64 }
+  struct Resolved { count: u8, first: Address, second: Address, third: Address, fourth: Address }
+  struct Station { ssid: bytes<32>, quality: u8, security: u8, channel: u8, connected: bool }
+  struct Conversation { next: u32, kind: u8, family: u8, state: u8, received: u32, unsent: u32, local: Address, peer: Address }
+  message 18 duplicate() -> cap
+  message 19 close() -> ()
+  message 20 read(count: u32) -> bytes<768>
+  message 22 write(data: bytes<768>) -> u32
+  message 25 stat() -> Stat
+  message 44 status() -> Status
+  message 50 poll(events: u16, signal: option<cap>) -> u16
+  message 51 read_now(count: u32) -> bytes<768>
+  message 52 write_now(data: bytes<768>) -> u32
+  message 71 shutdown(how: u8) -> ()
+  message 90 peek(offset: u32, count: u32) -> bytes<768>
+  message 91 stage_message(part: bytes<768>, first: bool) -> ()
+  message 95 message_rest() -> bytes<768>
+  message 100 socket(kind: u8, family: u8) -> cap
+  message 101 bind_to(address: Address) -> ()
+  message 102 connect_to(address: Address, wait: bool) -> ()
+  message 103 listen(backlog: u32) -> ()
+  message 104 accept(wait: bool) -> (cap, Address)
+  message 105 local_address() -> Address
+  message 106 peer_address() -> Address
+  message 107 send_to(data: bytes<768>, address: Address, wait: bool) -> u32
+  message 108 receive_from(count: u32, wait: bool) -> (bytes<768>, Address)
+  message 109 take_error() -> u32
+  message 110 link(index: u32) -> option<Link>
+  message 111 resolve(host: bytes<255>) -> Resolved
+  message 112 set_enabled(index: u32, enabled: bool) -> ()
+  message 113 watch(signal: cap) -> ()
+  message 114 kind() -> u8
+  message 115 set_option(name: u8, value: u32) -> ()
+  message 116 scan(index: u32) -> u32
+  message 117 station(index: u32, position: u32) -> option<Station>
+  message 118 join(index: u32, ssid: bytes<32>, passphrase: bytes<64>) -> ()
+  message 119 option(name: u8) -> u32
+  message 120 send_message(last: bytes<768>, staged: bool, to: option<Address>, wait: bool) -> u32
+  message 121 receive_message(count: u32, keep: bool) -> (bytes<768>, u32, Address)
+  message 122 conversation(position: u32) -> option<Conversation>
+  message 142 waiting() -> (u32, u32)
+  error 1 NotFound
+  error 7 BadHandle
+  error 11 Invalid
+  error 13 Busy
+  error 14 TooManyHandles
+  error 15 Io
+  error 16 NoMemory
+  error 17 BrokenPipe
+  error 18 NotSeekable
+  error 20 NotPermitted
+  error 22 WouldBlock
+  error 25 NotSocket
+  error 26 NotConnected
+  error 27 AlreadyConnected
+  error 28 ConnectionRefused
+  error 29 AddressInUse
+  error 31 ConnectionReset
+  error 32 TimedOut
+  error 33 NetworkUnreachable
+  error 34 HostUnreachable
+  error 35 AddressNotAvailable
+  error 36 Unsupported
+  error 37 InProgress
+  error 38 NetworkDown
+  error 39 MessageTooLong
+protocol hxaudio 1.1
+  struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
+  struct Time { seconds: i64, nanos: u32 }
+  struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
+  struct Format { format: u8, channels: u8, rate: u32 }
+  struct Output { name: bytes<32>, present: bool, rate: u32, channels: u8, volume: u16, muted: bool, streams: u32, underruns: u64 }
+  message 18 duplicate() -> cap
+  message 19 close() -> ()
+  message 22 write(data: bytes<768>) -> u32
+  message 25 stat() -> Stat
+  message 44 status() -> Status
+  message 50 poll(events: u16, signal: option<cap>) -> u16
+  message 52 write_now(data: bytes<768>) -> u32
+  message 100 device(kind: u8) -> cap
+  message 101 configure(format: Format) -> Format
+  message 102 drain() -> ()
+  message 103 reset() -> ()
+  message 104 delay() -> u32
+  message 105 space() -> u32
+  message 106 set_stream_volume(volume: u16) -> ()
+  message 107 output() -> Output
+  message 108 set_volume(volume: u16) -> ()
+  message 109 set_muted(muted: bool) -> ()
+  message 110 watch(signal: cap) -> ()
+  error 1 NotFound
+  error 7 BadHandle
+  error 11 Invalid
+  error 13 Busy
+  error 14 TooManyHandles
+  error 15 Io
+  error 16 NoMemory
+  error 22 WouldBlock
+  error 24 BeyondEnd
+  error 36 Unsupported
+protocol hxblk 1.0
+  struct Geometry { blocks: u64, read_only: bool }
+  message 16 disks() -> u32
+  message 17 geometry(disk: u32) -> Geometry
+  message 18 window_page(index: u8) -> cap
+  message 19 read(disk: u32, first: u64, count: u32) -> ()
+  message 20 write(disk: u32, first: u64, count: u32) -> ()
+  message 21 flush(disk: u32) -> ()
+  error 1 NotFound
+  error 6 ReadOnly
+  error 11 Invalid
+  error 15 Io
+protocol hxfs 1.0
+  struct FsStat { block_size: u32, blocks: u64, free: u64, files: u64, free_files: u64, read_only: bool }
+  struct Time { seconds: i64, nanos: u32 }
+  struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
+  struct DirEntry { inode: u64, kind: u8, name: bytes<255>, next: u64 }
+  message 16 root() -> u64
+  message 17 usage() -> FsStat
+  message 18 attributes(node: u64) -> Status
+  message 19 lookup(dir: u64, name: bytes<255>) -> u64
+  message 20 parent(dir: u64) -> u64
+  message 21 entry(dir: u64, cookie: u64) -> option<DirEntry>
+  message 22 window_page(index: u8) -> cap
+  message 23 read(node: u64, offset: u64, count: u32) -> u32
+  message 24 write(node: u64, offset: u64, count: u32) -> u32
+  message 25 truncate(node: u64, length: u64) -> ()
+  message 26 create(dir: u64, name: bytes<255>, kind: u8, mode: u16, uid: u32, gid: u32) -> u64
+  message 27 symlink(dir: u64, name: bytes<255>, target: bytes<256>, uid: u32, gid: u32) -> u64
+  message 28 link(dir: u64, name: bytes<255>, node: u64) -> ()
+  message 29 set_times(node: u64, accessed: option<Time>, modified: option<Time>) -> ()
+  message 30 set_mode(node: u64, mode: u16) -> ()
+  message 31 set_owner(node: u64, uid: u32, gid: u32, mode: u16) -> ()
+  message 32 remove(dir: u64, name: bytes<255>) -> ()
+  message 33 rename(from_dir: u64, from: bytes<255>, to_dir: u64, to: bytes<255>) -> ()
+  message 34 sync() -> ()
+  message 35 pin(node: u64) -> ()
+  message 36 unpin(node: u64) -> ()
+  error 1 NotFound
+  error 2 Exists
+  error 3 NotDirectory
+  error 4 IsDirectory
+  error 5 NotEmpty
+  error 6 ReadOnly
+  error 9 NoSpace
+  error 10 NameTooLong
+  error 11 Invalid
+  error 15 Io
+  error 20 NotPermitted
+  error 40 Absent
+  error 41 TooLarge

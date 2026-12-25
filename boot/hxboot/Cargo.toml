@@ -1,0 +1,28 @@
+[package]
+name = "hxboot"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "hxboot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxboot-bios"
+path = "src/bios/main.rs"
+test = false
+bench = false
+required-features = ["bios"]
+
+[features]
+bios = []
+
+[dependencies]
+microhx-boot = { path = "../../microhx/boot" }
+microhx-sys = { path = "../../microhx/sys" }
+
+[lints]
+workspace = true

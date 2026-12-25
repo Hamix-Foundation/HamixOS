@@ -1,0 +1,51 @@
+@import "../Nook/nook.css";
+
+:root {
+  --window: #252523;
+  --view: #2e2e2c;
+  --text: #f2f2ee;
+  --muted: #c2c2bb;
+  --disabled-text: #81817e;
+  --border: #6a6a65;
+  --edge: #797974;
+  --edge-soft: #6a6a6599;
+  --rim: #ffffff1a;
+  --sunk: #00000059;
+  --lift: #00000040;
+  --drop: #00000080;
+  --accent: #8e95a0;
+  --accent-deep: color-mix(in srgb, var(--accent), black 30%);
+  --danger: #ff9b92;
+  --danger-text: #20201e;
+  --folder: #e4c46f;
+  --selection-inactive-text: #f2f2ee;
+  --text-selection: color-mix(in srgb, var(--accent) 40%, transparent);
+
+  --button-bg: linear-gradient(#4a4a47, #363634);
+  --button-hover-bg: linear-gradient(#545451, #40403d);
+  --button-pressed-bg: #2c2c2a;
+  --primary-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
+  --primary-hover-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 18%), color-mix(in srgb, var(--accent-deep), white 6%));
+  --primary-pressed-bg: color-mix(in srgb, var(--accent-deep), black 12%);
+  --flat-hover-bg: #ffffff0f;
+  --flat-pressed-bg: #ffffff1f;
+  --selected-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
+  --title-bg: linear-gradient(#353533, #2c2c2a);
+  --title-idle-bg: #2c2c2a;
+  --check-bg: linear-gradient(#363634, #2e2e2c);
+  --tab-bg: linear-gradient(#363634, #2c2c2a);
+  --track-bg: #ffffff14;
+  --row-hover: #ffffff0a;
+  --row-line: #ffffff0d;
+  --thumb: #ffffff4c;
+  --popover: #363634;
+  --desk-text: #f2f2ee;
+  --desk-icon: #f2f2ee;
+  --desk-shadow: 0 1px 2px #000000b3;
+  --desk-hover: #ffffff14;
+  --desk-hover-edge: #ffffff1f;
+  --desk-selected: color-mix(in srgb, var(--accent) 30%, transparent);
+  --desk-selected-edge: color-mix(in srgb, var(--accent) 55%, transparent);
+  --panel-bg: #1e1e1ccc;
+  --task-glow: linear-gradient(transparent, color-mix(in srgb, var(--accent) 30%, transparent));
+}

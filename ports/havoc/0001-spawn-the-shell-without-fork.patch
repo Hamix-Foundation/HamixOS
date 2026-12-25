@@ -1,0 +1,91 @@
+diff --git a/main.c b/main.c
+index f88dc10..f9b75a4 100644
+--- a/main.c
++++ b/main.c
+@@ -12,8 +12,11 @@
+ #include <sys/ioctl.h>
+ #include <fcntl.h>
+ #include <unistd.h>
++#include <spawn.h>
+ #include "ptyutil.h"
+ 
++extern char **environ;
++
+ #include <xkbcommon/xkbcommon-compose.h>
+ #include <wayland-client-core.h>
+ #include <wayland-client-protocol.h>
+@@ -1737,38 +1740,48 @@ static const struct wl_registry_listener reg_listener = {
+ 	.global_remove = registry_loose,
+ };
+ 
++static void spawn_actions(posix_spawn_file_actions_t *actions, int slave)
++{
++	posix_spawn_file_actions_init(actions);
++	posix_spawn_file_actions_adddup2(actions, slave, STDIN_FILENO);
++	posix_spawn_file_actions_adddup2(actions, slave, STDOUT_FILENO);
++	posix_spawn_file_actions_adddup2(actions, slave, STDERR_FILENO);
++	posix_spawn_file_actions_addclose(actions, slave);
++	posix_spawn_file_actions_addclose(actions, term.master_fd);
++}
++
+ static void setup_pty(char *argv[])
+ {
+-	pid_t pid = forkpty(&term.master_fd, NULL, NULL, NULL);
++	char *configured[256];
++	char *fallback[] = { "/bin/sh", NULL };
++	char **command = argv;
++	posix_spawn_file_actions_t actions;
++	pid_t pid;
++	int slave;
+ 
+-	if (pid < 0) {
+-		error("forkpty failed");
++	if (openpty(&term.master_fd, &slave, NULL, NULL, NULL) < 0) {
++		error("openpty failed");
+ 		exit(EXIT_FAILURE);
+-	} else if (pid == 0) {
+-		char *prog;
+-		setenv("TERM", "xterm-256color", 1);
+-		if (*argv) {
+-			execvp(*argv, argv);
+-			prog = *argv;
+-		} else {
+-			int i;
+-			char *argv[256];
+-			argv[0] = &term.cfg.cmd[0];
+-			for (i = 1; i < term.cfg.cmd_argc; ++i)
+-				argv[i] = argv[i - 1] + strlen(argv[i - 1]) + 1;
+-			argv[term.cfg.cmd_argc] = NULL;
+-			execvp(argv[0], argv);
+-			prog = argv[0];
++	}
++	setenv("TERM", "xterm-256color", 1);
++	if (!*argv) {
++		int i;
++		configured[0] = &term.cfg.cmd[0];
++		for (i = 1; i < term.cfg.cmd_argc; ++i)
++			configured[i] = configured[i - 1] + strlen(configured[i - 1]) + 1;
++		configured[term.cfg.cmd_argc] = NULL;
++		command = configured;
++	}
++	spawn_actions(&actions, slave);
++	if (posix_spawnp(&pid, command[0], &actions, NULL, command, environ) != 0) {
++		fprintf(stderr, "could not execute %s, running /bin/sh...\n", command[0]);
++		if (posix_spawn(&pid, fallback[0], &actions, NULL, fallback, environ) != 0) {
++			error("could not execute /bin/sh either");
++			exit(EXIT_FAILURE);
+ 		}
+-		fprintf(stderr, "could not execute %s: %s\n", prog,
+-			strerror(errno));
+-		fprintf(stderr, "running /bin/sh...\n");
+-		execl("/bin/sh", "/bin/sh", (char *) NULL);
+-		fprintf(stderr, "could not execute /bin/sh either: %s\n",
+-			strerror(errno));
+-		pause();
+-		exit(EXIT_FAILURE);
+ 	}
++	posix_spawn_file_actions_destroy(&actions);
++	close(slave);
+ 	fcntl(term.master_fd, F_SETFL, O_NONBLOCK);
+ }
+ 

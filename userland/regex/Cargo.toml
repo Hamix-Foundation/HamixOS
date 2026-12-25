@@ -1,0 +1,9 @@
+[package]
+name = "hxregex"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true

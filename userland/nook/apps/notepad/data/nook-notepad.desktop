@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notepad
+GenericName=Text Editor
+Comment=Edit plain text files
+Exec=nook-notepad %f
+Icon=nook-notepad
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=text;editor;notes;
+MimeType=text/plain;
