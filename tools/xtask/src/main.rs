@@ -1,6 +1,7 @@
 mod abi;
 mod board;
 mod builder;
+mod clean;
 mod cpio;
 mod font;
 mod foreign;
@@ -1488,7 +1489,6 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
     abi::check(false)?;
     proto::check(false)?;
     symbols::check(false)?;
-    logo::generate(&root(), false)?;
     run_step(
         "clippy (host)",
         cargo()
@@ -1681,6 +1681,8 @@ fn usage() -> ExitCode {
          into target/pantry/repo or the directory after --\n  \
          publish  build the pantry repository, verify it and copy it with rsync to the site: a directory or\n           \
          user@host:directory after --, or in ~/.config/hamixos/pantry/destination\n  \
+         clean    delete build outputs in target/, keep firmware, images, sources of ports and the pantry repository
+  \
          volume   create or check an hxfs disk image on the host\n           \
          (-- create <file> <MiB> [label], -- check <file>)\n  \
          model    exhaustive check of the capability derivation tree against its specification\n           \
@@ -2037,6 +2039,7 @@ fn main() -> ExitCode {
         "proto" => proto::check(update),
         "symbols" => symbols::check(update),
         "logo" => logo::generate(&root(), update),
+        "clean" => clean::build_outputs(&root().join("target")),
         "volume" => volume::command(&opts.extra),
         "model" => model(&opts.extra),
         "pantry" => {

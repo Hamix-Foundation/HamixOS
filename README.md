@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.svg" width="128" alt="HamixOS logo">
+</p>
+
 <h1 align="center">HamixOS</h1>
 
 <p align="center">
@@ -135,6 +139,7 @@ cargo xtask run --arch aarch64        # the same on another architecture
 cargo xtask iso --arch x86_64         # build the live image in target/iso/
 cargo xtask test                      # kernel self-test and user-space suites on all architectures
 cargo xtask system                    # boot the system, type commands and check the screen
+cargo xtask clean                     # delete build outputs when target/ grows too big
 cargo xtask check                     # rustfmt, clippy, ABI and protocol snapshots
 ```
 
