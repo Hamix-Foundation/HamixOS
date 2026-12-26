@@ -2,17 +2,23 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxpantry::index::parse_public_key;
-use hxpantry::{INDEX_FILE, Index, IndexError, Package, SIGNATURE_FILE, Signature};
+use hxpantry::{
+    INDEX_FILE, Index, IndexError, Package, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature,
+};
 
 use crate::http::{self, HttpError, Url};
 
 pub const REPOSITORIES: &str = "/etc/pantry/repositories";
 pub const KEYS: &str = "/etc/pantry/keys";
 pub const CACHE: &str = "/var/cache/pantry";
+const NOT_FOUND: u16 = 404;
 const INDEX_LIMIT: u64 = 16 * 1024 * 1024;
 const SIGNATURE_LIMIT: u64 = 4096;
+const SECONDS_PER_DAY: u64 = 86_400;
+const STALE_AFTER_DAYS: u64 = 60;
 
 pub const ARCH: &str = std::env::consts::ARCH;
 
@@ -27,6 +33,8 @@ pub enum RepoError {
     Mismatch(String),
     Rollback(String, u64, u64),
     NotUpdated(String),
+    BadName(String),
+    Unknown(String),
 }
 
 impl fmt::Display for RepoError {
@@ -46,6 +54,8 @@ impl fmt::Display for RepoError {
                 )
             }
             Self::NotUpdated(repo) => write!(f, "{repo}: no package list yet, run `pantry update`"),
+            Self::BadName(name) => write!(f, "{name:?} is not a repository name"),
+            Self::Unknown(name) => write!(f, "no repository named {name}"),
         }
     }
 }
@@ -72,6 +82,30 @@ impl Repository {
 pub struct Loaded {
     pub repository: Repository,
     pub index: Index,
+    pub system: Option<Index>,
+}
+
+#[derive(Clone, Copy)]
+enum List {
+    Packages,
+    System,
+}
+
+impl List {
+    const fn files(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Packages => (INDEX_FILE, SIGNATURE_FILE),
+            Self::System => (SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE),
+        }
+    }
+
+    fn holds(self, index: &Index) -> bool {
+        let is_system = matches!(self, Self::System);
+        index
+            .packages
+            .iter()
+            .all(|package| hxpantry::is_system(&package.name) == is_system)
+    }
 }
 
 fn read(path: &Path) -> Result<String, RepoError> {
@@ -102,7 +136,58 @@ pub fn repositories() -> Result<Vec<Repository>, RepoError> {
     Ok(found)
 }
 
-fn verified(repository: &Repository, index: &[u8], signature: &[u8]) -> Result<Index, RepoError> {
+fn names(line: &str, repository: &str) -> bool {
+    line.split_ascii_whitespace().next() == Some(repository)
+}
+
+fn replace_file(path: &Path, data: &[u8]) -> Result<(), RepoError> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".new");
+    fs::write(&temporary, data)
+        .and_then(|()| fs::rename(&temporary, path))
+        .map_err(|e| RepoError::Io(path.to_path_buf(), e))
+}
+
+fn forget_index(name: &str) -> Result<(), RepoError> {
+    let dir = Path::new(CACHE).join(name);
+    match fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(RepoError::Io(dir, e)),
+        _ => Ok(()),
+    }
+}
+
+pub fn point(name: &str, url: &str) -> Result<Url, RepoError> {
+    if !hxpantry::valid_name(name) {
+        return Err(RepoError::BadName(name.to_string()));
+    }
+    let url = Url::parse(url).map_err(|e| RepoError::Http(url.to_string(), e))?;
+    let entry = format!("{name} {url}");
+    let old = read(Path::new(REPOSITORIES))?;
+    let mut lines: Vec<&str> = old.lines().collect();
+    match lines.iter().position(|line| names(line, name)) {
+        Some(at) => lines[at] = &entry,
+        None => lines.push(&entry),
+    }
+    forget_index(name)?;
+    replace_file(Path::new(REPOSITORIES), (lines.join("\n") + "\n").as_bytes())?;
+    Ok(url)
+}
+
+pub fn drop_repository(name: &str) -> Result<(), RepoError> {
+    if !repositories()?.iter().any(|r| r.name == name) {
+        return Err(RepoError::Unknown(name.to_string()));
+    }
+    let old = read(Path::new(REPOSITORIES))?;
+    let kept: String = old
+        .lines()
+        .filter(|line| !names(line, name))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    forget_index(name)?;
+    replace_file(Path::new(REPOSITORIES), kept.as_bytes())
+}
+
+fn verified(repository: &Repository, list: List, index: &[u8], signature: &[u8]) -> Result<Index, RepoError> {
     let name = &repository.name;
     let text = std::str::from_utf8(signature).map_err(|_| RepoError::BadSignature(name.clone()))?;
     let signature = Signature::parse(text).map_err(|e| RepoError::Index(name.clone(), e))?;
@@ -115,41 +200,55 @@ fn verified(repository: &Repository, index: &[u8], signature: &[u8]) -> Result<I
     }
     let text = std::str::from_utf8(index).map_err(|_| RepoError::BadSignature(name.clone()))?;
     let parsed = Index::parse(text).map_err(|e| RepoError::Index(name.clone(), e))?;
-    match parsed.repository == *name && parsed.arch == ARCH {
+    match parsed.repository == *name && parsed.arch == ARCH && list.holds(&parsed) {
         true => Ok(parsed),
         false => Err(RepoError::Mismatch(name.clone())),
     }
 }
 
-fn cached(repository: &Repository) -> Result<Option<Index>, RepoError> {
+fn cached(repository: &Repository, list: List) -> Result<Option<Index>, RepoError> {
     let dir = repository.cache_dir();
-    let (Ok(index), Ok(signature)) = (fs::read(dir.join(INDEX_FILE)), fs::read(dir.join(SIGNATURE_FILE))) else {
+    let (index_file, signature_file) = list.files();
+    let (Ok(index), Ok(signature)) = (fs::read(dir.join(index_file)), fs::read(dir.join(signature_file))) else {
         return Ok(None);
     };
-    verified(repository, &index, &signature).map(Some)
+    verified(repository, list, &index, &signature).map(Some)
+}
+
+pub fn days_since_signed(index: &Index) -> Option<u64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    now.checked_sub(index.serial)
+        .map(|age| age / SECONDS_PER_DAY)
+        .filter(|&days| days > STALE_AFTER_DAYS)
 }
 
 pub fn update(repository: &Repository) -> Result<Index, RepoError> {
+    let packages = update_list(repository, List::Packages)?;
+    match update_list(repository, List::System) {
+        Err(RepoError::Http(_, HttpError::Status(NOT_FOUND))) if cached(repository, List::System)?.is_none() => {}
+        system => drop(system?),
+    }
+    Ok(packages)
+}
+
+fn update_list(repository: &Repository, list: List) -> Result<Index, RepoError> {
+    let (index_file, signature_file) = list.files();
     let fetch = |file: &str, limit| {
         let url = repository.arch_url().join(file);
-        http::get(&url, limit).map_err(|e| RepoError::Http(format!("http://{}:{}{}", url.host, url.port, url.path), e))
+        http::get(&url, limit).map_err(|e| RepoError::Http(url.to_string(), e))
     };
-    let index = fetch(INDEX_FILE, INDEX_LIMIT)?;
-    let signature = fetch(SIGNATURE_FILE, SIGNATURE_LIMIT)?;
-    let fresh = verified(repository, &index, &signature)?;
-    if let Ok(Some(old)) = cached(repository)
+    let index = fetch(index_file, INDEX_LIMIT)?;
+    let signature = fetch(signature_file, SIGNATURE_LIMIT)?;
+    let fresh = verified(repository, list, &index, &signature)?;
+    if let Ok(Some(old)) = cached(repository, list)
         && old.serial > fresh.serial
     {
         return Err(RepoError::Rollback(repository.name.clone(), old.serial, fresh.serial));
     }
     let dir = repository.cache_dir();
     fs::create_dir_all(&dir).map_err(|e| RepoError::Io(dir.clone(), e))?;
-    for (file, data) in [(SIGNATURE_FILE, &signature), (INDEX_FILE, &index)] {
-        let path = dir.join(file);
-        let temporary = dir.join(format!(".{file}.new"));
-        fs::write(&temporary, data)
-            .and_then(|()| fs::rename(&temporary, &path))
-            .map_err(|e| RepoError::Io(path, e))?;
+    for (file, data) in [(signature_file, &signature), (index_file, &index)] {
+        replace_file(&dir.join(file), data)?;
     }
     Ok(fresh)
 }
@@ -157,8 +256,12 @@ pub fn update(repository: &Repository) -> Result<Index, RepoError> {
 pub fn load() -> Result<Vec<Loaded>, RepoError> {
     repositories()?
         .into_iter()
-        .map(|repository| match cached(&repository)? {
-            Some(index) => Ok(Loaded { repository, index }),
+        .map(|repository| match cached(&repository, List::Packages)? {
+            Some(index) => Ok(Loaded {
+                system: cached(&repository, List::System)?,
+                repository,
+                index,
+            }),
             None => Err(RepoError::NotUpdated(repository.name.clone())),
         })
         .collect()

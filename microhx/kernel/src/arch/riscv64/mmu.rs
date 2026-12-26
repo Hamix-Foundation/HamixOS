@@ -158,6 +158,8 @@ pub fn flush_all() {
     unsafe { asm!("sfence.vma", options(nostack)) }
 }
 
+pub fn evict_cache(_va: usize, _len: usize) {}
+
 pub fn init_user_root(root: usize, kernel_root: usize) {
     let dst = crate::mem::paging::table(root);
     let src = crate::mem::paging::table(kernel_root);

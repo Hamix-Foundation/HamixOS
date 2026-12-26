@@ -12,6 +12,16 @@ impl Mmio {
         unsafe { write_volatile((self.0 + off) as *mut u32, v) }
     }
 
+    #[cfg(feature = "orangepi-zero2w")]
+    pub fn read16(self, off: usize) -> u16 {
+        unsafe { read_volatile((self.0 + off) as *const u16) }
+    }
+
+    #[cfg(feature = "orangepi-zero2w")]
+    pub fn write16(self, off: usize, v: u16) {
+        unsafe { write_volatile((self.0 + off) as *mut u16, v) }
+    }
+
     pub fn read8(self, off: usize) -> u8 {
         unsafe { read_volatile((self.0 + off) as *const u8) }
     }

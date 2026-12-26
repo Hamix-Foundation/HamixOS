@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const MAGIC: &str = "070701";
@@ -129,6 +130,89 @@ pub fn archive(entries: &[Entry]) -> Result<Vec<u8>, String> {
         },
     )?;
     Ok(out)
+}
+
+const HEADER_FIELDS: usize = 13;
+const FIELD_DIGITS: usize = 8;
+const HEADER_BYTES: usize = MAGIC.len() + HEADER_FIELDS * FIELD_DIGITS;
+
+#[derive(Clone, Copy)]
+pub struct Record<'a> {
+    pub inode: u32,
+    pub name: &'a str,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub data: &'a [u8],
+}
+
+fn record(archive: &[u8]) -> Option<(Record<'_>, usize)> {
+    let header = std::str::from_utf8(archive.get(..HEADER_BYTES)?).ok()?;
+    let fields = header.strip_prefix(MAGIC)?;
+    let field = |index: usize| {
+        let at = index * FIELD_DIGITS;
+        u32::from_str_radix(fields.get(at..at + FIELD_DIGITS)?, 16).ok()
+    };
+    let (size, name_bytes) = (field(6)? as usize, field(11)? as usize);
+    let name_end = HEADER_BYTES + name_bytes;
+    let name = archive.get(HEADER_BYTES..name_end)?.strip_suffix(&[0])?;
+    let data_at = name_end.next_multiple_of(ALIGN);
+    let record = Record {
+        inode: field(0)?,
+        name: std::str::from_utf8(name).ok()?,
+        mode: field(1)?,
+        uid: field(2)?,
+        gid: field(3)?,
+        data: archive.get(data_at..data_at + size)?,
+    };
+    Some((record, (data_at + size).next_multiple_of(ALIGN)))
+}
+
+pub fn records(archive: &[u8]) -> Result<Vec<Record<'_>>, String> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    loop {
+        let (next, length) = record(&archive[at.min(archive.len())..]).ok_or("the initrd is damaged")?;
+        if next.name == TRAILER {
+            return Ok(found);
+        }
+        found.push(next);
+        at += length;
+    }
+}
+
+pub fn rebuild(records: &[Record]) -> Result<Vec<u8>, String> {
+    let mut links: BTreeMap<u32, (Vec<&str>, Record)> = BTreeMap::new();
+    let mut order = Vec::new();
+    for record in records {
+        match links.get_mut(&record.inode) {
+            None => {
+                order.push(record.inode);
+                links.insert(record.inode, (Vec::new(), *record));
+            }
+            Some((aliases, first)) => {
+                aliases.push(record.name);
+                if first.data.is_empty() {
+                    first.data = record.data;
+                }
+            }
+        }
+    }
+    let entries: Vec<Entry> = order
+        .iter()
+        .map(|inode| {
+            let (aliases, record) = &links[inode];
+            Entry {
+                name: record.name,
+                mode: record.mode,
+                data: record.data,
+                aliases,
+                uid: record.uid,
+                gid: record.gid,
+            }
+        })
+        .collect();
+    archive(&entries)
 }
 
 pub const PATTERN_NAME: &str = "etc/selftest/pattern";
@@ -289,4 +373,29 @@ pub fn selftest_initrd(root_task: &Path, programs: &[(String, PathBuf)], init_co
     let path = root_task.with_file_name("initrd.cpio");
     std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_back_what_it_writes() {
+        let entries = [
+            Entry::dir("etc", 0o755),
+            Entry::file("etc/a", 0o640, b"hello").owned(5, 6),
+            Entry::file("bin/tool", 0o755, b"program!").aliased(&["bin/other"]),
+            Entry::symlink("link", "etc/a"),
+        ];
+        let bytes = archive(&entries).unwrap();
+        let found = records(&bytes).unwrap();
+        let names: Vec<&str> = found.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["etc", "etc/a", "bin/other", "bin/tool", "link"]);
+        assert_eq!((found[1].uid, found[1].gid, found[1].data), (5, 6, &b"hello"[..]));
+        assert_eq!(found[1].mode, REGULAR | 0o640);
+        assert_eq!(found[2].inode, found[3].inode);
+        assert_eq!((found[2].data, found[3].data), (&b""[..], &b"program!"[..]));
+        assert_eq!(found[4].data, b"etc/a");
+        assert!(records(&bytes[..bytes.len() - 60]).is_err());
+    }
 }

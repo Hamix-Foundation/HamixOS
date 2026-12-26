@@ -456,7 +456,7 @@ pub fn sync(_: &mut Tool, _: &[String]) -> Status {
 const KIBIBYTE: u64 = 1024;
 const PERCENT: u64 = 100;
 
-fn human(bytes: u64) -> String {
+pub fn human(bytes: u64) -> String {
     const UNITS: [char; 6] = ['K', 'M', 'G', 'T', 'P', 'E'];
     let mut size = bytes as f64;
     let mut unit = 'B';

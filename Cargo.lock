@@ -35,12 +35,23 @@ dependencies = [
  "hxdriver",
  "hxproto",
  "hxrt",
+ "hxsunxi",
+]
+
+[[package]]
+name = "hxblk-disk"
+version = "0.1.0"
+dependencies = [
+ "hxfs-volume",
+ "hxproto",
+ "hxrt",
 ]
 
 [[package]]
 name = "hxboot"
 version = "0.1.0"
 dependencies = [
+ "hxsunxi",
  "microhx-boot",
  "microhx-sys",
 ]
@@ -77,6 +88,7 @@ dependencies = [
  "hxdriver",
  "hxproto",
  "hxrt",
+ "hxsunxi",
 ]
 
 [[package]]
@@ -112,6 +124,7 @@ version = "0.1.0"
 name = "hxfs"
 version = "0.1.0"
 dependencies = [
+ "hxblk-disk",
  "hxfs-volume",
  "hxproto",
  "hxrt",
@@ -176,9 +189,11 @@ dependencies = [
  "hxcrypt",
  "hxmath",
  "hxmem",
+ "hxpager",
  "hxproto",
  "hxregex",
  "hxrt",
+ "hxzone",
 ]
 
 [[package]]
@@ -206,11 +221,24 @@ dependencies = [
  "hxnic",
  "hxproto",
  "hxrt",
+ "hxsunxi",
+ "hxwlan",
 ]
 
 [[package]]
 name = "hxnic"
 version = "0.1.0"
+dependencies = [
+ "hxwlan",
+]
+
+[[package]]
+name = "hxpager"
+version = "0.1.0"
+dependencies = [
+ "hxproto",
+ "hxrt",
+]
 
 [[package]]
 name = "hxpantry"
@@ -267,6 +295,23 @@ name = "hxsign"
 version = "0.1.0"
 
 [[package]]
+name = "hxslot"
+version = "0.1.0"
+dependencies = [
+ "hxblk-disk",
+ "hxproto",
+ "hxrt",
+ "hxslots",
+]
+
+[[package]]
+name = "hxslots"
+version = "0.1.0"
+dependencies = [
+ "hxfs-volume",
+]
+
+[[package]]
 name = "hxspawn"
 version = "0.1.0"
 dependencies = [
@@ -274,6 +319,25 @@ dependencies = [
  "hxrt",
  "microhx-boot",
 ]
+
+[[package]]
+name = "hxsunxi"
+version = "0.1.0"
+
+[[package]]
+name = "hxswap"
+version = "0.1.0"
+dependencies = [
+ "hxblk-disk",
+ "hxfs-volume",
+ "hxproto",
+ "hxrt",
+ "hxswap-store",
+]
+
+[[package]]
+name = "hxswap-store"
+version = "0.1.0"
 
 [[package]]
 name = "hxtime"
@@ -299,6 +363,7 @@ dependencies = [
  "hxhid",
  "hxproto",
  "hxrt",
+ "hxsunxi",
  "hxusbhost",
 ]
 
@@ -333,6 +398,17 @@ dependencies = [
 [[package]]
 name = "hxwayland-wire"
 version = "0.1.0"
+
+[[package]]
+name = "hxwlan"
+version = "0.1.0"
+
+[[package]]
+name = "hxzone"
+version = "0.1.0"
+dependencies = [
+ "microhx-boot",
+]
 
 [[package]]
 name = "microhx"
@@ -407,6 +483,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-dm"
+version = "0.1.0"
+dependencies = [
+ "hxdisplay",
+ "hxdraw",
+ "hxproto",
+ "hxrt",
+ "nook-ui-framework",
+]
+
+[[package]]
 name = "nook-files"
 version = "0.1.0"
 dependencies = [
@@ -461,6 +548,7 @@ dependencies = [
  "hxmath",
  "hxproto",
  "hxrt",
+ "hxzone",
 ]
 
 [[package]]
@@ -468,11 +556,13 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "hxabi",
+ "hxcrypt",
  "hxfont",
  "hxfs-volume",
  "hxpantry",
  "hxproto",
  "hxsign",
+ "hxwlan",
  "microhx-abi",
  "microhx-boot",
 ]

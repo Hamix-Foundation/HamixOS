@@ -5,6 +5,8 @@ extern crate alloc;
 
 mod class;
 mod function;
+#[cfg_attr(feature = "orangepi-zero2w", path = "sunxi.rs")]
+mod onboard;
 mod service;
 
 use alloc::sync::Arc;
@@ -42,6 +44,9 @@ fn main() -> i32 {
     };
     let devices = Devices::discover(platform);
     println!("hxdev: {} PCI functions for drivers", devices.count());
+    if devices.count_onboard() > 0 {
+        println!("hxdev: {} onboard controllers", devices.count_onboard());
+    }
     let Ok(devices) = Mutex::new(devices) else {
         println!("hxdev: cannot create a lock");
         return 1;

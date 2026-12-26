@@ -286,4 +286,20 @@ pub fn flush_all() {
     unsafe { asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb", options(nostack)) }
 }
 
+pub const SMALLEST_CACHE_LINE: usize = 16;
+
+pub fn evict_cache(va: usize, len: usize) {
+    for line in (va..va + len).step_by(cache_line()) {
+        unsafe { asm!("dc civac, {}", in(reg) line, options(nostack)) };
+    }
+    unsafe { asm!("dsb sy", options(nostack)) };
+}
+
+fn cache_line() -> usize {
+    let types: usize;
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) types, options(nomem, nostack, preserves_flags)) };
+    let words = 1 << (types >> 16 & 0xf);
+    (words * size_of::<u32>()).max(SMALLEST_CACHE_LINE)
+}
+
 pub fn init_user_root(_root: usize, _kernel_root: usize) {}

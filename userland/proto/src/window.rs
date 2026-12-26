@@ -1,5 +1,6 @@
 use crate::{Bytes, Cap};
 
+pub const SERVICE: &str = "/svc/display";
 pub const MAX_SESSIONS: usize = 32;
 pub const MAX_SURFACES: usize = 16;
 pub const MAX_EDGE: u32 = 8192;
@@ -92,9 +93,11 @@ crate::structure! {
     }
 }
 
+pub const ANYONE: u64 = 0;
+
 crate::protocol! {
     name "hxwin";
-    version (1, 9);
+    version (1, 10);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -112,6 +115,7 @@ crate::protocol! {
         Taken = 14,
         NotManager = 15,
         BadConfinement = 16,
+        NotPermitted = 17,
     }
     messages {
         16 session() -> Cap;
@@ -141,5 +145,7 @@ crate::protocol! {
         40 confine(surface: u32, mode: u8) -> ();
         41 identify(surface: u32, app: Bytes<APP_MAX>) -> ();
         42 identity(surface: u32) -> Bytes<APP_MAX>;
+        43 seat(user: u32) -> ();
+        44 invite(process: u64) -> ();
     }
 }

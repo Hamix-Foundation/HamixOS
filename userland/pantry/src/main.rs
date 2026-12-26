@@ -1,9 +1,11 @@
 use hxlibc_link as _;
 
+mod etc;
 mod http;
 mod ops;
 mod repo;
 mod store;
+mod system;
 
 use std::fmt::Display;
 use std::process::ExitCode;
@@ -12,6 +14,7 @@ use hxpantry::compare_versions;
 
 use crate::repo::Loaded;
 use crate::store::{Installed, Lock};
+use crate::system::SystemError;
 
 const USAGE: &str = "usage: pantry <command> [arguments]
 
@@ -20,11 +23,16 @@ const USAGE: &str = "usage: pantry <command> [arguments]
   info <package>       details of a package
   install <package>... install packages and what they need
   remove <package>...  remove packages and dependencies nothing needs any more
-  upgrade              upgrade every installed package
+  upgrade              upgrade the system and every installed package
+  system               version of the system and what is offered
+  system upgrade [--all-software]   upgrade only the system
+  system rollback      return to the previous system at the next start
   list [--available]   installed packages (or everything available)
   files <package>      files a package installed
   owner <path>         which package a file belongs to
-  repos                configured repositories";
+  repos                configured repositories
+  repos set <name> <url>   add a repository or change its address
+  repos remove <name>      forget a repository";
 
 type Outcome = Result<(), String>;
 
@@ -51,12 +59,20 @@ fn update() -> Outcome {
     let mut failed = false;
     for repository in repo::repositories().map_err(text)? {
         match repo::update(&repository) {
-            Ok(index) => println!(
-                "{}: {} packages (serial {}, signature verified)",
-                repository.name,
-                index.packages.len(),
-                index.serial
-            ),
+            Ok(index) => {
+                println!(
+                    "{}: {} packages (serial {}, signature verified)",
+                    repository.name,
+                    index.packages.len(),
+                    index.serial
+                );
+                if let Some(days) = repo::days_since_signed(&index) {
+                    eprintln!(
+                        "pantry: {}: the index was signed {days} days ago, newer packages may be withheld from you",
+                        repository.name
+                    );
+                }
+            }
             Err(e) => {
                 eprintln!("pantry: {e}");
                 failed = true;
@@ -153,9 +169,72 @@ fn install(names: &[String]) -> Outcome {
     apply(&loaded, names, true)
 }
 
+fn show_system() -> Outcome {
+    let running = system::running().map_err(text)?;
+    println!("running:     HamixOS {} ({})", running.version, running.package);
+    if let Ok(next) = system::next_version()
+        && next != running.version
+    {
+        println!("next start:  HamixOS {next}");
+    }
+    let loaded = repo::load().map_err(text)?;
+    match system::offered(&loaded, &running) {
+        Some((l, p)) => println!(
+            "offered:     HamixOS {} from {} ({})",
+            p.version,
+            l.repository.name,
+            human(p.size)
+        ),
+        None => println!("offered:     nothing newer"),
+    }
+    Ok(())
+}
+
+fn upgrade_system(loaded: &[Loaded], accepts_all: bool) -> Result<bool, SystemError> {
+    let running = system::running()?;
+    let Some((l, p)) = system::offered(loaded, &running) else {
+        return Ok(false);
+    };
+    println!(
+        "upgrading HamixOS {} to {} ({} to download)",
+        running.version,
+        p.version,
+        human(p.size)
+    );
+    for path in system::upgrade(l, p, &running, accepts_all)? {
+        println!("kept your {}", path.display());
+    }
+    println!("HamixOS {} is ready, restart to use it", p.version);
+    Ok(true)
+}
+
+fn system_only(accepts_all: bool) -> Outcome {
+    let _lock = Lock::take().map_err(text)?;
+    let loaded = repo::load().map_err(text)?;
+    if !upgrade_system(&loaded, accepts_all).map_err(text)? {
+        println!("the system is up to date");
+    }
+    Ok(())
+}
+
+fn roll_back() -> Outcome {
+    let _lock = Lock::take().map_err(text)?;
+    let version = system::rollback().map_err(text)?;
+    println!("the next start uses HamixOS {version}");
+    Ok(())
+}
+
 fn upgrade() -> Outcome {
     let _lock = Lock::take().map_err(text)?;
     let loaded = repo::load().map_err(text)?;
+    let renewed = match upgrade_system(&loaded, false) {
+        Err(SystemError::NotInstalled) => false,
+        Err(e @ (SystemError::Chosen | SystemError::RestartFirst(_))) => {
+            eprintln!("pantry: {e}");
+            false
+        }
+        done => done.map_err(text)?,
+    };
     let stale: Vec<String> = installed()?
         .into_iter()
         .filter(|i| repo::find(&loaded, &i.name).is_some_and(|(_, p)| compare_versions(&p.version, &i.version).is_gt()))
@@ -163,7 +242,9 @@ fn upgrade() -> Outcome {
         .collect();
     match stale.is_empty() {
         true => {
-            println!("everything is up to date");
+            if !renewed {
+                println!("everything is up to date");
+            }
             Ok(())
         }
         false => apply(&loaded, &stale, false),
@@ -244,15 +325,22 @@ fn owner(path: &str) -> Outcome {
 
 fn repos() -> Outcome {
     for r in repo::repositories().map_err(text)? {
-        println!(
-            "{} http://{}:{}{} ({})",
-            r.name,
-            r.url.host,
-            r.url.port,
-            r.url.path,
-            repo::ARCH
-        );
+        println!("{} {} ({})", r.name, r.url, repo::ARCH);
     }
+    Ok(())
+}
+
+fn point_repository(name: &str, url: &str) -> Outcome {
+    let _lock = Lock::take().map_err(text)?;
+    let url = repo::point(name, url).map_err(text)?;
+    println!("{name} is at {url} now, run `pantry update`");
+    Ok(())
+}
+
+fn drop_repository(name: &str) -> Outcome {
+    let _lock = Lock::take().map_err(text)?;
+    repo::drop_repository(name).map_err(text)?;
+    println!("forgot {name}");
     Ok(())
 }
 
@@ -265,11 +353,17 @@ fn run(args: &[String]) -> Outcome {
         (Some("install"), names) => install(names),
         (Some("remove"), names) => remove(names),
         (Some("upgrade"), []) => upgrade(),
+        (Some("system"), []) => show_system(),
+        (Some("system"), [verb]) if verb == "upgrade" => system_only(false),
+        (Some("system"), [verb, flag]) if verb == "upgrade" && flag == "--all-software" => system_only(true),
+        (Some("system"), [verb]) if verb == "rollback" => roll_back(),
         (Some("list"), []) => list(false),
         (Some("list"), [flag]) if flag == "--available" => list(true),
         (Some("files"), [name]) => files(name),
         (Some("owner"), [path]) => owner(path),
         (Some("repos"), []) => repos(),
+        (Some("repos"), [verb, name, url]) if verb == "set" => point_repository(name, url),
+        (Some("repos"), [verb, name]) if verb == "remove" => drop_repository(name),
         _ => Err(USAGE.into()),
     }
 }

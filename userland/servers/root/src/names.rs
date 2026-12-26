@@ -7,7 +7,7 @@ use hxrt::sys::abi::{CPtr, Error, ObjectType, Rights};
 use hxspawn::NameGrant;
 
 use crate::Child;
-use crate::config::{ASID_POOL_NAME, ProgramSpec, Role};
+use crate::config::{ASID_POOL_NAME, DEBUG_CONTROL_NAME, ProgramSpec, Role};
 use crate::pool::{BlockId, MIN_BITS, Pool};
 
 pub const CLIENT_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::GRANT_REPLY);
@@ -40,11 +40,23 @@ struct Service {
 
 pub struct Registry {
     services: Vec<Service>,
+    debug_control: CPtr,
 }
 
 impl Registry {
-    pub const fn new() -> Self {
-        Self { services: Vec::new() }
+    pub const fn new(debug_control: CPtr) -> Self {
+        Self {
+            services: Vec::new(),
+            debug_control,
+        }
+    }
+
+    fn held(&self, name: &str) -> Option<CPtr> {
+        match name {
+            ASID_POOL_NAME => Some(SLOT_ASID_POOL),
+            DEBUG_CONTROL_NAME => Some(self.debug_control),
+            _ => None,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -73,10 +85,12 @@ impl Registry {
         spec.names
             .iter()
             .map(|n| {
-                if n.role == Role::Holds && n.name == ASID_POOL_NAME {
+                if n.role == Role::Holds
+                    && let Some(cap) = self.held(&n.name)
+                {
                     return Ok(NameGrant {
                         name: &n.name,
-                        cap: SLOT_ASID_POOL,
+                        cap,
                         rights: Rights::ALL,
                         badge: None,
                     });

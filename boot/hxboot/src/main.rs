@@ -15,8 +15,11 @@ mod handoff;
 mod kernel;
 mod key;
 mod menu;
+#[cfg(feature = "orangepi-zero2w")]
+mod onboard;
 #[cfg(target_arch = "x86_64")]
 mod relocate;
+mod slot;
 mod splash;
 mod uefi;
 
@@ -45,6 +48,10 @@ extern "efiapi" fn main(_: usize) -> Status {
     graphics::show_text();
     graphics::wake_virtual_screen();
     banner();
+    #[cfg(feature = "orangepi-zero2w")]
+    if let Err(e) = onboard::start_screen() {
+        println!("hxboot: the screen stays dark: {e}");
+    }
     graphics::status(format_args!("started"));
     match run() {
         Ok(never) => match never {},
@@ -70,18 +77,38 @@ fn stage(text: &str) {
     graphics::status(format_args!("{text}"));
 }
 
+fn parse_menu(file: &fs::Loaded) -> Result<config::Config<'static>, Error> {
+    let text = core::str::from_utf8(file.bytes()).map_err(|_| Error::Config(0, "not UTF-8"))?;
+    config::Config::parse(text)
+}
+
 fn run() -> Result<Never, Error> {
     uefi::disable_watchdog();
     stage("opening the boot volume");
     let boot_volume = fs::Volume::boot_volume()?;
     let mut options = [0u8; OPTIONS_MAX];
-    let config_path = uefi::load_options(&mut options)
-        .and_then(|o| o.split_whitespace().find_map(|t| t.strip_prefix("config=")))
-        .unwrap_or(CONFIG_PATH);
+    let wanted_path =
+        uefi::load_options(&mut options).and_then(|o| o.split_whitespace().find_map(|t| t.strip_prefix("config=")));
     stage("reading the menu");
-    let config_file = boot_volume.read(config_path)?;
-    let text = core::str::from_utf8(config_file.bytes()).map_err(|_| Error::Config(0, "not UTF-8"))?;
-    let mut config = config::Config::parse(text)?;
+    let (config_path, fallback_path) = match wanted_path {
+        Some(path) => (path, None),
+        None => slot::menus(&boot_volume),
+    };
+    let menu_file = boot_volume.read(config_path);
+    let menu = menu_file
+        .as_ref()
+        .map_err(|_| Error::Missing("the menu"))
+        .and_then(parse_menu);
+    let spare_file;
+    let mut config = match (menu, fallback_path) {
+        (Ok(config), _) => config,
+        (Err(e), None) => return Err(e),
+        (Err(e), Some(path)) => {
+            println!("hxboot: {config_path}: {e}; trying {path}");
+            spare_file = boot_volume.read(path)?;
+            parse_menu(&spare_file)?
+        }
+    };
     stage("looking for other volumes");
     let volumes = fs::Volumes::scan();
     if let Some(spec) = volumes.spec_of(boot_volume.device()) {
@@ -162,7 +189,7 @@ fn boot_kernel(volume: &fs::Volume, entry: &Entry) -> Result<Never, Error> {
         Some(path) => {
             graphics::status(format_args!("reading the system"));
             let mut shown = 0;
-            let m = volume.read_with(path, |done, total| {
+            let m = volume.read_with(path, entry.module_bytes, |done, total| {
                 let percent = done * 100 / total;
                 match &mut splash {
                     _ if percent == shown => {}

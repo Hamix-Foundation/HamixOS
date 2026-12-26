@@ -2715,7 +2715,7 @@ static int drop_privileges(void)
 	check(getresuid(&real, &effective, &saved) == 0 && real == 0 && effective == 1000 && saved == 0,
 	    "getresuid after seteuid");
 	check(seteuid(0) == 0 && geteuid() == 0, "seteuid back through the saved uid");
-	check(initgroups("user", 1000) == 0, "initgroups");
+	check(initgroups("live", 1000) == 0, "initgroups");
 	check(getgroups(NGROUPS_MAX, list) == 2 && list[0] == 1000 && list[1] == 0, "supplementary groups");
 	check(fails_with(getgroups(1, list), EINVAL), "getgroups with a short list");
 	check(setgid(1000) == 0 && getgid() == 1000 && getegid() == 1000, "setgid as root");
@@ -2755,15 +2755,14 @@ static void users(void)
 	    "getpwnam_r with a small buffer");
 	gr = getgrnam("wheel");
 	check(gr && gr->gr_gid == 0 && gr->gr_mem[0] && strcmp(gr->gr_mem[0], "root") == 0 && gr->gr_mem[1] &&
-	    strcmp(gr->gr_mem[1], "user") == 0 && gr->gr_mem[2] && strcmp(gr->gr_mem[2], "live") == 0 &&
-	    gr->gr_mem[3] == NULL, "getgrnam wheel with members");
+	    strcmp(gr->gr_mem[1], "live") == 0 && gr->gr_mem[2] == NULL, "getgrnam wheel with members");
 	check(getgrgid_r(1000, &group, buf, sizeof(buf), &gfound) == 0 && gfound && strcmp(group.gr_name, "user") == 0,
 	    "getgrgid_r");
 	setpwent();
 	while (getpwent())
 		count++;
 	endpwent();
-	check(count == 4, "getpwent walks every user");
+	check(count == 5, "getpwent walks every user");
 	check(umask(077) == 022, "default umask");
 	fd = open("/tmp/hx-masked", O_CREAT | O_EXCL | O_WRONLY, 0666);
 	check(fd >= 0 && fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_uid == 0, "umask 077");
@@ -6779,12 +6778,14 @@ static int network(const char *host, const char *port)
 		printf("hxlibc-test: net full datagram failed: %s\n", strerror(errno));
 		return 1;
 	}
-	if (send(u, echoed, sizeof(echoed), 0) != -1 || errno != EMSGSIZE) {
+	static char oversized[66000];
+	if (send(u, oversized, sizeof(oversized), 0) != -1 || errno != EMSGSIZE) {
 		printf("hxlibc-test: net oversized datagram was not refused\n");
 		return 1;
 	}
 	close(u);
 	freeaddrinfo(list);
+	printf("hxlibc-test: net datagrams passed\n");
 	return 0;
 }
 
@@ -9607,6 +9608,113 @@ static int only(const char *names, int rounds)
 	return known ? failures != 0 : 2;
 }
 
+#define SWAP_WORDS (4096 / sizeof(uint64_t))
+#define SWAP_NOISE (SWAP_WORDS / 4)
+#define SWAP_THREADS 4
+#define SWAP_PASSES 2
+
+static uint64_t *swap_area;
+static size_t swap_pages;
+
+static uint64_t swap_mix(uint64_t x)
+{
+	x ^= x >> 30;
+	x *= 0xbf58476d1ce4e5b9u;
+	x ^= x >> 27;
+	x *= 0x94d049bb133111ebu;
+	return x ^ (x >> 31);
+}
+
+static uint64_t swap_word(size_t page, size_t word, unsigned pass)
+{
+	return word < SWAP_NOISE ? swap_mix(page * SWAP_WORDS + word + pass) : page + pass;
+}
+
+static void swap_fill(size_t page, unsigned pass)
+{
+	uint64_t *at = swap_area + page * SWAP_WORDS;
+	for (size_t i = 0; i < SWAP_WORDS; i++)
+		at[i] = swap_word(page, i, pass);
+}
+
+static int swap_holds(size_t page, unsigned pass)
+{
+	const uint64_t *at = swap_area + page * SWAP_WORDS;
+	for (size_t i = 0; i < SWAP_WORDS; i++)
+		if (at[i] != swap_word(page, i, pass))
+			return 0;
+	return 1;
+}
+
+static void *swap_worker(void *argument)
+{
+	size_t first = (size_t)argument;
+	for (unsigned pass = 0; pass < SWAP_PASSES; pass++)
+		for (size_t page = first; page < swap_pages; page += SWAP_THREADS) {
+			if (!swap_holds(page, pass))
+				return argument == NULL ? (void *)1 : argument;
+			swap_fill(page, pass + 1);
+		}
+	return NULL;
+}
+
+static sigjmp_buf swap_escape;
+
+static void swap_escaped(int number)
+{
+	siglongjmp(swap_escape, number);
+}
+
+static int swap_check(const char *what, int holds)
+{
+	if (!holds)
+		printf("hxlibc-test: swap: %s failed\n", what);
+	return holds;
+}
+
+static int swap_pressure(size_t mebibytes)
+{
+	pthread_t threads[SWAP_THREADS];
+	struct hxswap_usage usage;
+	struct sigaction action = { .sa_handler = swap_escaped };
+	int status, good = 1;
+	sigaction(SIGSEGV, &action, NULL);
+	swap_pages = mebibytes * 256;
+	swap_area = malloc(swap_pages * 4096);
+	if (!swap_check("malloc", swap_area != NULL))
+		return 1;
+	for (size_t page = 0; page < swap_pages; page++)
+		swap_fill(page, 0);
+	good &= swap_check("usage", hxswap_usage(&usage) == 0 && usage.held > 0);
+	printf("hxlibc-test: swap: %u MiB away in %u MiB\n", (unsigned)(usage.held >> 20),
+	    (unsigned)((usage.memory_used + usage.disk_used) >> 20));
+	for (size_t i = 0; i < SWAP_THREADS; i++)
+		good &= swap_check("pthread_create", pthread_create(&threads[i], NULL, swap_worker, (void *)i) == 0);
+	for (size_t i = 0; i < SWAP_THREADS && good; i++) {
+		void *result;
+		pthread_join(threads[i], &result);
+		good &= swap_check("contents", result == NULL);
+	}
+	if (sigsetjmp(swap_escape, 1) == 0) {
+		*(volatile int *)8 = 1;
+		good = swap_check("a wild write", 0);
+	}
+	for (size_t page = 0; page < swap_pages && good; page += 257)
+		good &= swap_check("contents after a signal", swap_holds(page, SWAP_PASSES));
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0)
+		_exit(swap_holds(swap_pages - 1, SWAP_PASSES) ? 0 : 1);
+	if (child > 0)
+		good &= swap_check("the child", waitpid(child, &status, 0) == child && status == 0);
+	else
+		good &= swap_check("a refused fork", errno == ENOMEM || errno == EAGAIN);
+	for (size_t page = 0; page < swap_pages && good; page += 129)
+		good &= swap_check("contents after fork", swap_holds(page, SWAP_PASSES));
+	puts(good ? "hxlibc-test: swap held" : "hxlibc-test: swap failed");
+	return !good;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1)
@@ -9669,6 +9777,8 @@ int main(int argc, char **argv)
 		say("Привіт, HamixOS! Ґанок, їжак, Є.\n");
 		return 0;
 	}
+	if (argc == 3 && strcmp(argv[1], "swap") == 0)
+		return swap_pressure(strtoul(argv[2], NULL, 10));
 	if (argc == 2 && strcmp(argv[1], "ids") == 0)
 		return show_ids();
 	if (argc == 2 && strcmp(argv[1], "drop") == 0)

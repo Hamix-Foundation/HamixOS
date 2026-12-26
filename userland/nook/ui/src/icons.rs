@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 
 use hxdraw::Path;
 
+use crate::arc::Arc;
 use crate::svg::{self, Layer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,7 @@ builtin!(CLOSE, "window-close");
 builtin!(NEW, "document-new");
 builtin!(SAVE, "document-save");
 builtin!(CHECK, "object-select");
+builtin!(SHUT_DOWN, "system-shutdown");
 builtin!(LEAVE, "system-log-out");
 builtin!(SEARCH, "system-search");
 builtin!(APPLICATION, "application-default");
@@ -38,6 +40,7 @@ builtin!(WALLPAPER, "image-x-generic");
 builtin!(THEME, "preferences-desktop-theme");
 builtin!(DESKTOP, "user-desktop");
 builtin!(ABOUT, "help-about");
+builtin!(CLOCK, "preferences-system-time");
 pub const TERMINAL: Icon = Icon {
     name: Cow::Borrowed("nook-terminal"),
     svg: Cow::Borrowed(include_str!("../../apps/terminal/data/nook-terminal.svg")),
@@ -75,12 +78,13 @@ pub const NOTEPAD: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../apps/notepad/data/nook-notepad.svg")),
 };
 
-pub const BUILTIN: [&Icon; 41] = [
+pub const BUILTIN: [&Icon; 43] = [
     &LOGO,
     &CLOSE,
     &NEW,
     &SAVE,
     &CHECK,
+    &SHUT_DOWN,
     &LEAVE,
     &SEARCH,
     &APPLICATION,
@@ -94,6 +98,7 @@ pub const BUILTIN: [&Icon; 41] = [
     &THEME,
     &DESKTOP,
     &ABOUT,
+    &CLOCK,
     &TERMINAL,
     &SETTINGS,
     &MAXIMIZE,
@@ -137,6 +142,19 @@ fn number(text: &[u8], at: &mut usize) -> Option<f32> {
         *at += 1;
     }
     core::str::from_utf8(&text[start..*at]).ok()?.parse().ok()
+}
+
+fn flag(text: &[u8], at: &mut usize) -> Option<bool> {
+    while text.get(*at).is_some_and(|c| *c == b',' || c.is_ascii_whitespace()) {
+        *at += 1;
+    }
+    let is_set = match text.get(*at)? {
+        b'0' => false,
+        b'1' => true,
+        _ => return None,
+    };
+    *at += 1;
+    Some(is_set)
 }
 
 fn starts_number(text: &[u8], at: usize) -> bool {
@@ -197,6 +215,25 @@ pub fn trace(path: &mut Path, data: &str) -> Option<()> {
                 x = bx + number(text, &mut at)?;
                 y = by + number(text, &mut at)?;
                 path.cubic_to(ax, ay, cx, cy, x, y);
+            }
+            b'A' => {
+                let radii = (number(text, &mut at)?, number(text, &mut at)?);
+                let rotation = number(text, &mut at)?;
+                if rotation != 0.0 && radii.0 != radii.1 {
+                    return None;
+                }
+                let (is_large, is_clockwise) = (flag(text, &mut at)?, flag(text, &mut at)?);
+                let from = (x, y);
+                x = bx + number(text, &mut at)?;
+                y = by + number(text, &mut at)?;
+                let arc = Arc {
+                    from,
+                    to: (x, y),
+                    radii,
+                    is_large,
+                    is_clockwise,
+                };
+                arc.trace(path);
             }
             b'Z' => {
                 path.close();

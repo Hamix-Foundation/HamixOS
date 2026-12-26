@@ -123,6 +123,7 @@ impl Resolved {
 pub const SSID_BYTES: usize = 32;
 pub const PASSPHRASE_BYTES: usize = 64;
 pub const SECURITY_OPEN: u8 = 0;
+pub const SECURITY_UNSUPPORTED: u8 = 1;
 pub const SECURITY_WPA2: u8 = 2;
 pub const SECURITY_WPA3: u8 = 3;
 
@@ -134,6 +135,37 @@ crate::structure! {
         pub security: u8,
         pub channel: u8,
         pub connected: bool,
+    }
+}
+
+pub const MASTER_BYTES: usize = 32;
+pub const RADIO_IDLE: u8 = 0;
+pub const RADIO_SCANNING: u8 = 1;
+pub const RADIO_JOINING: u8 = 2;
+pub const RADIO_CONNECTED: u8 = 3;
+pub const FAILURE_NONE: u8 = 0;
+pub const FAILURE_NOT_FOUND: u8 = 1;
+pub const FAILURE_NEEDS_PASSPHRASE: u8 = 2;
+pub const FAILURE_UNSUPPORTED: u8 = 3;
+pub const FAILURE_REFUSED: u8 = 4;
+pub const FAILURE_NO_ANSWER: u8 = 5;
+pub const FAILURE_WRONG_PASSPHRASE: u8 = 6;
+
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct RadioState {
+        pub state: u8,
+        pub failure: u8,
+        pub ssid: Bytes<SSID_BYTES>,
+    }
+}
+
+crate::structure! {
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub struct KnownNetwork {
+        pub ssid: Bytes<SSID_BYTES>,
+        pub secured: bool,
+        pub master: Bytes<MASTER_BYTES>,
     }
 }
 
@@ -166,7 +198,7 @@ crate::structure! {
 
 crate::protocol! {
     name "hxnet";
-    version (1, 9);
+    version (1, 10);
     errors {
         NotFound = 1,
         BadHandle = 7,
@@ -231,6 +263,12 @@ crate::protocol! {
         120 send_message(last: Bytes<IO_BYTES>, staged: bool, to: Option<Address>, wait: bool) -> u32;
         121 receive_message(count: u32, keep: bool) -> (Bytes<IO_BYTES>, u32, Address);
         122 conversation(position: u32) -> Option<Conversation>;
+        123 stations(index: u32) -> u32;
+        124 radio(index: u32) -> RadioState;
+        125 leave(index: u32) -> ();
+        126 known(index: u32, position: u32) -> Option<KnownNetwork>;
+        127 remember(index: u32, network: KnownNetwork) -> ();
+        128 forget(index: u32, ssid: Bytes<SSID_BYTES>) -> ();
         142 waiting() -> (u32, u32);
     }
 }

@@ -4,7 +4,7 @@ use hxdriver::virtio::{DATA_AT, DESC_NEXT, DESC_WRITE, NO_VECTOR, Queue, Transpo
 use hxproto::blk::{BLOCK_BYTES, Geometry};
 use hxproto::device;
 
-use crate::disk::{Completion, Disk, Operation};
+use crate::disk::{Completion, Disk, Operation, Span};
 
 pub const TRANSITIONAL: u16 = 0x1001;
 pub const MODERN: u16 = 0x1042;
@@ -126,9 +126,9 @@ impl Disk for VirtioBlk {
         self.completion.has_interrupt()
     }
 
-    fn transfer(&mut self, operation: Operation, first: u64, pages: &[u64]) -> bool {
+    fn transfer(&mut self, operation: Operation, first: u64, span: Span) -> bool {
         let mut at = first;
-        for part in pages.chunks(self.segments) {
+        for part in span.pages.chunks(self.segments) {
             if !self.request(operation, at, part) {
                 return false;
             }

@@ -545,8 +545,13 @@ fn flags(arch: Arch, with_cxx_headers: bool) -> Flags {
     cxx.extend(port_headers);
     cxx.extend(libc_headers);
     let library_dir = format!("-L{}", display(&sysroot.join("lib")));
-    let linker = ["-fuse-ld=lld".to_string(), "-nostdlib".to_string(), library_dir];
-    let mut executable = linker.to_vec();
+    let mut linker = vec!["-fuse-ld=lld".to_string(), "-nostdlib".to_string(), library_dir];
+    linker.extend(
+        userland::processor_link_flags(arch)
+            .iter()
+            .map(|flag| format!("-Wl,{flag}")),
+    );
+    let mut executable = linker.clone();
     executable.push("-static-pie".into());
     executable.push(format!(
         "-Wl,--eh-frame-hdr,{}",
@@ -561,7 +566,7 @@ fn flags(arch: Arch, with_cxx_headers: bool) -> Flags {
         c,
         cxx,
         executable,
-        shared: linker.to_vec(),
+        shared: linker,
     }
 }
 
@@ -1049,6 +1054,7 @@ fn program(arch: Arch, port: &Foreign, spec: &Program) -> Result<(), String> {
     run(
         Command::new("ld.lld")
             .args(userland::LINK_FLAGS)
+            .args(userland::processor_link_flags(arch))
             .arg("--eh-frame-hdr")
             .arg("-o")
             .arg(&elf)
@@ -1145,7 +1151,7 @@ pub fn build(arch: Arch, name: &str) -> Result<(), String> {
             None => ports::build(arch, dependency)?,
         }
     }
-    userland::build(arch, false)?;
+    userland::build(arch, crate::board::Board::Generic, &[], false)?;
     prepare_sysroot(arch)?;
     build_one(arch, port)
 }

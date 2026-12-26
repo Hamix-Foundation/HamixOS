@@ -41,6 +41,18 @@ pub fn getc() -> Option<u8> {
     if owned() { CONSOLE.get().getc() } else { None }
 }
 
+pub fn typed() -> Option<(usize, [u8; size_of::<usize>()])> {
+    if !owned() || !CONSOLE.get().is_connected() || crate::gdb::enabled() {
+        return None;
+    }
+    let mut bytes = [0; size_of::<usize>()];
+    let count = bytes
+        .iter_mut()
+        .map_while(|byte| getc().map(|typed| *byte = typed))
+        .count();
+    Some((count, bytes))
+}
+
 pub fn device() -> Option<Device> {
     CONSOLE.get().device()
 }

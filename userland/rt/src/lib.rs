@@ -14,6 +14,7 @@ pub mod heap;
 pub mod io;
 pub mod ipc;
 pub mod pages;
+pub mod paging;
 pub mod random;
 mod reloc;
 pub mod signal;

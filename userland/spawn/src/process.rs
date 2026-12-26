@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -118,7 +119,7 @@ pub struct Child<B> {
     pub slide: usize,
     pub names: Vec<String>,
     blocks: Vec<B>,
-    lent: Vec<(u64, B, usize)>,
+    lent: BTreeMap<u64, (B, usize)>,
     slots: Vec<CPtr>,
     shared: Vec<CPtr>,
     thread: CPtr,
@@ -163,20 +164,22 @@ impl<B: Copy> Child<B> {
     }
 
     pub fn lend(&mut self, id: u64, block: B, bytes: usize) -> Result<(), Error> {
-        if self.lent.iter().any(|&(lent, _, _)| lent == id) {
+        if self.lent.contains_key(&id) {
             return Err(Error::InvalidArgument);
         }
-        self.lent.try_reserve(1).map_err(|_| Error::NotEnoughMemory)?;
-        self.lent.push((id, block, bytes));
+        self.lent.insert(id, (block, bytes));
         self.used += bytes;
         Ok(())
     }
 
     pub fn take_lent(&mut self, id: u64) -> Option<B> {
-        let at = self.lent.iter().position(|&(lent, _, _)| lent == id)?;
-        let (_, block, bytes) = self.lent.swap_remove(at);
+        let (block, bytes) = self.lent.remove(&id)?;
         self.used -= bytes;
         Some(block)
+    }
+
+    pub fn lent_bytes(&self) -> usize {
+        self.lent.values().map(|&(_, bytes)| bytes).sum()
     }
 
     pub fn adopt(&mut self, prepared: Prepared<B>) {
@@ -187,7 +190,7 @@ impl<B: Copy> Child<B> {
 
     pub fn teardown<M: Memory<Block = B>>(self, memory: &mut M) -> Result<(), Error> {
         let mut result = Ok(());
-        let lent = self.lent.into_iter().map(|(_, block, _)| block);
+        let lent = self.lent.into_values().map(|(block, _)| block);
         for b in self.blocks.into_iter().chain(lent) {
             if let Err(e) = memory.release(b) {
                 result = Err(e);
@@ -567,7 +570,7 @@ pub fn spawn<M: Memory>(
             slide: program.image.slide(base),
             names: program.names.iter().map(|g| String::from(g.name)).collect(),
             blocks: Vec::from([process]),
-            lent: Vec::new(),
+            lent: BTreeMap::new(),
             slots: Vec::new(),
             shared: Vec::new(),
             thread: 0,
@@ -753,7 +756,7 @@ pub fn prepare_twin<M: Memory>(
             slide: twin.of.slide,
             names: twin.of.names.clone(),
             blocks: Vec::from([process]),
-            lent: Vec::new(),
+            lent: BTreeMap::new(),
             slots: Vec::new(),
             shared: Vec::new(),
             thread: 0,

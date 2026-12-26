@@ -1,9 +1,11 @@
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use microhx_boot::splash::{self, Geometry, Mode, Rgb, Surface};
 use microhx_boot::{Framebuffer, pixel};
 
 const BYTES_PER_PIXEL: usize = 4;
+const NOTHING_CHANGED: Range<usize> = 0..0;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -17,6 +19,7 @@ pub struct Screen {
     height: usize,
     stride: usize,
     format: u32,
+    changed: Range<usize>,
 }
 
 impl Surface for Screen {
@@ -38,6 +41,10 @@ impl Surface for Screen {
     fn put(&mut self, x: usize, y: usize, c: Rgb) {
         if x < self.width && y < self.height {
             unsafe { (self.at(x, y) as *mut u32).write_volatile(c.encode(self.format)) };
+            self.changed = match self.changed.is_empty() {
+                true => y..y + 1,
+                false => self.changed.start.min(y)..self.changed.end.max(y + 1),
+            };
         }
     }
 }
@@ -45,6 +52,15 @@ impl Surface for Screen {
 impl Screen {
     fn at(&self, x: usize, y: usize) -> usize {
         self.base + y * self.stride + x * BYTES_PER_PIXEL
+    }
+
+    pub fn flush(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        if !self.changed.is_empty() {
+            let bytes = self.changed.len() * self.stride;
+            crate::handoff::write_back(self.at(0, self.changed.start) as u64, bytes);
+        }
+        self.changed = NOTHING_CHANGED;
     }
 }
 
@@ -64,6 +80,7 @@ pub fn screen_of(fb: &Framebuffer) -> Option<Screen> {
         height,
         stride,
         format: fb.format,
+        changed: NOTHING_CHANGED,
     })
 }
 
@@ -82,11 +99,13 @@ impl Splash {
             }
         }
         splash::draw(&mut screen, &geometry, 0);
+        screen.flush();
         Some(Self { screen, geometry })
     }
 
     pub fn advance(&mut self, permille: u16) {
         splash::draw_bar(&mut self.screen, &self.geometry, permille);
+        self.screen.flush();
     }
 
     pub fn end() {

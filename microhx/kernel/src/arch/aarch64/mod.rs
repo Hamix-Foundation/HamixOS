@@ -14,6 +14,15 @@ pub use trap::{idle, return_to_user};
 
 pub fn adopt_instructions() {}
 
+pub fn publish_code(start: usize, bytes: usize) {
+    let line = mmu::SMALLEST_CACHE_LINE;
+    let lines = || (start & !(line - 1)..start + bytes).step_by(line);
+    lines().for_each(|line| unsafe { asm!("dc cvau, {}", in(reg) line, options(nostack)) });
+    unsafe { asm!("dsb ish", options(nostack)) };
+    lines().for_each(|line| unsafe { asm!("ic ivau, {}", in(reg) line, options(nostack)) });
+    unsafe { asm!("dsb ish", "isb", options(nostack)) };
+}
+
 use core::arch::{asm, global_asm};
 
 use crate::boot::fdt::Fdt;
@@ -432,15 +441,6 @@ pub mod gdb {
         }
         unsafe { asm!("msr mdscr_el1, {}", "isb", in(reg) mdscr, options(nostack)) };
         true
-    }
-
-    pub fn sync_icache(addr: usize, len: usize) {
-        let mut a = addr & !63;
-        while a < addr + len {
-            unsafe { asm!("dc cvau, {0}", "dsb ish", "ic ivau, {0}", in(reg) a, options(nostack)) };
-            a += 64;
-        }
-        unsafe { asm!("dsb ish", "isb", options(nostack)) };
     }
 }
 

@@ -13,6 +13,7 @@ use hxrt::sys::invoke::io_device_attach;
 
 use crate::class::Class;
 use crate::function::{self, Function, refusal};
+use crate::onboard::{self, Onboard};
 
 const PAGE: u64 = PAGE_SIZE as u64;
 const CMOS_INDEX: u16 = 0x70;
@@ -29,6 +30,7 @@ enum Legacy {
 pub struct Devices {
     platform: Client,
     functions: Vec<Function>,
+    onboard: Vec<Onboard>,
     pages: BTreeMap<u64, CPtr>,
     screen: Option<Framebuffer>,
     rtc_ports: Option<CPtr>,
@@ -46,6 +48,7 @@ impl Devices {
             Err(_) => Vec::new(),
         };
         Self {
+            onboard: onboard::find(&platform),
             platform,
             functions,
             pages: BTreeMap::new(),
@@ -58,6 +61,19 @@ impl Devices {
 
     pub fn count(&self) -> usize {
         self.functions.iter().filter(|f| f.class.is_some()).count()
+    }
+
+    pub fn count_onboard(&self) -> usize {
+        self.onboard.len()
+    }
+
+    fn functions_of(&self, class: Class) -> usize {
+        self.functions.iter().filter(|f| f.class == Some(class)).count()
+    }
+
+    fn onboard(&self, class: Class, index: u32) -> Option<&Onboard> {
+        let after = (index as usize).checked_sub(self.functions_of(class))?;
+        self.onboard.iter().filter(|o| o.class() == class).nth(after)
     }
 
     fn position(&self, class: Class, index: u32) -> Result<usize, Error> {
@@ -105,6 +121,9 @@ impl Devices {
     }
 
     fn enable(&mut self, class: Class, index: u32) -> Result<(), Error> {
+        if let Some(controller) = self.onboard(class, index) {
+            return controller.start(&self.platform);
+        }
         let at = self.position(class, index)?;
         self.confine(class, at)?;
         self.forward_to(at);
@@ -113,6 +132,9 @@ impl Devices {
     }
 
     fn interrupt(&mut self, class: Class, index: u32) -> Result<Cap, Error> {
+        if self.onboard(class, index).is_some() {
+            return Err(Error::Unsupported);
+        }
         let at = self.position(class, index)?;
         self.forward_to(at);
         self.functions[at].interrupt(&self.platform).map(Cap::Slot)
@@ -130,6 +152,13 @@ impl Devices {
     }
 
     fn bar_page(&mut self, class: Class, index: u32, bar: u8, page: u32) -> Result<Cap, Error> {
+        if let Some(controller) = self.onboard(class, index) {
+            let registers = controller.registers();
+            return match (bar, page) {
+                (0, 0) => self.frame(registers),
+                _ => Err(Error::Denied),
+            };
+        }
         let at = self.position(class, index)?;
         let page = self.functions[at].owned_page(bar, page)?;
         let shared = self
@@ -213,28 +242,34 @@ impl Door {
         }
     }
 
-    fn with<T>(&self, index: u32, f: impl FnOnce(&mut Function, &Client) -> Result<T, Error>) -> Result<T, Error> {
-        let mut devices = self.devices.lock();
+    fn describe<T>(
+        &self,
+        index: u32,
+        of_onboard: impl FnOnce(&Onboard) -> T,
+        of_function: impl FnOnce(&Function) -> T,
+    ) -> Result<T, Error> {
+        let devices = self.devices.lock();
+        if let Some(controller) = devices.onboard(self.class, index) {
+            return Ok(of_onboard(controller));
+        }
         let at = devices.position(self.class, index)?;
-        let Devices {
-            functions, platform, ..
-        } = &mut *devices;
-        f(&mut functions[at], platform)
+        Ok(of_function(&devices.functions[at]))
     }
 }
 
 impl Server for Door {
     fn functions(&mut self, _: &Caller) -> Result<u32, Error> {
         let devices = self.devices.lock();
-        Ok(devices.functions.iter().filter(|f| f.class == Some(self.class)).count() as u32)
+        let onboard = devices.onboard.iter().filter(|o| o.class() == self.class).count();
+        Ok((devices.functions_of(self.class) + onboard) as u32)
     }
 
     fn address(&mut self, _: &Caller, function: u32) -> Result<Address, Error> {
-        self.with(function, |f, _| Ok(f.address))
+        self.describe(function, Onboard::address, |f| f.address)
     }
 
     fn config(&mut self, _: &Caller, function: u32) -> Result<Bytes<CONFIG_BYTES>, Error> {
-        self.with(function, |f, _| Ok(f.config_bytes()))
+        self.describe(function, Onboard::config_bytes, Function::config_bytes)
     }
 
     fn enable(&mut self, _: &Caller, function: u32) -> Result<(), Error> {

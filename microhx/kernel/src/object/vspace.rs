@@ -4,7 +4,7 @@ use microhx_abi::{Error, Rights};
 use crate::arch::mmu;
 use crate::cap::{Cap, CapType, Cte, Mapping, cte};
 use crate::mem::paging::{self, Attr, MemKind};
-use crate::mem::phys_ptr;
+use crate::mem::{phys_ptr, phys_to_virt};
 use crate::sync::Global;
 
 pub const ASID_LOW_BITS: usize = 9;
@@ -187,14 +187,14 @@ pub fn map_frame(slot: *mut Cte, vspace: &Cap, vaddr: usize, rights: Rights, att
     if mmu::is_valid(old) && (mmu::is_table(old, size.level()) || mmu::entry_pa(old) != frame.ptr()) {
         return Err(Error::DeleteFirst);
     }
-    let rights = frame.rights().intersect(rights);
-    unsafe {
-        *pte = mmu::make_leaf(
-            frame.ptr(),
-            size.level(),
-            frame_attr(rights, attrs, frame.frame_device()),
-        )
-    };
+    let attr = frame_attr(frame.rights().intersect(rights), attrs, frame.frame_device());
+    if !frame.frame_device() && !matches!(attr.kind, MemKind::Normal) {
+        if size == crate::cap::FrameSize::Huge {
+            return Err(Error::IllegalOperation);
+        }
+        mmu::evict_cache(phys_to_virt(frame.ptr()), bytes);
+    }
+    unsafe { *pte = mmu::make_leaf(frame.ptr(), size.level(), attr) };
     if mmu::is_valid(old) {
         flush(root, asid, vaddr);
     }

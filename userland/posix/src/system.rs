@@ -149,6 +149,7 @@ const CLOCK_MONOTONIC: i32 = 4;
 
 const LOG_AUTH: i32 = 4 << 3;
 const LOG_PID: i32 = 1;
+const ENODEV: i32 = 19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -162,6 +163,19 @@ pub fn log_authentication(severity: Severity, text: &str) {
             ffi::openlog(std::ptr::null(), LOG_PID, LOG_AUTH);
             ffi::syslog(LOG_AUTH | severity as i32, c"%s".as_ptr(), text.as_ptr());
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Given,
+    NoDisplay,
+}
+
+pub fn give_seat(user: u32) -> Result<Seat> {
+    match check(unsafe { ffi::hxseat_give(user) }) {
+        Err(Errno(ENODEV)) => Ok(Seat::NoDisplay),
+        given => given.map(|_| Seat::Given),
     }
 }
 

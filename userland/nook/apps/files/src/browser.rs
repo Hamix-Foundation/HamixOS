@@ -367,6 +367,9 @@ impl<'c> Files<'c> {
         match session.spawn(&launch) {
             Ok(child) => {
                 println!("nook-files: started {program} as {}", child.pid);
+                if let Err(e) = self.window.connection().invite(child.pid) {
+                    println!("nook-files: {program} opens in the background: {e:?}");
+                }
                 self.children.push(child);
             }
             Err(e) => println!("nook-files: {e}"),

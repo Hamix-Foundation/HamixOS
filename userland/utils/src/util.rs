@@ -96,8 +96,44 @@ impl Flags {
     }
 }
 
-pub fn output() -> BufWriter<Stdout> {
-    BufWriter::with_capacity(16 * 1024, io::stdout())
+pub struct Output {
+    writer: BufWriter<Stdout>,
+    failure: Option<io::Error>,
+}
+
+impl Output {
+    fn remember<T>(&mut self, outcome: io::Result<T>) -> io::Result<T> {
+        if let Err(e) = &outcome
+            && e.kind() != io::ErrorKind::Interrupted
+        {
+            self.failure.get_or_insert_with(|| match e.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => e.kind().into(),
+            });
+        }
+        outcome
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let outcome = self.writer.write(data);
+        self.remember(outcome)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.failure.take() {
+            Some(e) => Err(e),
+            None => self.writer.flush(),
+        }
+    }
+}
+
+pub fn output() -> Output {
+    Output {
+        writer: BufWriter::with_capacity(16 * 1024, io::stdout()),
+        failure: None,
+    }
 }
 
 pub fn open_input(path: &str) -> io::Result<Box<dyn BufRead>> {

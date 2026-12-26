@@ -142,11 +142,7 @@ pub fn set_reg(s: &mut State, i: usize, v: u64) -> bool {
 }
 
 fn clean(area: usize) {
-    let va = crate::mem::phys_to_virt(area);
-    for line in (va..va + PAGE_SIZE).step_by(64) {
-        unsafe { asm!("dc civac, {}", in(reg) line, options(nostack)) };
-    }
-    unsafe { asm!("dsb sy", options(nostack)) };
+    super::mmu::evict_cache(crate::mem::phys_to_virt(area), PAGE_SIZE);
 }
 
 pub fn run(s: &mut State, _pa: usize, root: usize, vmid: usize, fresh: bool) -> Exit {

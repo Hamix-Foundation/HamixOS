@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 
 const DEFAULT_STOP_SECONDS: u64 = 5;
 const MAX_STOP_SECONDS: u64 = 600;
+const LOGIN: &str = "/bin/login";
+const LOGIN_AS: &str = "-f";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Restart {
@@ -21,6 +23,7 @@ pub struct Service {
     pub oneshot: bool,
     pub terminal: bool,
     pub graphical: bool,
+    pub user: Option<String>,
     pub stop_seconds: u64,
 }
 
@@ -63,6 +66,7 @@ fn directive(service: &mut Service, keyword: &str, words: &[&str]) -> Option<()>
         ("oneshot", []) => service.oneshot = true,
         ("terminal", []) => service.terminal = true,
         ("graphical", []) => service.graphical = true,
+        ("user", [name]) if valid_name(name) && !name.starts_with('-') => service.user = Some(name.to_string()),
         ("stop", [seconds]) => {
             service.stop_seconds = seconds.parse().ok().filter(|&s| s <= MAX_STOP_SECONDS)?;
         }
@@ -89,6 +93,7 @@ pub fn parse(text: &str) -> Result<Config, BadLine> {
                     oneshot: false,
                     terminal: false,
                     graphical: false,
+                    user: None,
                     stop_seconds: DEFAULT_STOP_SECONDS,
                 });
                 Some(())
@@ -109,6 +114,16 @@ pub fn parse(text: &str) -> Result<Config, BadLine> {
         understood.ok_or(BadLine(index + 1))?;
     }
     Ok(config)
+}
+
+impl Service {
+    pub fn launch(&self) -> Vec<&str> {
+        let command = self.argv.iter().map(String::as_str);
+        match &self.user {
+            Some(name) => [LOGIN, LOGIN_AS, name].into_iter().chain(command).collect(),
+            None => command.collect(),
+        }
+    }
 }
 
 impl Config {

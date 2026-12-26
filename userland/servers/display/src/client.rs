@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxdraw::{ImageMut, Rect};
-use hxproto::window::{self, APP_MAX, Area, CLIP_CHUNK, Event, Point, Size, TITLE_MAX, Toplevel};
+use hxproto::window::{self, ANYONE, APP_MAX, Area, CLIP_CHUNK, Event, Point, Size, TITLE_MAX, Toplevel};
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::space::{self, PAGE_SIZE};
@@ -110,6 +110,14 @@ impl Connection {
                 return Ok(text);
             }
         }
+    }
+
+    pub fn invite(&self, process: u64) -> Result<(), WindowError> {
+        Ok(self.client.invite(process)?)
+    }
+
+    pub fn invite_anyone(&self) -> Result<(), WindowError> {
+        self.invite(ANYONE)
     }
 
     pub fn waker(&self) -> Result<Notification, WindowError> {

@@ -4,6 +4,8 @@
 extern crate alloc;
 
 mod ahci;
+#[cfg(feature = "orangepi-zero2w")]
+mod card;
 mod disk;
 mod nvme;
 mod virtio_blk;
@@ -24,7 +26,7 @@ use hxrt::println;
 
 use disk::{Disk, Operation};
 use virtio_blk::{MODERN, TRANSITIONAL, VirtioBlk};
-use window::Window;
+use window::Windows;
 
 hxrt::main!(main);
 
@@ -32,18 +34,25 @@ const DEVICES: &str = device::DISK;
 
 struct Disks {
     disks: Vec<Box<dyn Disk>>,
-    window: Window,
+    windows: Windows,
 }
 
 impl Disks {
-    fn disk(&mut self, index: u32) -> Result<(&mut dyn Disk, &Window), Error> {
+    fn disk(&mut self, index: u32) -> Result<&mut dyn Disk, Error> {
         let disk = self.disks.get_mut(index as usize).ok_or(Error::NotFound)?;
-        Ok((disk.as_mut(), &self.window))
+        Ok(disk.as_mut())
     }
 
-    fn transfer(&mut self, disk: u32, operation: Operation, first: u64, count: u32) -> Result<(), Error> {
-        let (disk, window) = self.disk(disk)?;
-        let pages = window.pages(count).ok_or(Error::Invalid)?;
+    fn transfer(
+        &mut self,
+        client: &Caller,
+        disk: u32,
+        operation: Operation,
+        first: u64,
+        count: u32,
+    ) -> Result<(), Error> {
+        let span = self.windows.of(client)?.span(count).ok_or(Error::Invalid)?;
+        let disk = self.disks.get_mut(disk as usize).ok_or(Error::NotFound)?;
         first
             .checked_add(u64::from(count))
             .filter(|&end| end <= disk.geometry().blocks)
@@ -51,7 +60,7 @@ impl Disks {
         if operation == Operation::Write && disk.geometry().read_only {
             return Err(Error::ReadOnly);
         }
-        match disk.transfer(operation, first, pages) {
+        match disk.transfer(operation, first, span) {
             true => Ok(()),
             false => Err(Error::Io),
         }
@@ -64,23 +73,27 @@ impl Server for Disks {
     }
 
     fn geometry(&mut self, _: &Caller, disk: u32) -> Result<Geometry, Error> {
-        self.disk(disk).map(|(d, _)| d.geometry())
+        self.disk(disk).map(|d| d.geometry())
     }
 
-    fn window_page(&mut self, _: &Caller, index: u8) -> Result<Cap, Error> {
-        self.window.page(index).map(Cap::Slot).ok_or(Error::Invalid)
+    fn window_page(&mut self, caller: &Caller, index: u8) -> Result<Cap, Error> {
+        self.windows
+            .of(caller)?
+            .page(index)
+            .map(Cap::Slot)
+            .ok_or(Error::Invalid)
     }
 
-    fn read(&mut self, _: &Caller, disk: u32, first: u64, count: u32) -> Result<(), Error> {
-        self.transfer(disk, Operation::Read, first, count)
+    fn read(&mut self, caller: &Caller, disk: u32, first: u64, count: u32) -> Result<(), Error> {
+        self.transfer(caller, disk, Operation::Read, first, count)
     }
 
-    fn write(&mut self, _: &Caller, disk: u32, first: u64, count: u32) -> Result<(), Error> {
-        self.transfer(disk, Operation::Write, first, count)
+    fn write(&mut self, caller: &Caller, disk: u32, first: u64, count: u32) -> Result<(), Error> {
+        self.transfer(caller, disk, Operation::Write, first, count)
     }
 
     fn flush(&mut self, _: &Caller, disk: u32) -> Result<(), Error> {
-        match self.disk(disk)?.0.flush() {
+        match self.disk(disk)?.flush() {
             true => Ok(()),
             false => Err(Error::Io),
         }
@@ -95,6 +108,8 @@ fn open(devices: &device::Client, function: &Function) -> Opened {
             let disk = VirtioBlk::open(devices, function)?;
             Ok(Vec::from([Box::new(disk) as Box<dyn Disk>]))
         }
+        #[cfg(feature = "orangepi-zero2w")]
+        ((hxsunxi::onboard::VENDOR, hxsunxi::onboard::CARD), _) => card::open(devices, function),
         (_, nvme::CLASS) => nvme::open(devices, function),
         (_, ahci::CLASS) => ahci::open(devices, function),
         _ => Ok(Vec::new()),
@@ -142,15 +157,9 @@ fn main() -> i32 {
         return 1;
     };
     let disks = find(&devices);
-    let window = match Window::new() {
-        Ok(w) => w,
-        Err(e) => {
-            println!("hxblk: cannot create the transfer window: {e:?}");
-            return 1;
-        }
-    };
+    let windows = Windows::default();
     match Listener::new(Endpoint(service)) {
-        Ok(mut listener) => listener.serve(&mut Service(Disks { disks, window }), |_| false),
+        Ok(mut listener) => listener.serve(&mut Service(Disks { disks, windows }), |_| false),
         Err(e) => println!("hxblk: listener: {e:?}"),
     }
     1

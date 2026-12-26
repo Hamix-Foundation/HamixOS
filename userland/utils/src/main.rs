@@ -19,6 +19,7 @@ mod ps;
 mod regex;
 mod sed;
 mod sntp;
+mod swap;
 mod sys;
 mod tar;
 mod tasks;
@@ -26,12 +27,13 @@ mod text;
 mod util;
 mod vi;
 mod whole;
+mod wireless;
 
 use util::{Status, Tool};
 
 type Run = fn(&mut Tool, &[String]) -> Status;
 
-const TOOL_COUNT: usize = 107;
+const TOOL_COUNT: usize = 110;
 
 const TOOLS: [(&str, Run); TOOL_COUNT] = [
     ("[", sys::test),
@@ -127,6 +129,8 @@ const TOOLS: [(&str, Run); TOOL_COUNT] = [
     ("strings", pieces::strings),
     ("sync", sys::sync),
     ("sysctl", sys::sysctl),
+    ("swapctl", swap::swapctl),
+    ("swapinfo", swap::swapinfo),
     ("tail", text::tail),
     ("tar", tar::tar),
     ("tee", text::tee),
@@ -145,6 +149,7 @@ const TOOLS: [(&str, Run); TOOL_COUNT] = [
     ("vi", vi::vi),
     ("wc", text::wc),
     ("which", tasks::which),
+    ("wlanctl", wireless::wlanctl),
     ("whoami", sys::whoami),
     ("xargs", data::xargs),
     ("yes", sys::yes),

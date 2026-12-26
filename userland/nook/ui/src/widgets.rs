@@ -30,6 +30,19 @@ impl Ui {
         radio
     }
 
+    pub fn add_radio_row(&mut self, parent: NodeId, title: &str, hint: &str, checked: bool) -> NodeId {
+        let row = Spec::new("radio").class("list-row").row();
+        let radio = self.add(parent, row.role(Role::Radio).checked(checked));
+        let words = self.add(radio, Spec::new("box").grow(1).shrink());
+        self.add(words, Spec::label(title));
+        self.add(words, Spec::label(hint).class("hint").wrap());
+        let middle = self.add(radio, Spec::new("box"));
+        self.add(middle, Spec::new("box").grow(1));
+        self.add(middle, Spec::new("indicator"));
+        self.add(middle, Spec::new("box").grow(1));
+        radio
+    }
+
     pub fn add_slider(&mut self, parent: NodeId, value: u32, max: u32) -> NodeId {
         let slider = self.add(parent, Spec::new("scale").row().role(Role::Slider).level(value, max));
         self.add(slider, Spec::new("fill"));

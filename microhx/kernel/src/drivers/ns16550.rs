@@ -18,6 +18,7 @@ const FCR: usize = 2;
 const LCR: usize = 3;
 const MCR: usize = 4;
 const LSR: usize = 5;
+const FLOATING_BUS: u8 = 0xff;
 const DLL: usize = 0;
 const DLM: usize = 1;
 
@@ -80,6 +81,10 @@ impl Ns16550 {
             core::hint::spin_loop();
         }
         self.write(THR, c);
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.read(LSR) != FLOATING_BUS
     }
 
     pub fn getc(&self) -> Option<u8> {

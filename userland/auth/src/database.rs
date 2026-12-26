@@ -319,6 +319,20 @@ impl Database {
         Ok(())
     }
 
+    pub fn add_login_group(&mut self, name: &str, uid: u32) -> Result<u32, Fault> {
+        let gid = match self.gid_is_free(uid) {
+            true => uid,
+            false => self.next_gid()?,
+        };
+        self.add_group(Group {
+            name: name.to_string(),
+            password: NO_PASSWORD_LOGIN.to_string(),
+            gid,
+            members: Vec::new(),
+        })?;
+        Ok(gid)
+    }
+
     pub fn remove_account(&mut self, name: &str) -> Result<Account, Fault> {
         let account = self.account(name)?.clone();
         if account.uid == 0 {

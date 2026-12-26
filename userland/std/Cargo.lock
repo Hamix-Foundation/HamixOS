@@ -71,5 +71,6 @@ version = "0.1.0"
 dependencies = [
  "hxlibc-link",
  "hxpantry",
+ "hxposix",
  "hxsign",
 ]

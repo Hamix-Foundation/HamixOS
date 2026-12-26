@@ -141,3 +141,89 @@ fn versions_order_numerically() {
     assert!(valid_version("0.7.0") && !valid_version("1.0-r1") && !valid_version(""));
     assert!(valid_name("hello-wayland") && !valid_name("-x") && !valid_name("A"));
 }
+
+fn cpio_entry(name: &str, mode: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = alloc::format!(
+        "070701{:08x}{mode:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{}{:08x}{:08x}{name}\0",
+        7,
+        1,
+        2,
+        1,
+        0,
+        data.len(),
+        "0".repeat(32),
+        name.len() + 1,
+        0
+    )
+    .into_bytes();
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend_from_slice(data);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out
+}
+
+#[test]
+fn a_system_archive_keeps_owners_and_special_modes() {
+    let mut archive = cpio_entry("bin", 0o040_755, b"");
+    archive.extend(cpio_entry("bin/doas", 0o104_755, b"program"));
+    archive.extend(cpio_entry("TRAILER!!!", 0, b""));
+    let entries: Vec<_> = cpio::entries(&archive).map(Result::unwrap).collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (entries[1].path, entries[1].mode, entries[1].data),
+        ("bin/doas", 0o4755, &b"program"[..])
+    );
+    assert_eq!((entries[1].inode, entries[1].uid, entries[1].gid), (7, 1, 2));
+    for end in 0..archive.len() - 3 {
+        assert!(cpio::entries(&archive[..end]).any(|entry| entry.is_err()));
+    }
+}
+
+#[test]
+fn a_system_archive_cannot_leave_its_directory() {
+    for name in ["../etc/passwd", "/etc/passwd", "bin/../../x", "bin//x", ""] {
+        let archive = cpio_entry(name, 0o100_644, b"x");
+        assert_eq!(
+            cpio::entries(&archive).next().unwrap().unwrap_err(),
+            cpio::CpioError::Name
+        );
+    }
+    let device = cpio_entry("dev", 0o020_666, b"");
+    assert!(matches!(
+        cpio::entries(&device).next(),
+        Some(Err(cpio::CpioError::Kind(_)))
+    ));
+}
+
+#[test]
+fn the_next_menu_keeps_a_way_back() {
+    let volume = "ab".repeat(16);
+    let running = alloc::format!(
+        "title HamixOS\nentry HamixOS 1.0\nkernel /boot/a/microhx x:volume={volume}< y:base=1.0<z\nmodule /boot/a/initrd 9\nentry other\nkernel k\n\n\n"
+    );
+    let template = "title HamixOS\nentry HamixOS 1.1\nkernel /boot/@SLOT@/microhx x:volume=@VOLUME@< y:base=1.1<z\nmodule /boot/@SLOT@/initrd 7\n";
+    let menu = release::next_menu(template, &running, 'b').unwrap();
+    assert_eq!(release::version_of(&menu), Some("1.1"));
+    assert_eq!(release::volume_of(&menu), Some(volume.as_str()));
+    assert!(menu.contains("kernel /boot/b/microhx") && menu.contains("module /boot/b/initrd 7\n"));
+    assert!(menu.contains("entry HamixOS 1.0 (previous)\nkernel /boot/a/microhx"));
+    assert!(!menu.contains('@') && !menu.contains("entry other"));
+    assert_eq!(release::next_menu(template, "title HamixOS\n", 'b'), None);
+}
+
+#[test]
+fn a_release_describes_itself() {
+    let release = release::Release {
+        version: "0.1.0.202612252130".to_string(),
+        package: "hamixos-orangepi-zero2w".to_string(),
+        arch: "aarch64".to_string(),
+        is_whole: false,
+    };
+    assert_eq!(release::Release::parse(&release.render()), Some(release.clone()));
+    assert_eq!(
+        release::Release::parse(&release.render().replace("hamixos-", "clicker-")),
+        None
+    );
+    assert!(is_system("hamixos") && !is_system("hamixosx") && !is_system("clicker"));
+    assert!(archive_name("hamixos", "1", "x86_64").ends_with(".cpio"));
+}

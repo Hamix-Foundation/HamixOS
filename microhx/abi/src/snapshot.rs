@@ -117,6 +117,7 @@ pub fn body(out: &mut impl Write) -> Result {
         REG_INFO,
         REG_MR0,
         REG_REPLY,
+        REG_DEBUG_CONTROL,
         REG_SYSNO,
         MSG_REGS_IN_CPU,
         LOG_BYTES_OFFSET,
@@ -241,6 +242,7 @@ pub fn body(out: &mut impl Write) -> Result {
         extra,
         extra_size,
         platform_control,
+        debug_control,
     );
     {
         use crate::bootinfo::extra::*;

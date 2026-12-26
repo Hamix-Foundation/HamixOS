@@ -107,6 +107,7 @@ fn duplicates(handles: &[CPtr], root: Option<CPtr>) -> Result<Vec<Replacement>, 
 }
 
 fn take_over(survivor: &Survivor, streams: &[usize], old: CPtr) {
+    crate::swapping::become_child();
     crate::unistd::forget_own_pid();
     crate::sysv::forget_owed();
     crate::futex::forget_waiters();
@@ -148,6 +149,7 @@ fn deliver(client: proc::Client, nursery: &Nursery, root: Option<CPtr>, handles:
 }
 
 fn divide() -> Result<c_int, Errno> {
+    let _hold = crate::swapping::hold()?;
     let inventory = state::lock()?.inventory()?;
     let client = state::proc_client(inventory.service);
     let (pid, Cap::Slot(cnode), Cap::Slot(vspace), root) = client.fork_begin()? else {

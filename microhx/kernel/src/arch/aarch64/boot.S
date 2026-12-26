@@ -105,11 +105,30 @@ _head:
     orr x0, x0, #(1 << 26)
     msr sctlr_el1, x0
     isb
+    ic iallu
+    dsb nsh
+    isb
+.endm
+
+.macro EVICT_IMAGE
+    adrp x0, _head
+    adrp x1, __kernel_end
+    mrs x2, ctr_el0
+    ubfx x2, x2, #16, #4
+    mov x3, #4
+    lsl x2, x3, x2
+2:
+    dc civac, x0
+    add x0, x0, x2
+    cmp x0, x1
+    b.lo 2b
+    dsb sy
 .endm
 
 _start:
     mov x19, x0
     DROP_TO_EL1
+    EVICT_IMAGE
 
     adrp x0, __bss_start
     add x0, x0, :lo12:__bss_start

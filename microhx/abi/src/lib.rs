@@ -17,7 +17,7 @@ pub use object::{CapKind, ObjectType};
 pub use syscall::Syscall;
 
 pub const VERSION_MAJOR: usize = 2;
-pub const VERSION_MINOR: usize = 20;
+pub const VERSION_MINOR: usize = 22;
 pub const VERSION: usize = VERSION_MAJOR << 16 | VERSION_MINOR;
 
 pub const fn compatible(provided: usize) -> bool {

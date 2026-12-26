@@ -2,6 +2,7 @@ use hxlibc_link as _;
 
 mod ffi;
 
+pub mod bootslot;
 pub mod fd;
 pub mod log;
 pub mod mode;
@@ -12,10 +13,12 @@ pub mod process;
 pub mod resource;
 pub mod sessions;
 pub mod signal;
+pub mod swap;
 pub mod system;
 pub mod terminal;
 pub mod test;
 pub mod user;
+pub mod wireless;
 
 use std::fmt;
 
@@ -26,10 +29,12 @@ pub const EPERM: Errno = Errno(1);
 pub const ENOENT: Errno = Errno(2);
 pub const ESRCH: Errno = Errno(3);
 pub const EINTR: Errno = Errno(4);
+pub const EIO: Errno = Errno(5);
 pub const EBADF: Errno = Errno(9);
 pub const ECHILD: Errno = Errno(10);
 pub const EACCES: Errno = Errno(13);
 pub const EEXIST: Errno = Errno(17);
+pub const ENODEV: Errno = Errno(19);
 pub const ENOTDIR: Errno = Errno(20);
 pub const EISDIR: Errno = Errno(21);
 pub const EINVAL: Errno = Errno(22);

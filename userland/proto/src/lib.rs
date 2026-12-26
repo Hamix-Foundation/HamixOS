@@ -30,6 +30,8 @@ pub mod ring;
 pub mod role;
 pub mod root;
 pub mod selftest;
+pub mod slot;
+pub mod swap;
 pub mod time;
 #[cfg(target_os = "hamixos")]
 pub mod transport;
@@ -63,6 +65,8 @@ pub const PROTOCOLS: &[&Protocol] = &[
     &vfs::PROTOCOL,
     &time::PROTOCOL,
     &selftest::PROTOCOL,
+    &slot::PROTOCOL,
+    &swap::PROTOCOL,
     &window::PROTOCOL,
     &net::PROTOCOL,
     &audio::PROTOCOL,

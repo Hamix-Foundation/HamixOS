@@ -1,8 +1,14 @@
 pub mod accounts;
+pub mod attempt;
 pub mod database;
 pub mod doas;
+pub mod greeter;
+pub mod home;
+pub mod mode;
 pub mod password;
+mod private;
 pub mod session;
+pub mod setup;
 pub mod ticket;
 pub mod tty;
 

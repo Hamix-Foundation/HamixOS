@@ -1,5 +1,6 @@
-wheel:*:0:root,user,live
+wheel:*:0:root,live
 daemon:*:1:
+_dm:*:35:
 operator:*:5:root
 user:*:1000:
 live:*:1001:

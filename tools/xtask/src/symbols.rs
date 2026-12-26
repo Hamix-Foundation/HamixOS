@@ -87,6 +87,7 @@ fn headers(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 fn declared(directory: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut paths = Vec::new();
     headers(directory, &mut paths)?;
+    paths.sort();
     let mut found = BTreeMap::new();
     for path in paths {
         let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

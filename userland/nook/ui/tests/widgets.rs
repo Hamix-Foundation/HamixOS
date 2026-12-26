@@ -158,3 +158,22 @@ fn inserted_nodes_keep_their_place() {
     let middle = ui.insert(0, 1, Spec::label("b"));
     assert_eq!(ui.children(0), [first, middle, last]);
 }
+
+#[test]
+fn a_long_hint_wraps_beside_the_indicator() {
+    let mut ui = ui();
+    let list = ui.add(0, Spec::new("box").class("rows"));
+    let hint = "Type the name and the password in the console, the desktop starts right after that and stays there";
+    let short = ui.add_radio_row(list, "Short", "Hint", true);
+    let long = ui.add_radio_row(list, "Long", hint, false);
+    render(&mut ui);
+    let middle = ui.children(long)[1];
+    let (row, indicator) = (ui.frame(long), ui.frame(ui.children(middle)[1]));
+    assert!(indicator.height == indicator.width && indicator.height > 0);
+    assert!(indicator.right() <= row.right() && row.right() <= WIDTH.into());
+    assert!(row.height > ui.frame(short).height);
+    let words = ui.children(ui.children(long)[0])[1];
+    assert!(ui.frame(words).bottom() <= row.bottom());
+    assert_eq!(click(&mut ui, long), Some(Response::Toggled(long, true)));
+    assert!(ui.is_checked(long) && !ui.is_checked(short));
+}

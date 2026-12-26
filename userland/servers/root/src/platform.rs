@@ -2,11 +2,11 @@ use alloc::vec::Vec;
 use microhx_boot::splash::Mode;
 
 use hxproto::platform::{
-    Error, Framebuffer, ISA_INTERRUPTS, Msi, PciHost, RTC_CMOS, RTC_GOLDFISH, RTC_PL031, Rtc, Server, Service,
-    WallClock,
+    BOARD_BYTES, Error, Framebuffer, ISA_INTERRUPTS, Msi, PciHost, RTC_CMOS, RTC_GOLDFISH, RTC_PL031, Rtc, Server,
+    Service, WallClock,
 };
 use hxproto::transport::Listener;
-use hxproto::{Caller, Cap};
+use hxproto::{Bytes, Caller, Cap};
 use hxrt::ipc::Endpoint;
 use hxrt::sys::abi::bootinfo::extra::{self, Framebuffer as BootFramebuffer, WallClock as BootWallClock};
 use hxrt::sys::abi::bootinfo::{SLOT_IO_PORT_CONTROL, SLOT_IO_SPACE_CONTROL, SLOT_IRQ_CONTROL};
@@ -52,6 +52,7 @@ struct Platform {
     io_devices: Vec<(u16, CPtr)>,
     splash: Mode,
     rations: Rations,
+    board: Option<Bytes<BOARD_BYTES>>,
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
@@ -172,6 +173,11 @@ pub fn boot_fdt(bi: &BootInfo) -> Option<Fdt<'static>> {
     Fdt::from_bytes(bytes)
 }
 
+fn board_name(bi: &BootInfo) -> Option<Bytes<BOARD_BYTES>> {
+    let compatible = boot_fdt(bi)?.find_path("/")?.prop("compatible")?;
+    Bytes::from_slice(compatible.strings().next()?.as_bytes())
+}
+
 fn fdt_pci(bi: &BootInfo) -> Option<PciHost> {
     let tree = boot_fdt(bi)?;
     let node = tree.find_compatible(&["pci-host-ecam-generic"])?;
@@ -266,6 +272,10 @@ impl Server for Platform {
             .spend(caller.badge, Resource::Interrupt, || issue_isa_interrupt(line))?;
         self.isa_interrupts.push((line, cap));
         Ok(Cap::Slot(cap))
+    }
+
+    fn board(&mut self, _: &Caller) -> Result<Bytes<BOARD_BYTES>, Error> {
+        self.board.ok_or(Error::Absent)
     }
 
     fn io_device(&mut self, caller: &Caller, requester: u16) -> Result<Cap, Error> {
@@ -403,6 +413,7 @@ pub fn serve(endpoint: Endpoint, bi: &'static BootInfo) -> Result<(), KernelErro
         io_devices: Vec::new(),
         splash: Mode::from_cmdline(crate::cmdline(bi)),
         rations: Rations::new(),
+        board: board_name(bi),
     };
     let handle = thread::spawn(move || match Listener::new(endpoint) {
         Ok(mut listener) => listener.serve(&mut Service(platform), |_| false),

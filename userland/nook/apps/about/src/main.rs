@@ -4,12 +4,13 @@
 use hxdisplay::{Connection, WindowError};
 use hxrt::println;
 use nook_ui::app::{AppWindow, Frame};
+use nook_ui::session::processor_name;
 use nook_ui::{Response, Spec, icons};
 
 hxrt::main!(main);
 
 const WIDTH: u32 = 420;
-const HEIGHT: u32 = 340;
+const HEIGHT: u32 = 364;
 const SHADOW_MARGIN: u32 = 24;
 const VERSION: &str = concat!("HamixOS ", env!("CARGO_PKG_VERSION"));
 const KERNEL: &str = "MicroHX capability microkernel";
@@ -38,6 +39,9 @@ fn run() -> Result<(), WindowError> {
     ui.add(page, Spec::label(VERSION).class("version"));
     ui.add(page, Spec::label(KERNEL).class("muted"));
     ui.add(page, Spec::label(ARCH).class("muted"));
+    if let Some(processor) = processor_name() {
+        ui.add(page, Spec::label(&processor).class("muted"));
+    }
     ui.add(page, Spec::label("Desktop: Nook").class("muted"));
     let footer = ui.add(content, Spec::new("box").class("footer").row());
     ui.add(footer, Spec::new("box").grow(1));

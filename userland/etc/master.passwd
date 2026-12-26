@@ -1,4 +1,5 @@
-root::0:0::0:0:Charlie &:/root:/bin/hxsh
+root:*:0:0::0:0:Charlie &:/root:/bin/hxsh
 daemon:*:1:1::0:0:Owner of many system processes:/root:/sbin/nologin
-user::1000:1000::0:0:HamixOS user:/home/user:/bin/hxsh
+_dm:*:35:35::0:0:Login screen:/:/sbin/nologin
+user:*:1000:1000::0:0:HamixOS user:/home/user:/bin/hxsh
 live::1001:1001::0:0:Live session:/home/live:/bin/hxsh

@@ -102,7 +102,7 @@ C-програми й порти збираються з `-fstack-protector-stro
   `EACCES` (і в `mprotect`). `hxlibc` тримає дублікат дескриптора, доки живе відображення, тож воно переживає
   `close` і `shm_unlink`; урізаний `ftruncate` кінець відкликається в усіх процесах, і доступ до нього —
   `SIGSEGV` (у FreeBSD — `SIGBUS`).
-- `msync` перевіряє діапазон (пам'ять і є носієм); `mlock` нічого не робить, бо підкачки немає.
+- `msync` перевіряє діапазон (пам'ять і є носієм); `mlock` і `mlockall` не дають сторінкам іти в [підкачку](HXSWAP.md).
 - `shm_open`/`shm_unlink` — об'єкти в `/dev/shm` (ім'я — `/один-компонент`, `FD_CLOEXEC`), `SHM_ANON` і
   `memfd_create` — безіменний об'єкт там же.
 - Печатки `memfd` (`F_ADD_SEALS`/`F_GET_SEALS`): `F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_WRITE`, `F_SEAL_SEAL`

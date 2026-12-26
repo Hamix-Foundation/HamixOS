@@ -1,0 +1,19 @@
+[package]
+name = "hxwlan"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+access-point = []
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "station"
+required-features = ["access-point"]

@@ -9,10 +9,10 @@ use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::time;
 use hxproto::window::{BUTTONS, Event, FOCUS_OUT, KEY, LAYER_PANEL, WINDOWS};
-use hxrt::ipc::Endpoint;
 use hxrt::println;
-use nook_ui::app::{AppWindow, CONFIG, config_value, read_bytes, read_file};
+use nook_ui::app::{AppWindow, config_value, read_bytes, read_config};
 use nook_ui::system::Sound;
+use nook_ui::zones::{DEFAULT_ZONE, ZONE_KEY, Zone};
 use nook_ui::{NodeId, ROOT, Response, Spec, icons};
 
 use crate::context::ContextMenu;
@@ -50,7 +50,7 @@ const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const TIME_SERVICE: &str = "/svc/time";
+const UNSET_CLOCK: i64 = 0;
 const STARTUP_SOUND: &str = "/usr/share/nook/sounds/startup.wav";
 
 #[derive(Default)]
@@ -84,28 +84,22 @@ fn date_text(days: i64) -> String {
     alloc::format!("{} {day} {}", WEEKDAYS[weekday as usize], MONTHS[month as usize])
 }
 
+#[derive(Default)]
 struct Clock {
-    known: bool,
     shown: Option<i64>,
 }
 
 impl Clock {
-    fn new() -> Self {
-        let known = hxrt::lookup(TIME_SERVICE)
-            .and_then(|s| time::Client::connect(Endpoint(s)).ok())
-            .and_then(|c| c.clock().ok())
-            .is_some_and(|c| c.source != time::SOURCE_NONE);
-        Self { known, shown: None }
-    }
-
-    fn minute(&self) -> Option<i64> {
-        let realtime_at_zero = self.known.then(time::realtime_at_zero).flatten()?;
+    fn minute() -> Option<i64> {
+        let realtime_at_zero = time::realtime_at_zero().filter(|&zero| zero != UNSET_CLOCK)?;
         let now = realtime_at_zero.saturating_add(hxrt::time::monotonic_ns() as i64);
-        Some(now.div_euclid(NS_PER_MINUTE))
+        let zone = config_value(ZONE_KEY).as_deref().and_then(Zone::named);
+        let ahead = zone.unwrap_or(DEFAULT_ZONE).offset(now.div_euclid(NS_PER_SECOND));
+        Some((now + ahead * NS_PER_SECOND).div_euclid(NS_PER_MINUTE))
     }
 
     fn changed(&mut self) -> Option<(String, String)> {
-        let minute = self.minute()?;
+        let minute = Self::minute()?;
         if self.shown == Some(minute) {
             return None;
         }
@@ -144,11 +138,9 @@ fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, 
     let clock = ui.add(ROOT, Spec::label("").class("clock"));
     window.set_layer(LAYER_PANEL)?;
     window.window().reserve(0, PANEL_HEIGHT)?;
+    window.window().manage()?;
     window.show()?;
-    match window.window().manage() {
-        Ok(()) => tasks.refresh(connection, window.ui())?,
-        Err(e) => println!("nook: no window list: {e:?}"),
-    }
+    tasks.refresh(connection, window.ui())?;
     Ok(Panel {
         window,
         start,
@@ -168,7 +160,7 @@ struct Shell<'c> {
     connection: &'c Connection,
     desktop: Desktop<'c>,
     context: ContextMenu<'c>,
-    config: Option<String>,
+    config: String,
     ticked: Option<u64>,
     panel: Panel<'c>,
     menu: Menu<'c>,
@@ -233,7 +225,7 @@ impl Shell<'_> {
     }
 
     fn reconfigure(&mut self) {
-        let config = read_file(CONFIG);
+        let config = read_config();
         if config == self.config {
             return;
         }
@@ -420,13 +412,13 @@ fn run() -> Result<(), WindowError> {
         connection: &connection,
         desktop,
         context: ContextMenu::new(&connection, usable)?,
-        config: read_file(CONFIG),
+        config: read_config(),
         ticked: None,
         panel: panel(&connection, screen.width, screen.height)?,
         menu: Menu::new(&connection, screen.height, PANEL_HEIGHT, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,
         launcher,
-        clock: Clock::new(),
+        clock: Clock::default(),
         modifiers: Modifiers::default(),
         start_reopens: true,
     };

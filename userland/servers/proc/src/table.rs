@@ -8,9 +8,10 @@ use hxproto::proc::signal::{self, Default, SIGCHLD, SIGCONT, SIGHUP, SIGSTOP};
 
 use hxproto::proc::{
     CONTINUED, ChildReport, Credentials, Error as ProcError, Exit, FILES, Inherited, KEEP_ID, KILLED, KINDEST,
-    LAUNCH_BYTES, LEAST_KIND, MAX_FILES, MAX_GROUPS, MAX_MEMORY_BITS, MIN_MEMORY_BITS, NAME_BYTES, NEW_GROUP,
-    NICE_GROUP, NICE_PROCESS, NICE_USER, ProcessInfo, REPORT_CONTINUED, REPORT_ENDED, REPORT_STOPPED, RUNNING_AGAIN,
-    ReceivedSignal, SELF, SIGNALED, STATE_RUNNING, STATE_STOPPED, STATE_ZOMBIE, STOPPED, USER_PROCESSES,
+    LAUNCH_BYTES, LEAST_KIND, MAX_FILES, MAX_GROUPS, MAX_MEMORY_BITS, MEMORY_LOW, MEMORY_PLENTY, MEMORY_WANTED,
+    MIN_MEMORY_BITS, NAME_BYTES, NEW_GROUP, NICE_GROUP, NICE_PROCESS, NICE_USER, ProcessInfo, REPORT_CONTINUED,
+    REPORT_ENDED, REPORT_STOPPED, RUNNING_AGAIN, ReceivedSignal, SELF, SIGNALED, STATE_RUNNING, STATE_STOPPED,
+    STATE_ZOMBIE, STOPPED, USER_PROCESSES,
 };
 use hxproto::{Bytes, Cap, vfs};
 use hxrt::hxabi::start::{Inheritance, Limits};
@@ -61,6 +62,10 @@ impl Epoch {
     fn next(self) -> Option<Self> {
         (self.0 < LAST_EPOCH).then_some(Self(self.0 + 1))
     }
+}
+
+fn is_boot_task(badge: usize) -> bool {
+    badge & (PID_BADGE | SESSION_BADGE) == 0
 }
 
 pub fn credential_of(pid: u64, epoch: Epoch) -> usize {
@@ -349,6 +354,9 @@ impl Staging {
 }
 
 const SUPERUSER_RESERVE: usize = 8 << 20;
+const HELD_PER_FREE_BYTE: usize = 7;
+const LEAST_FREE: usize = 12 << 20;
+const LEAST_FREE_PERCENT: usize = 3;
 
 fn endow(memory: &mut Blocks, child: &mut Child, bits: u8) -> Result<CPtr, ProcError> {
     if !(MIN_MEMORY_BITS..=MAX_MEMORY_BITS).contains(&bits) {
@@ -540,9 +548,29 @@ impl Table {
         Ok((given.handle, given.file))
     }
 
+    fn held_by(&self, user: u32) -> usize {
+        self.processes
+            .values()
+            .filter(|p| p.credentials.uid == user)
+            .filter_map(|p| match &p.life {
+                Life::Running(child) => Some(child.process.used.saturating_sub(child.process.lent_bytes())),
+                Life::Zombie(_) => None,
+            })
+            .sum()
+    }
+
     fn leaves_reserve(&self, credentials: &Credentials, bits: u8) -> Result<(), ProcError> {
+        if credentials.privileged() {
+            return Ok(());
+        }
         let wanted = 1usize.checked_shl(u32::from(bits)).ok_or(ProcError::BadArguments)?;
-        match credentials.privileged() || self.memory.free_bytes() >= SUPERUSER_RESERVE.saturating_add(wanted) {
+        let left = self
+            .memory
+            .free_bytes()
+            .checked_sub(SUPERUSER_RESERVE.saturating_add(wanted))
+            .ok_or(ProcError::NoMemory)?;
+        let held = self.held_by(credentials.uid).saturating_add(wanted);
+        match held <= left.saturating_mul(HELD_PER_FREE_BYTE) {
             true => Ok(()),
             false => Err(ProcError::NoMemory),
         }
@@ -568,6 +596,54 @@ impl Table {
             Some(Life::Running(child)) => endow(&mut self.memory, child, bits),
             _ => Err(ProcError::NotAProcess),
         }
+    }
+
+    fn free_and_least(&self) -> (usize, usize) {
+        let whole = self.memory.system_usage().map_or(0, |usage| usage.limit as usize);
+        (
+            self.memory.free_bytes(),
+            LEAST_FREE.max(whole / 100 * LEAST_FREE_PERCENT),
+        )
+    }
+
+    pub fn memory_state(&self) -> u8 {
+        let (free, least) = self.free_and_least();
+        match free {
+            free if free < least + least / 2 => MEMORY_WANTED,
+            free if free < 4 * least => MEMORY_LOW,
+            _ => MEMORY_PLENTY,
+        }
+    }
+
+    pub fn lend_memory(&mut self, pid: u64, bits: u8, id: u64, urgent: bool) -> Result<CPtr, ProcError> {
+        if !(MIN_MEMORY_BITS..=MAX_MEMORY_BITS).contains(&bits) {
+            return Err(ProcError::BadArguments);
+        }
+        let bytes = 1usize << bits;
+        let (free, least) = self.free_and_least();
+        if !urgent && free < least + bytes {
+            return Err(ProcError::NoMemory);
+        }
+        let Some(Life::Running(child)) = self.processes.get_mut(&pid).map(|p| &mut p.life) else {
+            return Err(ProcError::NotAProcess);
+        };
+        if child.process.used.saturating_add(bytes) > child.process.limit {
+            return Err(ProcError::NoMemory);
+        }
+        let block = hxspawn::Memory::alloc(&mut self.memory, bits).map_err(|_| ProcError::NoMemory)?;
+        if child.process.lend(id, block, bytes).is_err() {
+            let _ = hxspawn::Memory::release(&mut self.memory, block);
+            return Err(ProcError::BadArguments);
+        }
+        Ok(hxspawn::Memory::cap(&self.memory, block))
+    }
+
+    pub fn reclaim_memory(&mut self, pid: u64, id: u64) -> Result<(), ProcError> {
+        let Some(Life::Running(child)) = self.processes.get_mut(&pid).map(|p| &mut p.life) else {
+            return Err(ProcError::NotAProcess);
+        };
+        let block = child.process.take_lent(id).ok_or(ProcError::NotFound)?;
+        hxspawn::Memory::release(&mut self.memory, block).map_err(|_| ProcError::NoMemory)
     }
 
     pub fn grant_embryo_memory(&mut self, parent: u64, bits: u8) -> Result<CPtr, ProcError> {
@@ -781,10 +857,12 @@ impl Table {
         });
     }
 
-    pub fn credentials_for(&self, owner: usize) -> Credentials {
-        pid_of(owner)
-            .and_then(|parent| self.processes.get(&parent))
-            .map_or(Credentials::ROOT, |p| p.credentials)
+    pub fn credentials_for(&self, owner: usize) -> Result<Credentials, ProcError> {
+        match pid_of(owner) {
+            Some(pid) => self.processes.get(&pid).map(|p| p.credentials),
+            None => is_boot_task(owner).then_some(Credentials::ROOT),
+        }
+        .ok_or(ProcError::NotAProcess)
     }
 
     pub fn open_files(
@@ -843,7 +921,7 @@ impl Table {
 
     pub fn visible_command(&self, viewer: usize, pid: u64) -> Result<&Arc<Command>, ProcError> {
         let process = self.processes.get(&pid).ok_or(ProcError::NotAProcess)?;
-        let by = self.credentials_for(viewer);
+        let by = self.credentials_for(viewer)?;
         match by.privileged() || by.uid == process.credentials.uid {
             true => Ok(&process.command),
             false => Err(ProcError::NotPermitted),
@@ -856,10 +934,11 @@ impl Table {
         Ok(())
     }
 
-    pub fn pledge_of(&self, owner: usize) -> Pledge {
-        pid_of(owner)
-            .and_then(|pid| self.processes.get(&pid))
-            .map_or(Pledge::UNLIMITED, |p| p.pledge)
+    pub fn pledge_of(&self, owner: usize) -> Result<Pledge, ProcError> {
+        match pid_of(owner) {
+            Some(pid) => self.processes.get(&pid).map(|p| p.pledge).ok_or(ProcError::NotAProcess),
+            None => Ok(Pledge::UNLIMITED),
+        }
     }
 
     pub fn pledge(&mut self, pid: u64, wanted: Pledge) -> Result<(), ProcError> {
@@ -1140,7 +1219,7 @@ impl Table {
     }
 
     pub fn set_niceness(&mut self, caller: usize, scope: u8, who: u64, value: i32) -> Result<(), ProcError> {
-        let by = self.credentials_for(caller);
+        let by = self.credentials_for(caller)?;
         let value = value.clamp(LEAST_KIND, KINDEST);
         let mut outcome = Ok(());
         for pid in self.in_scope(caller, scope, who)? {

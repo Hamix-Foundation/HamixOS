@@ -85,7 +85,7 @@ fn mapping_error(e: DeviceError) -> Error {
     }
 }
 
-fn map(platform: &Client, address: u64, bytes: usize) -> Result<Mmio, Error> {
+pub fn map(platform: &Client, address: u64, bytes: usize) -> Result<Mmio, Error> {
     let first = address & !(PAGE - 1);
     Mmio::map(address % PAGE, bytes, 0, |page| {
         platform

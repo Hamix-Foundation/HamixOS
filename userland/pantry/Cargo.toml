@@ -15,4 +15,5 @@ bench = false
 [dependencies]
 hxpantry = { path = "../pantry-format" }
 hxlibc-link = { path = "../std/link" }
+hxposix = { path = "../posix" }
 hxsign = { path = "../sign" }

@@ -2,10 +2,27 @@ use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
 use hxrt::space::{self, PAGE_SIZE};
+use hxrt::sys::abi::object::vm;
 use hxrt::sys::abi::{CPtr, Error, ObjectType, Rights};
 use hxrt::sys::invoke::frame_unmap;
 
 use crate::confine::Exposure;
+
+const ATTRIBUTES: usize = if cfg!(feature = "noncoherent") {
+    vm::ATTR_WRITE_COMBINE
+} else {
+    0
+};
+
+#[cfg(target_arch = "aarch64")]
+pub fn barrier() {
+    unsafe { core::arch::asm!("dmb osh", options(nostack, preserves_flags)) }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+pub fn barrier() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
 
 pub struct Page {
     va: usize,
@@ -16,12 +33,13 @@ pub struct Page {
 impl Page {
     pub fn new() -> Result<Self, Error> {
         let va = space::reserve(PAGE_SIZE)?;
-        let frame = space::map_new_page(va).inspect_err(|_| space::release(va, PAGE_SIZE))?;
+        let frame = space::create(ObjectType::SmallFrame, 0).inspect_err(|_| space::release(va, PAGE_SIZE))?;
         let mut page = Self {
             va,
             exposure: None,
             frame,
         };
+        space::map_frame_with(frame, va, Rights::RW, ATTRIBUTES)?;
         page.exposure = Some(Exposure::of(frame)?);
         page.zero(0, PAGE_SIZE);
         Ok(page)
@@ -102,7 +120,7 @@ impl Block {
             let frame = space::alloc_slot()?;
             space::retype(block.untyped, ObjectType::SmallFrame, 0, frame).inspect_err(|_| space::free_slot(frame))?;
             block.frames.push(frame);
-            space::map_frame(frame, block.va + page * PAGE_SIZE, Rights::RW)?;
+            space::map_frame_with(frame, block.va + page * PAGE_SIZE, Rights::RW, ATTRIBUTES)?;
             block.exposures.push(Exposure::of(frame)?);
         }
         block.phys = block.contiguous_start()?;

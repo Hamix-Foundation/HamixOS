@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::board::Board;
 use crate::{Arch, cargo, root, stdport};
 
 pub struct Program {
@@ -9,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 35] = [
+pub const PROGRAMS: [Program; 38] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -24,6 +25,16 @@ pub const PROGRAMS: [Program; 35] = [
         package: "hxblk",
         bin: "hxblk",
         path: "bin/hxblk",
+    },
+    Program {
+        package: "hxslot",
+        bin: "hxslot",
+        path: "bin/hxslot",
+    },
+    Program {
+        package: "hxswap",
+        bin: "hxswap",
+        path: "bin/hxswap",
     },
     Program {
         package: "hxfs",
@@ -154,6 +165,11 @@ pub const PROGRAMS: [Program; 35] = [
         package: "nook-files",
         bin: "nook-files",
         path: "bin/nook-files",
+    },
+    Program {
+        package: "nook-dm",
+        bin: "nook-dm",
+        path: "bin/nook-dm",
     },
     Program {
         package: "nook-dialog",
@@ -321,12 +337,20 @@ pub const LINK_FLAGS: [&str; 17] = [
     "_start",
 ];
 
+pub fn processor_link_flags(arch: Arch) -> &'static [&'static str] {
+    match arch {
+        Arch::Aarch64 => &["--fix-cortex-a53-843419"],
+        Arch::X86_64 | Arch::Riscv64 => &[],
+    }
+}
+
 pub fn clang_target(arch: Arch) -> &'static [&'static str] {
     match arch {
         Arch::X86_64 => &["--target=x86_64-unknown-none-elf", "-mstack-protector-guard=global"],
         Arch::Aarch64 => &[
             "--target=aarch64-unknown-none-elf",
             "-march=armv8-a+simd",
+            "-mfix-cortex-a53-835769",
             "-fno-builtin-logl",
         ],
         Arch::Riscv64 => &[
@@ -372,7 +396,7 @@ fn build_c(arch: Arch, program: &CProgram, dir: &Path, libc: &Path) -> Result<Pa
         CLink::PluginHost => link.args(LINK_FLAGS).args(PLUGIN_HOST_FLAGS),
         CLink::Program => link.args(LINK_FLAGS),
     };
-    link.arg("-o").arg(&out).arg(&object);
+    link.args(processor_link_flags(arch)).arg("-o").arg(&out).arg(&object);
     if program.link != CLink::SharedObject {
         link.arg(libc);
     }
@@ -381,9 +405,9 @@ fn build_c(arch: Arch, program: &CProgram, dir: &Path, libc: &Path) -> Result<Pa
 }
 
 const SHELL_LINKS: [&str; 1] = ["bin/sh"];
-const LOGIN_LINKS: [&str; 2] = ["bin/login", "bin/getty"];
+const LOGIN_LINKS: [&str; 3] = ["bin/login", "bin/getty", "bin/hxdm"];
 const ACCOUNT_LINKS: [&str; 4] = ["bin/pw", "bin/who", "bin/last", "bin/lastlogin"];
-const AUTH_LINKS: [&str; 3] = ["bin/su", "bin/passwd", "bin/doas"];
+const AUTH_LINKS: [&str; 4] = ["bin/su", "bin/passwd", "bin/doas", "bin/loginmode"];
 const UTILS_SOURCE: &str = include_str!("../../../userland/utils/src/main.rs");
 
 fn utility_links() -> &'static [&'static str] {
@@ -437,6 +461,7 @@ pub fn mode_of(path: &str) -> u32 {
 }
 pub const TEST_INIT_CONFIG: &str = include_str!("../../../userland/init/hxinit-test.conf");
 pub const SYSTEM_INIT_CONFIG: &str = include_str!("../../../userland/init/hxinit.conf");
+pub const LOGIN_INIT_CONFIG: &str = include_str!("../../../userland/init/login.conf");
 pub const DESKTOP_INIT_CONFIG: &str = include_str!("../../../userland/init/desktop.conf");
 
 pub const UTILS_TEST_PATH: &str = "usr/share/hxutils/test.sh";
@@ -558,7 +583,7 @@ pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc
     >/svc/dev/audio>/svc/dev/disk>/svc/dev/clock>/svc/dev/console,\
     bin/hxgpu@2</svc/dev/display>/svc/gpu,\
     bin/hxdisplay@2</svc/gpu</svc/input>/svc/display,\
-    bin/hxcon@2</svc/dev/console>/svc/console</svc/input</svc/gpu</svc/proc,\
+    bin/hxcon@2!/cap/debug</svc/dev/console>/svc/console</svc/input</svc/gpu</svc/proc,\
     bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,\
     bin/hxusb@2</svc/dev/usb</svc/input-feed,\
     bin/hxtime@2</svc/dev/clock>/svc/time>/svc/clock,\
@@ -567,7 +592,8 @@ pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc
     bin/hxblk@2</svc/dev/disk>/svc/blk,\
     bin/hxfs@2</svc/blk</svc/time>/svc/fs,\
     bin/hxvfs@2:tmp=32:overlay=64</svc/initrd</svc/time</svc/fs</svc/proc>/svc/vfs,\
-    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio";
+    bin/hxswap@2</svc/blk>/svc/swap,\
+    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio";
 
 const INPUT_START: &str = "bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,";
 
@@ -578,8 +604,11 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 37] = [
+pub const PACKAGES: [&str; 41] = [
     "hxdev",
+    "hxslot",
+    "hxswap",
+    "hxpager",
     "hxblk",
     "hxfs",
     "hxaudio",
@@ -612,6 +641,7 @@ pub const PACKAGES: [&str; 37] = [
     "nook-notepad",
     "nook-files",
     "nook-dialog",
+    "nook-dm",
     "nook-settings",
     "nook-about",
     "nook-terminal",
@@ -810,7 +840,7 @@ pub fn cargo_user(subcommand: &str, arch: Arch) -> Command {
 
 pub const PACKAGED_PROGRAMS: [&str; 1] = ["clicker"];
 
-pub fn build(arch: Arch, release: bool) -> Result<Vec<(String, PathBuf)>, String> {
+pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<Vec<(String, PathBuf)>, String> {
     let mut cmd = cargo_user("build", arch);
     for p in PROGRAMS {
         cmd.args(["-p", p.package]);
@@ -819,6 +849,10 @@ pub fn build(arch: Arch, release: bool) -> Result<Vec<(String, PathBuf)>, String
         cmd.args(["-p", package]);
     }
     cmd.args(["-p", LIBC_PACKAGE]);
+    let features = [board.features(), extra].concat();
+    if !features.is_empty() {
+        cmd.arg("--features").arg(features.join(","));
+    }
     if release {
         cmd.arg("--release");
     }

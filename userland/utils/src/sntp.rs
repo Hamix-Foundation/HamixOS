@@ -27,6 +27,16 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 const SAMPLES: usize = 4;
 const BETWEEN_SAMPLES: Duration = Duration::from_millis(200);
 const SHORTEST_INTERVAL: u64 = 60;
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LARGEST_LATER_STEP_NS: i128 = 1_000 * NANOS;
+const LONGEST_RETRY: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Show,
+    Set,
+    Adjust,
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -139,7 +149,7 @@ fn seconds(ns: i128) -> f64 {
     ns as f64 / NANOS as f64
 }
 
-fn query(tool: &mut Tool, servers: &[String], steps: bool) -> bool {
+fn query(tool: &mut Tool, servers: &[String], action: Action) -> bool {
     for server in servers {
         let measured = addresses(server).and_then(|found| {
             let mut outcome = Err(String::from("no addresses"));
@@ -160,8 +170,12 @@ fn query(tool: &mut Tool, servers: &[String], steps: bool) -> bool {
         };
         let (offset, error) = (seconds(sample.offset_ns), seconds(sample.delay_ns / 2));
         println!("{offset:+.6} +/- {error:.6} {server} {}", address.ip());
-        if !steps {
+        if action == Action::Show {
             return true;
+        }
+        if action == Action::Adjust && sample.offset_ns.abs() > LARGEST_LATER_STEP_NS {
+            tool.warn(format!("{server}: the time jumped too far, not trusted"));
+            continue;
         }
         let corrected = now_ns() + sample.offset_ns;
         let (whole, rest) = (corrected.div_euclid(NANOS), corrected.rem_euclid(NANOS));
@@ -182,17 +196,30 @@ pub fn sntp(tool: &mut Tool, args: &[String]) -> Status {
         Ok(f) if !f.operands.is_empty() => f,
         _ => return tool.usage(USAGE),
     };
-    let steps = flags.has('s');
+    let action = if flags.has('s') { Action::Set } else { Action::Show };
     let interval = match flags.value('i').map(str::parse::<u64>) {
         None => None,
-        Some(Ok(seconds)) if steps && seconds >= SHORTEST_INTERVAL => Some(Duration::from_secs(seconds)),
+        Some(Ok(seconds)) if action == Action::Set && seconds >= SHORTEST_INTERVAL => {
+            Some(Duration::from_secs(seconds))
+        }
         Some(_) => return tool.usage(USAGE),
     };
+    let Some(interval) = interval else {
+        return Status::from(!query(tool, &flags.operands, action));
+    };
+    let mut retry = FIRST_RETRY;
+    let mut action = action;
     loop {
-        let succeeded = query(tool, &flags.operands, steps);
-        match interval {
-            Some(interval) => std::thread::sleep(interval),
-            None => return Status::from(!succeeded),
+        match query(tool, &flags.operands, action) {
+            true => {
+                action = Action::Adjust;
+                retry = FIRST_RETRY;
+                std::thread::sleep(interval);
+            }
+            false => {
+                std::thread::sleep(retry);
+                retry = (retry * 2).min(LONGEST_RETRY);
+            }
         }
     }
 }

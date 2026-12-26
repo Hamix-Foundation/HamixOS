@@ -1,7 +1,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
 use core::ptr::{NonNull, null_mut};
-use core::sync::atomic::{Ordering, compiler_fence};
+use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence};
 
 use hxheap::{Backing, Cache, Directory, Heap, Regions, Retired, class_for, class_size};
 use microhx_sys::abi::{Error, ObjectType};
@@ -14,19 +14,30 @@ use crate::sync::Mutex;
 const SMALL_PAGE_ZONE: usize = 256 * 1024;
 const OPERATIONS_BEFORE_CACHE: u8 = 64;
 
+static GROWN: AtomicUsize = AtomicUsize::new(0);
+
 struct Mapper;
 
-impl Backing for Mapper {
-    fn extend(&mut self, mut mapped: usize, limit: usize) -> Option<usize> {
-        while mapped < limit {
-            if mapped.is_multiple_of(LARGE_PAGE_SIZE) && crate::space::map_new_large_page(mapped).is_ok() {
-                mapped += LARGE_PAGE_SIZE;
-            } else {
-                crate::space::map_new_page(mapped).ok()?;
-                mapped += PAGE_SIZE;
-            }
+fn map_step(va: usize) -> Option<usize> {
+    if va.is_multiple_of(LARGE_PAGE_SIZE) {
+        if let Some(pager) = crate::paging::pager() {
+            return (pager.extend)(va).ok().map(|()| LARGE_PAGE_SIZE);
         }
-        Some(mapped)
+        if crate::space::map_new_large_page(va).is_ok() {
+            return Some(LARGE_PAGE_SIZE);
+        }
+    }
+    crate::space::map_new_page(va).ok().map(|_| PAGE_SIZE)
+}
+
+impl Backing for Mapper {
+    fn extend(&mut self, start: usize, limit: usize) -> usize {
+        let mut mapped = start;
+        while let Some(step) = (mapped < limit).then(|| map_step(mapped)).flatten() {
+            mapped += step;
+        }
+        GROWN.fetch_add(mapped - start, Ordering::Relaxed);
+        mapped
     }
 
     fn map_metadata(&mut self, page: usize) -> Option<()> {
@@ -240,6 +251,14 @@ pub fn usage() -> Usage {
         top: heap.top_bytes(),
         idle: heap.idle_bytes(),
     }
+}
+
+pub fn grown_bytes() -> usize {
+    GROWN.load(Ordering::Relaxed)
+}
+
+pub fn forget_growth() {
+    GROWN.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn locks_are_free() -> bool {

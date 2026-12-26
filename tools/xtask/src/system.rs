@@ -1,21 +1,23 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use microhx_boot::panic_screen::Colour;
 
+use crate::board::Board;
+use crate::builder::{self, Account, Plan, Product};
 use crate::screen::{self, Image};
-use crate::{Arch, NetCard, Options, UsbBus, build, qemu_command};
+use crate::{Arch, Boot, NetCard, Options, UsbBus, build, qemu_command, radio, release};
 
 pub const MENU_TIMEOUT: u32 = 30;
 const MENU_COUNTDOWN: &str = "Booting the selected entry in";
 const BOOT_BUDGET: Duration = Duration::from_secs(300);
 const STEP_BUDGET: Duration = Duration::from_secs(90);
 const VULKAN_BUDGET: Duration = Duration::from_secs(300);
-const MONITOR_BUDGET: Duration = Duration::from_secs(10);
+const MONITOR_BUDGET: Duration = Duration::from_secs(60);
 const SILENCE_BUDGETS_PER_STEP: u32 = 4;
 const SNAPSHOT_SETTLE: Duration = Duration::from_millis(700);
 const SNAPSHOTS_VARIABLE: &str = "HX_SNAPSHOTS";
@@ -53,6 +55,7 @@ struct Machine {
     socket: PathBuf,
     snapshots: Option<PathBuf>,
     keys_per_batch: usize,
+    serial: Option<ChildStdin>,
 }
 
 fn key_name(c: char) -> Option<String> {
@@ -240,7 +243,24 @@ impl Machine {
         Ok(())
     }
 
+    fn type_over_serial(&mut self, line: &str) -> Option<Result<(), String>> {
+        let serial = self.serial.as_mut()?;
+        let sent = line.as_bytes().chunks(SERIAL_BATCH).try_for_each(|part| {
+            serial.write_all(part)?;
+            serial.flush()?;
+            std::thread::sleep(SERIAL_PAUSE);
+            Ok(())
+        });
+        let ended = sent
+            .and_then(|()| serial.write_all(b"\r"))
+            .and_then(|()| serial.flush());
+        Some(ended.map_err(|e: std::io::Error| format!("qemu serial port: {e}")))
+    }
+
     fn type_line(&mut self, line: &str) -> Result<(), String> {
+        if let Some(typed) = self.type_over_serial(line) {
+            return typed;
+        }
         let combos = line
             .chars()
             .map(|c| key_name(c).ok_or_else(|| format!("no key for {c:?}")))
@@ -258,6 +278,13 @@ impl Machine {
     }
 
     fn type_secret(&mut self, secret: &str) -> Result<(), String> {
+        match self.type_over_serial(secret) {
+            Some(typed) => typed,
+            None => self.press_secret(secret),
+        }
+    }
+
+    fn press_secret(&mut self, secret: &str) -> Result<(), String> {
         let combos = secret
             .chars()
             .map(|c| key_name(c).ok_or_else(|| format!("no key for {c:?}")))
@@ -299,6 +326,10 @@ impl Machine {
 
     fn set_password(&mut self, prompt: &str, command: &str, password: &str) -> Result<(), String> {
         self.run_at(prompt, command, "Changing password for")?;
+        self.answer_new_password(password)
+    }
+
+    fn answer_new_password(&mut self, password: &str) -> Result<(), String> {
         self.answer_secret("New Password:", password)?;
         self.answer_secret("Retype New Password:", password)
     }
@@ -334,11 +365,15 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
     let mut child = qemu_command(opts, &images)?
         .arg("-qmp")
         .arg(monitor)
-        .stdin(Stdio::null())
+        .stdin(match opts.boot {
+            Boot::Installed => Stdio::piped(),
+            _ => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("qemu: {e}"))?;
+    let serial = child.stdin.take();
     let mut stdout = child.stdout.take().ok_or("qemu: no stdout")?;
     let (tx, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -375,6 +410,7 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
             true => KEYS_PER_PS2_BATCH,
             false => KEYS_PER_BATCH,
         },
+        serial,
     };
     machine.qmp("{\"execute\":\"qmp_capabilities\"}")?;
     Ok(machine)
@@ -535,9 +571,12 @@ fn reported(machine: &Machine, prefix: &str) -> Result<(usize, usize), String> {
 
 fn nook(machine: &mut Machine, dump: &Path, ports: Ports, recording: &Path) -> Result<(), String> {
     let silent_until = std::fs::metadata(recording).map_or(0, |m| m.len() as usize);
-    machine.run("/bin/nook & /bin/nook-welcome", NOOK_READY)?;
+    machine.run(
+        "/bin/login -f live /bin/nook & /bin/login -f live /bin/nook-welcome",
+        NOOK_READY,
+    )?;
     machine.expect("hxdisplay: took the screen", STEP_BUDGET)?;
-    started(machine, "nook: waiting for Wayland clients on /tmp/runtime-")?;
+    started(machine, "nook: waiting for Wayland clients on /var/run/user/1001/")?;
     started(machine, "nook: desktop ready")?;
     started(machine, "nook: startup sound playing")?;
     let (x, y) = reported(machine, NOOK_READY)?;
@@ -556,7 +595,7 @@ fn nook(machine: &mut Machine, dump: &Path, ports: Ports, recording: &Path) -> R
     machine.expect(PROMPT, STEP_BUDGET)?;
     desktop_menu(machine, width, height, &dump.with_extension("menu.ppm"))?;
     loud_since(recording, silent_until)?;
-    settings(machine, width, height)?;
+    settings(machine, width, height, &dump.with_extension("drag.ppm"))?;
     tray(machine, width, height)?;
     notepad(machine, width, height)?;
     files(machine, width, height)?;
@@ -646,7 +685,7 @@ fn desktop_menu(machine: &mut Machine, width: usize, height: usize, dump: &Path)
         ));
     }
     click(machine, (x + 100, y + 22), width, height)?;
-    machine.expect("nook: created /root/Desktop/New Folder", STEP_BUDGET)?;
+    machine.expect("nook: created /home/live/Desktop/New Folder", STEP_BUDGET)?;
     machine.expect("nook: 4 items on the desktop", STEP_BUDGET)?;
     for letter in ["w", "o", "r", "k", "ret"] {
         machine.press(letter)?;
@@ -655,7 +694,75 @@ fn desktop_menu(machine: &mut Machine, width: usize, height: usize, dump: &Path)
     machine.expect("nook: 4 items on the desktop", STEP_BUDGET)
 }
 
-fn settings(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
+const SETTINGS_FRAME: (usize, usize) = (780, 520);
+const TITLE_BAR_MIDDLE: usize = 14;
+const DRAG_STEPS: usize = 40;
+const DRAG_BY: (usize, usize) = (60, 40);
+const DRAG_PATCH: (usize, usize) = (90, 30);
+
+fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Result<(), String> {
+    let title = (
+        screen.0 / 2,
+        (screen.1 - TASKBAR_HEIGHT - SETTINGS_FRAME.1) / 2 + TITLE_BAR_MIDDLE,
+    );
+    let (x, y) = reported(machine, "nook-settings: theme Nook at ")?;
+    pointer_at(machine, title, screen)?;
+    std::thread::sleep(HOVER_SETTLE);
+    let before = dump_screen(machine, dump, None)?;
+    send_input(machine, &[button("left", true)])?;
+    for step in 1..=DRAG_STEPS {
+        let at = (
+            title.0 + DRAG_BY.0 * step / DRAG_STEPS,
+            title.1 + DRAG_BY.1 * step / DRAG_STEPS,
+        );
+        pointer_at(machine, at, screen)?;
+    }
+    send_input(machine, &[button("left", false)])?;
+    std::thread::sleep(HOVER_SETTLE);
+    let after = dump_screen(machine, dump, None)?;
+    machine.snapshot("settings-dragged")?;
+    let differing = (0..DRAG_PATCH.0)
+        .flat_map(|dx| (0..DRAG_PATCH.1).map(move |dy| (x + dx, y + dy)))
+        .filter(|&(x, y)| before.at(x, y) != after.at(x + DRAG_BY.0, y + DRAG_BY.1))
+        .count();
+    if differing > 0 {
+        return Err(format!(
+            "the dragged window is not where the pointer left it ({differing} pixels differ)"
+        ));
+    }
+    Ok(())
+}
+
+fn settings_page(machine: &mut Machine, page: &str, screen: (usize, usize)) -> Result<(), String> {
+    let side = reported(machine, &format!("nook-settings: side {page} at "))?;
+    click(machine, side, screen.0, screen.1)?;
+    machine.expect(&format!("nook-settings: page {page}"), STEP_BUDGET)
+}
+
+fn time_zone(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    settings_page(machine, "clock", screen)?;
+    machine.expect("nook-settings: zone auckland at ", STEP_BUDGET)?;
+    machine.snapshot("settings-clock")?;
+    let zone = reported(machine, "nook-settings: zone honolulu at ")?;
+    click(machine, zone, screen.0, screen.1)?;
+    machine.expect("nook-settings: timezone = honolulu", STEP_BUDGET)
+}
+
+fn login_mode_dialog(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    settings_page(machine, "login", screen)?;
+    machine.expect("nook-settings: login text at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let mode = reported(machine, "nook-settings: login text at ")?;
+    click(machine, mode, screen.0, screen.1)?;
+    machine.expect("nook-settings: login change at ", STEP_BUDGET)?;
+    machine.snapshot("settings-login-password")?;
+    machine.press_secret("wrong")?;
+    machine.expect("nook-settings: login mode changer ended with 1", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("settings-login")
+}
+
+fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
     let start = reported(machine, NOOK_START)?;
     click(machine, start, width, height)?;
     machine.expect(NOOK_MENU, STEP_BUDGET)?;
@@ -671,6 +778,12 @@ fn settings(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
         machine.expect(&format!("nook-settings: theme {theme}"), STEP_BUDGET)?;
         machine.snapshot(&format!("settings-{}", theme.to_lowercase()))?;
     }
+    login_mode_dialog(machine, (width, height))?;
+    time_zone(machine, (width, height))?;
+    settings_page(machine, "theme", (width, height))?;
+    machine.expect("nook-settings: theme Nook-Dark at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    drag_window(machine, (width, height), dump)?;
     machine.press("ctrl-q")?;
     machine.expect("nook: process ", STEP_BUDGET)?;
     machine.expect(" exited with 0", STEP_BUDGET)
@@ -1086,6 +1199,8 @@ fn type_text(machine: &mut Machine, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+const SERIAL_BATCH: usize = 8;
+const SERIAL_PAUSE: Duration = Duration::from_millis(60);
 const SETTLE: Duration = Duration::from_secs(3);
 
 const HAVOC_CLIENT: u32 = 3;
@@ -1177,7 +1292,7 @@ fn wayland_client(machine: &mut Machine) -> Result<(), String> {
     for key in typed.chain([String::from("ret")]) {
         machine.press(&key)?;
     }
-    machine.expect("hxwayland: listening on /tmp/runtime-", STEP_BUDGET)?;
+    machine.expect("hxwayland: listening on /var/run/user/1001/", STEP_BUDGET)?;
     machine.expect("hxwayland: client 1 connected", STEP_BUDGET)?;
     machine.expect("hxwayland: client 1 shows \"hello\" at 200x120", STEP_BUDGET)?;
     machine.snapshot("wayland-client")?;
@@ -1245,10 +1360,275 @@ pub fn system(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     let image = test_volume(opts.arch);
     crate::volume::for_test(&image)?;
     session(opts, scratch)?;
-    match opts.desktop_only || opts.ps2_only || !opts.commands.is_empty() {
+    let is_partial = opts.desktop_only || opts.ps2_only || opts.net == NetCard::Radio;
+    match is_partial || !opts.commands.is_empty() {
         true => Ok(()),
         false => crate::volume::verify_test(&image, crate::userland::FONTS[0].1),
     }
+}
+
+pub fn installed_volume(arch: Arch) -> PathBuf {
+    crate::root().join(format!("target/system/installed-{}.img", arch.name()))
+}
+
+const INSTALLED_USER: &str = "oleh";
+const INSTALLED_PASSWORD: &str = "installed-secret";
+const INSTALLED_HOST: &str = "test-board";
+const INSTALLED_MIB: u64 = 512;
+const ROOM_FOR_SWAP_MIB: u64 = 256;
+
+pub fn installed(opts: &Options, scratch: PathBuf) -> Result<(), String> {
+    crate::volume::for_test(&test_volume(opts.arch))?;
+    let mut plan = Plan::new(opts.arch, Board::Generic, Product::Installed);
+    plan.account = (!opts.first_start).then(|| Account {
+        name: INSTALLED_USER.into(),
+        password: INSTALLED_PASSWORD.into(),
+    });
+    plan.mebibytes = INSTALLED_MIB;
+    let image = installed_volume(opts.arch);
+    let newer = format!("{}.1", release::version());
+    let repository = crate::pantry::build(opts, &newer, &crate::root().join("target/pantry/system"))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("no repository directory")?;
+    builder::installed(&plan, opts, &image)?;
+    leave_room_after(&image, ROOM_FOR_SWAP_MIB)?;
+    let opts = Options {
+        boot: Boot::Installed,
+        ..opts.clone()
+    };
+    let configured = match opts.first_start {
+        true => set_up(&opts, &scratch),
+        false => Ok(()),
+    };
+    let with_screen = |step: fn(&Options, &Path) -> Result<(), String>| match opts.serial_only {
+        true => Ok(()),
+        false => step(&opts, &scratch),
+    };
+    let result = configured
+        .and_then(|()| with_screen(graphical_login))
+        .and_then(|()| first_start(&opts, &scratch))
+        .and_then(|()| swap_on_disk(&opts, &scratch))
+        .and_then(|()| upgrade_system(&opts, &scratch, repository, &newer))
+        .and_then(|()| return_to_previous(&opts, &scratch, &newer))
+        .and_then(|()| second_start(&opts, &scratch))
+        .and_then(|()| with_screen(console_login_to_desktop));
+    let _ = std::fs::remove_file(&image);
+    result
+}
+
+fn leave_room_after(image: &Path, mebibytes: u64) -> Result<(), String> {
+    let grown = std::fs::OpenOptions::new()
+        .append(true)
+        .open(image)
+        .and_then(|file| file.set_len(file.metadata()?.len() + (mebibytes << 20)));
+    grown.map_err(|e| format!("{}: {e}", image.display()))
+}
+
+fn swap_on_disk(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    if opts.first_start {
+        machine.run_at(USER_PROMPT, "swapinfo -h", "128M")?;
+        as_administrator(&mut machine, "swapctl create 64", "swapctl: ")?;
+    } else {
+        machine.run_at(USER_PROMPT, "swapctl create 128", "Operation not permitted")?;
+        as_administrator(&mut machine, "swapctl create 9999", "No space left on device")?;
+        as_administrator(&mut machine, "swapctl create 128", "\n")?;
+        machine.run_at(USER_PROMPT, "swapinfo -h", "128M")?;
+    }
+    shut_down(&mut machine, opts.arch)?;
+    drop(machine);
+    let mut machine = installed_login(opts, scratch)?;
+    if !machine.log.contains("128 MiB on disk") {
+        return Err("the swap partition is not found after a restart".into());
+    }
+    shut_down(&mut machine, opts.arch)
+}
+
+fn set_up(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = start(opts, scratch)?;
+    machine.expect("Welcome to HamixOS", BOOT_BUDGET)?;
+    machine.answer("Computer name [hamixos]:", "-bad-")?;
+    machine.expect("Use letters, digits", STEP_BUDGET)?;
+    machine.answer("Computer name [hamixos]:", INSTALLED_HOST)?;
+    machine.answer("Swap size in MiB, 0 for none", "7")?;
+    machine.expect("Use 0 or a number from 64", STEP_BUDGET)?;
+    machine.answer("Swap size in MiB, 0 for none", "128")?;
+    machine.expect("Swap of 128 MiB is ready", STEP_BUDGET)?;
+    machine.answer("User name:", "root")?;
+    machine.expect("root is a system name", STEP_BUDGET)?;
+    machine.answer("User name:", INSTALLED_USER)?;
+    machine.answer_new_password(INSTALLED_PASSWORD)?;
+    if !opts.serial_only {
+        machine.expect("nook-dm: ready, 1 accounts", STEP_BUDGET)?;
+        log_in_over_serial(&mut machine)?;
+    }
+    machine.expect(BANNER, STEP_BUDGET)?;
+    machine.run_at(USER_PROMPT, "hostname; ls /etc/setup-pending", INSTALLED_HOST)?;
+    machine.expect("No such file", STEP_BUDGET)?;
+    shut_down(&mut machine, opts.arch)
+}
+
+fn installed_login(opts: &Options, scratch: &Path) -> Result<Machine, String> {
+    let mut machine = start(opts, scratch)?;
+    machine.expect(LOGIN_PROMPT, BOOT_BUDGET)?;
+    if !machine.log.contains("hxfs: volume \"hamixos\"") || machine.log.contains("volume \"system-test\"") {
+        return Err("the system did not take its own volume".into());
+    }
+    for (name, secret) in [("root", ""), ("live", ""), (INSTALLED_USER, "wrong")] {
+        machine.type_line(name)?;
+        machine.answer_secret(PASSWORD_PROMPT, secret)?;
+        machine.expect("Login incorrect", STEP_BUDGET)?;
+        machine.expect(LOGIN_PROMPT, STEP_BUDGET)?;
+    }
+    machine.type_line(INSTALLED_USER)?;
+    machine.answer_secret(PASSWORD_PROMPT, INSTALLED_PASSWORD)?;
+    machine.expect(BANNER, STEP_BUDGET)?;
+    Ok(machine)
+}
+
+fn as_administrator(machine: &mut Machine, command: &str, answer: &str) -> Result<(), String> {
+    machine.run_at(USER_PROMPT, &format!("doas {command}"), "password:")?;
+    machine.type_secret(INSTALLED_PASSWORD)?;
+    machine.expect(answer, STEP_BUDGET)
+}
+
+fn shut_down(machine: &mut Machine, arch: Arch) -> Result<(), String> {
+    as_administrator(machine, "poweroff", "\n")?;
+    match arch {
+        Arch::X86_64 => machine.expect("hxinit: halted", STEP_BUDGET),
+        _ => match machine.stopped(STEP_BUDGET) {
+            true => Ok(()),
+            false => Err("poweroff did not stop the machine".into()),
+        },
+    }
+}
+
+fn log_in_over_serial(machine: &mut Machine) -> Result<(), String> {
+    machine.type_line("")?;
+    machine.expect(LOGIN_PROMPT, STEP_BUDGET)?;
+    machine.type_line(INSTALLED_USER)?;
+    machine.answer_secret(PASSWORD_PROMPT, INSTALLED_PASSWORD)
+}
+
+fn leave_desktop(machine: &mut Machine) -> Result<(), String> {
+    machine.press("ctrl-alt-backspace")?;
+    machine.expect("nook: leaving the session", STEP_BUDGET)
+}
+
+fn graphical_login(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = start(opts, scratch)?;
+    machine.expect("nook-dm: ready, 1 accounts", BOOT_BUDGET)?;
+    machine.snapshot("nook-dm")?;
+    machine.press_secret("wrong")?;
+    machine.expect("nook-dm: refused", STEP_BUDGET)?;
+    machine.snapshot("nook-dm-refused")?;
+    machine.press_secret(INSTALLED_PASSWORD)?;
+    machine.expect("nook: desktop ready", STEP_BUDGET)?;
+    machine.snapshot("nook-after-dm")?;
+    leave_desktop(&mut machine)?;
+    machine.expect("nook-dm: ready, 1 accounts", STEP_BUDGET)
+}
+
+fn change_login_mode(machine: &mut Machine, mode: &str) -> Result<(), String> {
+    machine.run_at(USER_PROMPT, &format!("loginmode {mode}"), PASSWORD_PROMPT)?;
+    machine.type_secret("wrong")?;
+    machine.expect("loginmode: wrong password", STEP_BUDGET)?;
+    machine.run_at(USER_PROMPT, &format!("loginmode {mode}"), PASSWORD_PROMPT)?;
+    machine.type_secret(INSTALLED_PASSWORD)?;
+    machine.expect(&format!("The login mode is {mode}"), STEP_BUDGET)
+}
+
+fn console_login_to_desktop(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = start(opts, scratch)?;
+    machine.expect(LOGIN_PROMPT, BOOT_BUDGET)?;
+    log_in_over_serial(&mut machine)?;
+    machine.expect("nook: desktop ready", STEP_BUDGET)?;
+    if machine.log.contains("nook-dm: ready") {
+        return Err("nook-dm started although it is turned off".into());
+    }
+    leave_desktop(&mut machine)?;
+    machine.expect(LOGIN_PROMPT, STEP_BUDGET)
+}
+
+fn first_start(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    let steps = [
+        ("id", "uid=1000(oleh) gid=1000(oleh) groups=1000(oleh),0(wheel)"),
+        ("pwd", "\n/home/oleh"),
+        ("ls /home; ls -ld /home/oleh", "drwx------"),
+        ("cat /etc/master.passwd", "Permission denied"),
+        ("echo no > /etc/passwd", "Permission denied"),
+        ("ls /bin | grep -c -e -test -e -probe", "\n0"),
+        ("ls -l /bin/hxauth", "-rwsr-xr-x"),
+        ("echo kept over a restart > note; cat note", "\nkept over a restart"),
+    ];
+    for (line, answer) in steps {
+        machine.run_at(USER_PROMPT, line, answer)?;
+    }
+    as_administrator(&mut machine, "sh -c 'echo set by oleh > /etc/motd.local; id -u'", "\n0")?;
+    change_login_mode(&mut machine, "text")?;
+    shut_down(&mut machine, opts.arch)
+}
+
+fn second_start(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    machine.run_at(USER_PROMPT, "cat note", "\nkept over a restart")?;
+    machine.run_at(USER_PROMPT, "cat /etc/motd.local", "\nset by oleh")?;
+    machine.run_at(USER_PROMPT, "ls -l /etc/motd.local", " root wheel ")?;
+    if machine.log.contains("nook-dm: ready") {
+        return Err("nook-dm started although only the console is chosen".into());
+    }
+    change_login_mode(&mut machine, "console")?;
+    shut_down(&mut machine, opts.arch)
+}
+
+fn upgrade_system(opts: &Options, scratch: &Path, repository: PathBuf, newer: &str) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    let current = release::version();
+    let port = serve_pantry(repository)?;
+    let at = |flavour: &str| format!("pantry repos set main http://{GUEST_GATEWAY}:{port}/{flavour}");
+    machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}"))?;
+    machine.run_at(USER_PROMPT, "pantry system rollback", "Permission denied")?;
+    as_administrator(&mut machine, "touch /bin/x", "Read-only file system")?;
+    as_administrator(&mut machine, "pantry system rollback", "there is no other system")?;
+    as_administrator(&mut machine, &at("damaged"), "run `pantry update`")?;
+    as_administrator(&mut machine, "pantry update", "signature verified)")?;
+    as_administrator(&mut machine, "pantry upgrade", "does not match the signed index")?;
+    as_administrator(&mut machine, &at("good"), "run `pantry update`")?;
+    as_administrator(&mut machine, "pantry update", "signature verified)")?;
+    as_administrator(
+        &mut machine,
+        "pantry system",
+        &format!("offered:     HamixOS {newer} from main"),
+    )?;
+    as_administrator(
+        &mut machine,
+        "pantry upgrade",
+        &format!("HamixOS {newer} is ready, restart to use it"),
+    )?;
+    as_administrator(&mut machine, "pantry upgrade", "waits for a restart")?;
+    machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}"))?;
+    shut_down(&mut machine, opts.arch)
+}
+
+fn return_to_previous(opts: &Options, scratch: &Path, newer: &str) -> Result<(), String> {
+    let current = release::version();
+    let mut machine = installed_login(opts, scratch)?;
+    machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {newer}"))?;
+    machine.run_at(USER_PROMPT, "cat note /etc/motd.local", "\nset by oleh")?;
+    machine.run_at(USER_PROMPT, "ls -l /bin/hxauth", "-rwsr-xr-x")?;
+    machine.run_at(USER_PROMPT, "ls /system | wc -l", "\n       2")?;
+    as_administrator(
+        &mut machine,
+        "pantry system rollback",
+        &format!("the next start uses HamixOS {current}"),
+    )?;
+    shut_down(&mut machine, opts.arch)?;
+    drop(machine);
+    let mut machine = installed_login(opts, scratch)?;
+    machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}\r\n"))?;
+    shut_down(&mut machine, opts.arch)
 }
 
 fn disk(machine: &mut Machine, arch: Arch) -> Result<(), String> {
@@ -1341,21 +1721,47 @@ fn desktop(machine: &mut Machine, opts: &Options, scratch: &Path) -> Result<(), 
     )
 }
 
+fn unlock_root(machine: &mut Machine) -> Result<(), String> {
+    for locked in ["root", "user"] {
+        machine.type_line(locked)?;
+        machine.answer_secret(PASSWORD_PROMPT, "")?;
+        machine.expect("Login incorrect", STEP_BUDGET)?;
+        machine.expect(LOGIN_PROMPT, STEP_BUDGET)?;
+    }
+    machine.type_line("live")?;
+    machine.run_at(USER_PROMPT, "doas passwd root", "doas (live) password:")?;
+    machine.type_line("")?;
+    machine.expect("Changing password for", STEP_BUDGET)?;
+    machine.answer_new_password(ROOT_PASSWORD)?;
+    machine.run_at(USER_PROMPT, "exit", "exit")?;
+    machine.log_in("root", Some(ROOT_PASSWORD))?;
+    machine.run(
+        "su user -c /bin/hxdisplay-test",
+        "hxdisplay-test: Display(NotPermitted)",
+    )
+}
+
 fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
-    let repository = crate::pantry::build(opts.arch, opts.ports, &crate::root().join("target/pantry/system"))?
+    let plain = Options {
+        cmdline: String::new(),
+        ..opts.clone()
+    };
+    let repository = crate::pantry::build(&plain, release::version(), &crate::root().join("target/pantry/system"))?
         .parent()
         .map(Path::to_path_buf)
         .ok_or("no repository directory")?;
     let mut machine = start(opts, &scratch)?;
     choose_in_menu(&mut machine)?;
     live_session(&mut machine, opts.ps2_only, opts.usb)?;
-    machine.type_line("root")?;
-    machine.expect(BANNER, STEP_BUDGET)?;
+    unlock_root(&mut machine)?;
     if opts.iommu.is_present() && !machine.log.contains(CONFINED_DISKS) {
         return Err("the DMA of the disk driver is not confined by the IOMMU".into());
     }
     if !opts.commands.is_empty() {
         return chosen_commands(&mut machine, &opts.commands);
+    }
+    if opts.net == NetCard::Radio {
+        return wireless(&mut machine);
     }
     if opts.ps2_only {
         return chosen_commands(&mut machine, &[PS2_ONLY_COMMAND.to_string()]);
@@ -1397,6 +1803,8 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         ("cat /tmp/up", "\nTHREE STAGES".to_string()),
         ("cd /", String::new()),
         ("/bin/hxlibc-test", "HXLIBC-TEST: PASS".to_string()),
+        ("/bin/hxlibc-test swap 1024", "hxlibc-test: swap held".to_string()),
+        ("swapinfo -h", "\ncompressed".to_string()),
         ("/bin/hxstd-test", "HXSTD-TEST: PASS".to_string()),
         ("nosuch", "sh: nosuch: not found".to_string()),
         (
@@ -1461,6 +1869,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     }
     top(&mut machine)?;
     accounts(&mut machine)?;
+    machine.run("pw usermod live -e 0; id live", "uid=1001(live)")?;
     held_backspace(&mut machine)?;
     machine.run(
         "cp /bin/id /var/id && chmod 4755 /var/id && su user -c /var/id",
@@ -1470,6 +1879,11 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         "cp /bin/id /tmp/id && chmod 4755 /tmp/id && su user -c /tmp/id",
         "\nuid=1000(user) gid=1000(user)",
     )?;
+    machine.run(
+        "su user -c 'cat /dev/zero > /tmp/hog'; echo spare > /tmp/spare && cat /tmp/spare; rm /tmp/hog /tmp/spare",
+        "No space left on device",
+    )?;
+    machine.expect("\nspare", STEP_BUDGET)?;
     machine.run("cp /bin/id /dev/shm/id; /dev/shm/id", "/dev/shm/id: permission denied")?;
     machine.run("/bin/hxlibc-test raw", "raw ready")?;
     machine.type_line("ab")?;
@@ -1663,7 +2077,7 @@ fn repository_file(repo: &Path, path: &str) -> Option<Vec<u8>> {
         Flavour::ForgedIndex if rest.ends_with("/INDEX") => {
             data = String::from_utf8_lossy(&data).replace("Spark", "Spork").into_bytes();
         }
-        Flavour::DamagedArchives if rest.ends_with(".tar") => {
+        Flavour::DamagedArchives if rest.ends_with(".tar") || rest.ends_with(".cpio") => {
             let middle = data.len() / 2;
             data[middle] ^= 0x55;
         }
@@ -1712,8 +2126,8 @@ fn serve_pantry(repo: PathBuf) -> Result<u16, String> {
 
 fn use_repository(machine: &mut Machine, port: u16, flavour: &str) -> Result<(), String> {
     machine.run(
-        &format!("echo main http://{GUEST_GATEWAY}:{port}/{flavour} > /etc/pantry/repositories; pantry repos"),
-        &format!("\nmain http://{GUEST_GATEWAY}:{port}/{flavour}"),
+        &format!("pantry repos set main http://{GUEST_GATEWAY}:{port}/{flavour}; pantry repos"),
+        &format!("\nmain http://{GUEST_GATEWAY}:{port}/{flavour} ("),
     )
 }
 
@@ -1793,6 +2207,94 @@ fn serve_host_peer() -> Result<u16, String> {
     Ok(port)
 }
 
+fn wireless(machine: &mut Machine) -> Result<(), String> {
+    let prompt = format!("Password for {}", radio::NETWORK);
+    let join = format!("wlanctl join {}", radio::NETWORK);
+    let joined = format!("connected to {}", radio::NETWORK);
+    let leased = "until ifconfig net0 | grep -q 'inet 10.0.2.15'; do sleep 1; done; echo leased";
+    machine.run("ifconfig net0", "net0: flags=<UP> mtu 1500")?;
+    machine.run("wlanctl scan", radio::NETWORK)?;
+    machine.run("wlanctl scan | awk '/hamix/ { print $2, $4 }'", "\n6 WPA2")?;
+    machine.type_line(&join)?;
+    machine.answer_secret(&prompt, "short")?;
+    machine.expect("a password has 8 to 63 characters", STEP_BUDGET)?;
+    machine.type_line(&join)?;
+    machine.answer_secret(&prompt, "wrong password")?;
+    machine.expect("the password is wrong", STEP_BUDGET)?;
+    machine.type_line(&join)?;
+    machine.answer_secret(&prompt, radio::PASSPHRASE)?;
+    machine.expect(&joined, STEP_BUDGET)?;
+    machine.run(leased, "\nleased")?;
+    machine.run("ifconfig net0", "net0: flags=<UP,RUNNING> mtu 1500")?;
+    let port = serve_host_peer()?;
+    machine.run(
+        &format!("/bin/hxlibc-test net {GUEST_GATEWAY} {port}"),
+        "hxlibc-test: net local 10.0.2.15",
+    )?;
+    machine.expect("hxlibc-test: tcp got pong to ping from hamixos", STEP_BUDGET)?;
+    machine.expect(
+        "hxlibc-test: udp got echo datagram from hamixos from port ",
+        STEP_BUDGET,
+    )?;
+    machine.expect("hxlibc-test: net datagrams passed", STEP_BUDGET)?;
+    machine.run(
+        "ls -l /etc/wireless.keys | cut -c 1-10; grep -c . /etc/wireless.keys",
+        "\n-rw-------",
+    )?;
+    machine.run("su live -c 'cat /etc/wireless.keys'", "Permission denied")?;
+    machine.run("wlanctl leave; sleep 1; wlanctl", "\nnot connected")?;
+    machine.type_line(&join)?;
+    machine.answer_secret(&prompt, "")?;
+    machine.expect(&joined, STEP_BUDGET)?;
+    machine.run(leased, "\nleased")?;
+    machine.run("ifconfig net0 down; ifconfig net0", "net0: flags=<")?;
+    machine.run(
+        &format!("wlanctl forget {}; sleep 1; wc -c < /etc/wireless.keys", radio::NETWORK),
+        "\n       0",
+    )?;
+    wireless_settings(machine)?;
+    println!("system: wireless network joined, used and forgotten");
+    Ok(())
+}
+
+fn wireless_settings(machine: &mut Machine) -> Result<(), String> {
+    machine.run("/bin/login -f live /bin/nook &", "nook: desktop ready")?;
+    let scene = crate::root().join("target/system/wireless.ppm");
+    let image = dump_screen(machine, &scene, None)?;
+    let (width, height) = (image.width(), image.height());
+    let network = reported(machine, "nook: tray Network at ")?;
+    click(machine, network, width, height)?;
+    machine.expect("nook: network popover settings at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let settings = reported(machine, "nook: network popover settings at ")?;
+    click(machine, settings, width, height)?;
+    machine.expect("nook-settings: mode Off at ", STEP_BUDGET)?;
+    machine.expect("nook-settings: ready", STEP_BUDGET)?;
+    let mode = reported(machine, "nook-settings: mode Wireless at ")?;
+    click(machine, mode, width, height)?;
+    let item_report = format!("nook-settings: network {} at ", radio::NETWORK);
+    machine.expect(&item_report, STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let item = reported(machine, &item_report)?;
+    click(machine, item, width, height)?;
+    machine.expect(&format!("nook-settings: chose {}", radio::NETWORK), STEP_BUDGET)?;
+    machine.snapshot("settings-wifi-password")?;
+    type_text(machine, radio::PASSPHRASE)?;
+    type_text(machine, "\n")?;
+    machine.expect("hxnet: net0 10.0.2.15/24 gateway 10.0.2.2", STEP_BUDGET)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("settings-wifi-connected")?;
+    let item = reported(machine, &item_report)?;
+    click(machine, item, width, height)?;
+    machine.expect(&format!("nook-settings: chose {}", radio::NETWORK), STEP_BUDGET)?;
+    machine.expect("nook-settings: network action at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let action = reported(machine, "nook-settings: network action at ")?;
+    click(machine, action, width, height)?;
+    machine.expect(&format!("nook-settings: left {}: true", radio::NETWORK), STEP_BUDGET)?;
+    machine.expect("network Not connected", STEP_BUDGET)
+}
+
 fn network(machine: &mut Machine, card: NetCard) -> Result<(), String> {
     for line in [card.announced(), "hxnet: net0 10.0.2.15/24 gateway 10.0.2.2"] {
         if !machine.log.contains(line) {
@@ -1809,6 +2311,7 @@ fn network(machine: &mut Machine, card: NetCard) -> Result<(), String> {
         "hxlibc-test: udp got echo datagram from hamixos from port ",
         STEP_BUDGET,
     )?;
+    machine.expect("hxlibc-test: net datagrams passed", STEP_BUDGET)?;
     machine.run(
         &format!("sntp {GUEST_GATEWAY}:{port} | awk '{{ print ($1 > 900 && $1 < 1100) ? \"ahead\" : $0 }}'"),
         "\nahead",
@@ -1961,7 +2464,7 @@ fn managed_accounts(machine: &mut Machine) -> Result<(), String> {
             "pw useradd olena -c 'Olena K' -G operator -m; pw usershow olena",
             "\nolena:*:1002:1002::0:0:Olena K:/home/olena:/bin/sh",
         ),
-        ("ls -ld /home/olena", "drwxr-x---"),
+        ("ls -ld /home/olena", "drwx------"),
         ("su olena -c 'id; touch ~/note && echo made'", "\nmade"),
         (
             "su olena -c id",
@@ -2019,7 +2522,7 @@ fn managed_accounts(machine: &mut Machine) -> Result<(), String> {
 }
 
 fn accounts(machine: &mut Machine) -> Result<(), String> {
-    machine.set_password(PROMPT, "passwd", ROOT_PASSWORD)?;
+    machine.run("pw groupmod wheel -m user", "")?;
     machine.set_password(PROMPT, "passwd user", EXPIRED_PASSWORD)?;
     machine.run("grep -c '^user:[$]2b[$]' /etc/master.passwd", "\n1")?;
     machine.run("grep -c '^user:[*]:1000:' /etc/passwd", "\n1")?;

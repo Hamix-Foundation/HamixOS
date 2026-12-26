@@ -27,6 +27,8 @@ const GICR_SGI: usize = 0x10000;
 const GICR_STRIDE: usize = 0x20000;
 
 pub const SPURIOUS: usize = 1023;
+const LINE_MASK: u32 = 0x3ff;
+const SOFTWARE_LINES: usize = 16;
 
 #[derive(Clone, Copy)]
 enum Gic {
@@ -46,6 +48,7 @@ enum Gic {
 static GIC: Global<Gic> = Global::new(Gic::None);
 static LINES: Global<usize> = Global::new(0);
 static TARGET: Global<[usize; MAX_CPUS]> = Global::new([0; MAX_CPUS]);
+static ACKNOWLEDGED: Global<[u32; MAX_CPUS]> = Global::new([0; MAX_CPUS]);
 
 #[derive(Clone, Copy, Debug)]
 pub enum Desc {
@@ -354,7 +357,11 @@ pub fn send_sgi(cpu: usize, sgi: usize) {
 
 pub fn ack() -> usize {
     match *GIC.get() {
-        Gic::V2 { cpu, .. } => (cpu.read32(GICC_IAR) & 0x3ff) as usize,
+        Gic::V2 { cpu, .. } => {
+            let line_and_sender = cpu.read32(GICC_IAR);
+            ACKNOWLEDGED.get()[crate::smp::cpu_id()] = line_and_sender;
+            (line_and_sender & LINE_MASK) as usize
+        }
         Gic::V3 { .. } => {
             let v: usize;
             unsafe { asm!("mrs {}, S3_0_C12_C12_0", out(reg) v, options(nostack)) };
@@ -366,7 +373,13 @@ pub fn ack() -> usize {
 
 pub fn eoi(irq: usize) {
     match *GIC.get() {
-        Gic::V2 { cpu, .. } => cpu.write32(GICC_EOIR, irq as u32),
+        Gic::V2 { cpu, .. } => {
+            let finished = match irq < SOFTWARE_LINES {
+                true => ACKNOWLEDGED.get()[crate::smp::cpu_id()],
+                false => irq as u32,
+            };
+            cpu.write32(GICC_EOIR, finished);
+        }
         Gic::V3 { .. } => unsafe { asm!("msr S3_0_C12_C12_1, {}", "isb", in(reg) irq, options(nostack)) },
         Gic::None => {}
     }

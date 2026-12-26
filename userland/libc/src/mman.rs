@@ -303,29 +303,37 @@ pub extern "C" fn msync(addr: *mut c_void, length: usize, flags: c_int) -> c_int
     errno::status(checked.map(|()| 0))
 }
 
-fn resident(addr: *const c_void, length: usize) -> c_int {
-    let range = (addr as usize).checked_add(length).map(|_| ()).ok_or(Errno(ENOMEM));
-    errno::status(range.map(|()| 0))
+fn set_resident(addr: *const c_void, length: usize, pinned: bool) -> c_int {
+    let range = (addr as usize).checked_add(length).ok_or(Errno(ENOMEM));
+    errno::status(range.map(|end| {
+        hxpager::set_pinned(addr as usize..end, pinned);
+        0
+    }))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mlock(addr: *const c_void, length: usize) -> c_int {
-    resident(addr, length)
+    set_resident(addr, length, true)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn munlock(addr: *const c_void, length: usize) -> c_int {
-    resident(addr, length)
+    set_resident(addr, length, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mlockall(flags: c_int) -> c_int {
     let valid = flags != 0 && flags & !(MCL_CURRENT | MCL_FUTURE) == 0;
-    errno::status(if valid { Ok(0) } else { Err(Errno(EINVAL)) })
+    if !valid {
+        return errno::status(Err(Errno(EINVAL)));
+    }
+    hxpager::pin_all(flags & MCL_CURRENT != 0, flags & MCL_FUTURE != 0);
+    0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn munlockall() -> c_int {
+    hxpager::unpin_all();
     0
 }
 

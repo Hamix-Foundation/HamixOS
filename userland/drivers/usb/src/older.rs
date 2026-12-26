@@ -1,17 +1,16 @@
 use alloc::string::String;
 use core::fmt;
-use core::sync::atomic::{Ordering, fence};
 
-use hxdriver::dma::Block;
+use hxdriver::dma::{self, Block};
 use hxdriver::pci::Function;
 use hxdriver::{DeviceError, Mmio};
 use hxhid::Pointer;
 use hxproto::device::Client;
 use hxrt::space::PAGE_SIZE;
 use hxrt::time;
-use hxusbhost::ehci::{Board, Controller, SHARED_BYTES};
 use hxusbhost::hid::Feed;
 use hxusbhost::request::UsbError;
+use hxusbhost::tree::{Board, SHARED_BYTES};
 
 use crate::inputs::Inputs;
 
@@ -19,32 +18,39 @@ const REGISTER_BAR: u8 = 0;
 
 pub struct Machine {
     registers: Mmio,
+    offset: usize,
     shared: Block,
     inputs: Inputs,
     name: String,
 }
 
-pub fn start(devices: &Client, function: &Function, name: &str) -> Result<Controller<Machine>, DeviceError> {
-    let machine = Machine {
-        registers: Mmio::bar(devices, function, REGISTER_BAR, 0, PAGE_SIZE)?,
-        shared: Block::new(SHARED_BYTES)?,
-        inputs: Inputs::connect(),
-        name: name.into(),
-    };
-    Controller::start(machine).map_err(|e| match e {
+pub fn refusal(e: UsbError) -> DeviceError {
+    match e {
         UsbError::Timeout => DeviceError::Unresponsive,
         UsbError::NoMemory => DeviceError::Unsupported,
         _ => DeviceError::Malformed,
-    })
+    }
+}
+
+impl Machine {
+    pub fn new(devices: &Client, function: &Function, name: &str, offset: usize) -> Result<Self, DeviceError> {
+        Ok(Self {
+            registers: Mmio::bar(devices, function, REGISTER_BAR, 0, PAGE_SIZE)?,
+            offset,
+            shared: Block::new(SHARED_BYTES)?,
+            inputs: Inputs::connect(),
+            name: name.into(),
+        })
+    }
 }
 
 impl Board for Machine {
     fn read(&self, register: usize) -> u32 {
-        self.registers.read(register)
+        self.registers.read(self.offset + register)
     }
 
     fn write(&self, register: usize, value: u32) {
-        self.registers.write(register, value);
+        self.registers.write(self.offset + register, value);
     }
 
     fn load(&self, offset: usize) -> u32 {
@@ -60,7 +66,7 @@ impl Board for Machine {
     }
 
     fn settle(&self) {
-        fence(Ordering::SeqCst);
+        dma::barrier();
     }
 
     fn bus_address(&self) -> u64 {

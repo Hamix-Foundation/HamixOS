@@ -1,15 +1,14 @@
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use hxauth::accounts::{self, AccountError};
 use hxauth::database::{self, Account, Database, Fault, Group, LOCK_MARK, NEVER, NO_PASSWORD_LOGIN};
+use hxauth::home;
 use hxposix::sessions::{self, Journal, Session};
 use hxposix::system::{Severity, log_authentication};
 use hxposix::{process, user};
 
 const DEFAULT_SHELL: &str = "/bin/sh";
-const HOMES: &str = "/home";
-const HOME_MODE: u32 = 0o750;
 const USAGE: &str = "usage: pw useradd|usermod name [-u uid] [-g group] [-G groups] [-c comment] [-d home] [-m]
                              [-s shell] [-e expire] [-p change] [-l new-name]
        pw userdel name [-r]
@@ -120,17 +119,7 @@ fn login_group(database: &mut Database, name: &str, uid: u32, wanted: Option<&st
     if let Some(wanted) = wanted {
         return database.group_named_or_numbered(wanted);
     }
-    let gid = match database.gid_is_free(uid) {
-        true => uid,
-        false => database.next_gid()?,
-    };
-    database.add_group(Group {
-        name: name.to_string(),
-        password: NO_PASSWORD_LOGIN.to_string(),
-        gid,
-        members: Vec::new(),
-    })?;
-    Ok(gid)
+    database.add_login_group(name, uid)
 }
 
 fn add_user(database: &mut Database, args: &Arguments) -> Result<Account, Fault> {
@@ -149,7 +138,7 @@ fn add_user(database: &mut Database, args: &Arguments) -> Result<Account, Fault>
         change: NEVER.to_string(),
         expire: NEVER.to_string(),
         gecos: String::new(),
-        home: format!("{HOMES}/{name}"),
+        home: home::path_of(name),
         shell: DEFAULT_SHELL.to_string(),
     };
     apply(&mut account, args)?;
@@ -243,11 +232,6 @@ fn modify_group(database: &mut Database, args: &Arguments) -> Result<(), Fault> 
     }
 }
 
-fn make_home(account: &Account) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().mode(HOME_MODE).create(&account.home)?;
-    std::os::unix::fs::lchown(&account.home, Some(account.uid), Some(account.gid))
-}
-
 fn remove_home(account: &Account) -> std::io::Result<()> {
     let home = Path::new(&account.home);
     let found = std::fs::symlink_metadata(home)?;
@@ -274,7 +258,7 @@ fn change<T>(done: &str, edit: impl FnOnce(&mut Database) -> Result<T, Fault>) -
 
 fn create_home_if_asked(args: &Arguments, account: &Account) {
     if args.has('m')
-        && let Err(e) = make_home(account)
+        && let Err(e) = home::create(account)
     {
         stop(&format!("cannot create {}: {e}", account.home));
     }

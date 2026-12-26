@@ -246,6 +246,8 @@ pub fn flush_all() {
     }
 }
 
+pub fn evict_cache(_va: usize, _len: usize) {}
+
 pub fn init_user_root(root: usize, kernel_root: usize) {
     let dst = crate::mem::paging::table(root);
     let src = crate::mem::paging::table(if kpti() { unsafe { SKIM } } else { kernel_root });

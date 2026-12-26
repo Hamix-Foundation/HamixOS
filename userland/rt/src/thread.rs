@@ -32,6 +32,7 @@ static NEXT_CPU: AtomicUsize = AtomicUsize::new(0);
 static IDLE: Mutex<Vec<Parts>> = Mutex::unattached(Vec::new());
 static DETACHED: Mutex<Vec<Running>> = Mutex::unattached(Vec::new());
 static LIVE: Mutex<Vec<CPtr>> = Mutex::unattached(Vec::new());
+static ROUTES: Mutex<Vec<(CPtr, CPtr)>> = Mutex::unattached(Vec::new());
 
 pub fn current_tcb() -> CPtr {
     CURRENT.get()
@@ -45,6 +46,7 @@ pub(crate) fn init() -> Result<(), Error> {
     IDLE.attach(space::create(ObjectType::Notification, 0)?);
     DETACHED.attach(space::create(ObjectType::Notification, 0)?);
     LIVE.attach(space::create(ObjectType::Notification, 0)?);
+    ROUTES.attach(space::create(ObjectType::Notification, 0)?);
     Ok(())
 }
 
@@ -140,6 +142,30 @@ fn forget_live(tcb: CPtr) {
     if let Some(at) = live.iter().position(|&t| t == tcb) {
         live.swap_remove(at);
     }
+}
+
+pub fn default_route(tcb: CPtr) -> CPtr {
+    let handler = space::fault_endpoint();
+    let mut routes = ROUTES.lock();
+    if let Some(&(_, route)) = routes.iter().find(|&&(routed, _)| routed == tcb) {
+        return route;
+    }
+    match crate::paging::route(tcb, handler) {
+        Some(route) => {
+            routes.push((tcb, route));
+            route
+        }
+        None => handler,
+    }
+}
+
+pub fn route_all_through_pager(is_watched: impl Fn(CPtr) -> bool) -> Result<(), Error> {
+    let live = LIVE.lock();
+    live.iter()
+        .copied()
+        .chain([crate::signal::main_tcb()])
+        .filter(|&tcb| !is_watched(tcb))
+        .try_for_each(|tcb| space::route_faults(tcb, default_route(tcb)))
 }
 
 pub struct Held(Vec<CPtr>);
@@ -281,6 +307,7 @@ pub struct Builder {
     cpu: Option<usize>,
     priority: Option<usize>,
     fault_endpoint: Option<CPtr>,
+    never_held: bool,
 }
 
 impl Default for Builder {
@@ -298,6 +325,7 @@ impl Builder {
             cpu: None,
             priority: None,
             fault_endpoint: None,
+            never_held: false,
         }
     }
 
@@ -328,6 +356,11 @@ impl Builder {
 
     pub const fn fault_endpoint(mut self, endpoint: CPtr) -> Self {
         self.fault_endpoint = Some(endpoint);
+        self
+    }
+
+    pub const fn never_held(mut self) -> Self {
+        self.never_held = true;
         self
     }
 
@@ -401,7 +434,12 @@ impl Builder {
         let start = Box::into_raw(start);
         let stack_top = (stack.end & !(STACK_ALIGN - 1)) - ENTRY_STACK_OFFSET;
         let entry = thread_entry as extern "C" fn(usize) -> ! as usize;
-        LIVE.lock().push(parts.tcb);
+        if !self.never_held {
+            LIVE.lock().push(parts.tcb);
+        }
+        if self.fault_endpoint.is_none() && crate::paging::pager().is_some() {
+            let _ = space::route_faults(parts.tcb, default_route(parts.tcb));
+        }
         crate::cputime::join_process(parts.sched);
         crate::cputime::register(parts.sched, if cpus == CLUSTER_CPUS { everywhere } else { cpus });
         if let Err(e) = tcb_write_registers(parts.tcb, true, &[entry, stack_top, start as usize]) {
@@ -432,7 +470,7 @@ where
 }
 
 pub(crate) fn locks_are_free() -> bool {
-    IDLE.is_free() && DETACHED.is_free() && LIVE.is_free()
+    IDLE.is_free() && DETACHED.is_free() && LIVE.is_free() && ROUTES.is_free()
 }
 
 pub(crate) fn become_only(tcb: CPtr) {
@@ -440,4 +478,5 @@ pub(crate) fn become_only(tcb: CPtr) {
     core::mem::forget(core::mem::take(&mut *IDLE.lock()));
     core::mem::forget(core::mem::take(&mut *DETACHED.lock()));
     LIVE.lock().clear();
+    ROUTES.lock().clear();
 }

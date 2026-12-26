@@ -445,3 +445,42 @@ fn unknown_disks_are_refused() {
     ));
     assert_eq!(partition::partitions(&mut Memory::new(64)), Ok(Vec::new()));
 }
+
+fn classic_table(entries: &[(u8, u32, u32)]) -> Memory {
+    let mut disk = Memory::new(256);
+    for (slot, &(kind, start, sectors)) in entries.iter().enumerate() {
+        let at = 446 + slot * 16;
+        disk.bytes[at + 4] = kind;
+        disk.bytes[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
+        disk.bytes[at + 12..at + 16].copy_from_slice(&sectors.to_le_bytes());
+    }
+    disk.bytes[510..512].copy_from_slice(&[0x55, 0xaa]);
+    disk
+}
+
+#[test]
+fn reads_a_classic_partition_table() {
+    let mut disk = classic_table(&[(0xef, 64, 512), (0x7f, 576, 1024)]);
+    let found = partition::partitions(&mut disk).unwrap();
+    assert_eq!(
+        found,
+        [
+            partition::Range { first: 8, blocks: 64 },
+            partition::Range { first: 72, blocks: 128 }
+        ]
+    );
+}
+
+#[test]
+fn ignores_classic_partitions_that_make_no_sense() {
+    let mut disk = classic_table(&[
+        (0, 64, 64),
+        (0x7f, 65, 64),
+        (0x7f, 64, 1 << 20),
+        (0x7f, u32::MAX - 7, u32::MAX),
+    ]);
+    assert_eq!(partition::partitions(&mut disk), Ok(Vec::new()));
+    let mut unsigned = classic_table(&[(0x7f, 64, 64)]);
+    unsigned.bytes[510] = 0;
+    assert_eq!(partition::partitions(&mut unsigned), Ok(Vec::new()));
+}

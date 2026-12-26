@@ -264,15 +264,8 @@ impl Theme {
         }
         found.sort_by_key(|&(important, specificity, order, _)| (important, specificity, order));
         let mut style = Style::inherit(parent);
-        let custom = found.iter().filter(|(.., d)| d.name.starts_with("--"));
-        let mut changed = false;
-        let mut variables = (*style.variables).clone();
-        for (.., d) in custom {
-            variables.insert(d.name.clone(), d.value.clone());
-            changed = true;
-        }
-        if changed {
-            style.variables = Rc::new(variables);
+        for (.., d) in found.iter().filter(|(.., d)| d.name.starts_with("--")) {
+            Rc::make_mut(&mut style.variables).insert(d.name.clone(), d.value.clone());
         }
         let resolved = |d: &Declaration, style: &Style| substitute(&d.value, style, VARIABLE_DEPTH);
         for (.., d) in found.iter().filter(|(.., d)| d.name == "color") {

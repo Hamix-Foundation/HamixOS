@@ -15,6 +15,17 @@ pub const PAGE_BYTES: usize = 4096;
 const MAX_FILE_BYTES: u64 = 1 << 40;
 const ROOT: NodeId = NodeId(1);
 const SYMLINK_MODE: u16 = 0o777;
+const SUPERUSER: u32 = 0;
+
+#[derive(Clone, Copy, Default)]
+struct Held {
+    pages: u64,
+    nodes: u64,
+}
+
+const fn user_part(limit: u64) -> u64 {
+    limit - limit / 4
+}
 
 const fn page_of(offset: u64) -> u64 {
     offset / PAGE_BYTES as u64
@@ -144,6 +155,7 @@ pub struct TmpFs {
     limit_pages: u64,
     used_pages: u64,
     limit_nodes: u64,
+    held: BTreeMap<u32, Held>,
 }
 
 impl TmpFs {
@@ -161,11 +173,50 @@ impl TmpFs {
             limit_pages,
             used_pages: 0,
             limit_nodes,
+            held: BTreeMap::new(),
         })
     }
 
-    fn give_pages(&mut self, pages: BTreeMap<u64, Frame>) {
-        self.used_pages -= pages.len() as u64;
+    fn held_by(&self, uid: u32) -> Held {
+        self.held.get(&uid).copied().unwrap_or_default()
+    }
+
+    fn change_held(&mut self, uid: u32, change: impl FnOnce(&mut Held)) {
+        if uid == SUPERUSER {
+            return;
+        }
+        let held = self.held.entry(uid).or_default();
+        change(held);
+        if held.pages == 0 && held.nodes == 0 {
+            self.held.remove(&uid);
+        }
+    }
+
+    fn admit_pages(&self, uid: u32, count: u64) -> Result<(), Error> {
+        let has_share = uid == SUPERUSER || self.held_by(uid).pages + count <= user_part(self.limit_pages);
+        match has_share && self.used_pages + count <= self.limit_pages {
+            true => Ok(()),
+            false => Err(Error::NoSpace),
+        }
+    }
+
+    fn admit_node(&self, uid: u32) -> Result<(), Error> {
+        let has_share = uid == SUPERUSER || self.held_by(uid).nodes < user_part(self.limit_nodes);
+        match has_share && (self.nodes.len() as u64) < self.limit_nodes {
+            true => Ok(()),
+            false => Err(Error::NoSpace),
+        }
+    }
+
+    fn charge_pages(&mut self, uid: u32, count: u64) {
+        self.used_pages += count;
+        self.change_held(uid, |held| held.pages += count);
+    }
+
+    fn give_pages(&mut self, uid: u32, pages: BTreeMap<u64, Frame>) {
+        let count = pages.len() as u64;
+        self.used_pages -= count;
+        self.change_held(uid, |held| held.pages -= count);
         for (_, frame) in pages {
             self.frames.give(frame);
         }
@@ -194,11 +245,10 @@ impl TmpFs {
             return Err(Error::BeyondEnd);
         }
         if !self.file(id)?.pages.contains_key(&index) {
-            if self.used_pages >= self.limit_pages {
-                return Err(Error::NoSpace);
-            }
+            let uid = self.node(id)?.owner.uid;
+            self.admit_pages(uid, 1)?;
             let frame = self.frames.take()?;
-            self.used_pages += 1;
+            self.charge_pages(uid, 1);
             self.file_mut(id)?.pages.insert(index, frame);
         }
         let frame = self.file_mut(id)?.pages.get_mut(&index).ok_or(Error::NotFound)?;
@@ -261,12 +311,12 @@ impl TmpFs {
         if !unused {
             return;
         }
-        if let Some(Node {
-            content: Content::File(f),
-            ..
-        }) = self.nodes.remove(&id.0)
-        {
-            self.give_pages(f.pages);
+        let Some(node) = self.nodes.remove(&id.0) else {
+            return;
+        };
+        self.change_held(node.owner.uid, |held| held.nodes -= 1);
+        if let Content::File(f) = node.content {
+            self.give_pages(node.owner.uid, f.pages);
         }
     }
 
@@ -328,9 +378,7 @@ impl TmpFs {
         if self.linked_directory(dir)?.get(name).is_some() {
             return Err(Error::Exists);
         }
-        if self.nodes.len() as u64 >= self.limit_nodes {
-            return Err(Error::NoSpace);
-        }
+        self.admit_node(owner.uid)?;
         let id = NodeId(self.next);
         self.next += 1;
         self.nodes.insert(id.0, Node::new(content, mode, owner));
@@ -338,6 +386,7 @@ impl TmpFs {
             self.nodes.remove(&id.0);
             return Err(e);
         }
+        self.change_held(owner.uid, |held| held.nodes += 1);
         Ok(id)
     }
 
@@ -465,9 +514,8 @@ impl FileSystem for TmpFs {
             let f = self.file(id)?;
             (first..=last).filter(|p| !f.pages.contains_key(p)).collect()
         };
-        if self.used_pages + missing.len() as u64 > self.limit_pages {
-            return Err(Error::NoSpace);
-        }
+        let uid = self.node(id)?.owner.uid;
+        self.admit_pages(uid, missing.len() as u64)?;
         let mut fresh = BTreeMap::new();
         for &p in &missing {
             match self.frames.take() {
@@ -480,7 +528,7 @@ impl FileSystem for TmpFs {
                 }
             }
         }
-        self.used_pages += fresh.len() as u64;
+        self.charge_pages(uid, fresh.len() as u64);
         let Self { nodes, frames, .. } = self;
         let Some(Node {
             content: Content::File(f),
@@ -523,18 +571,20 @@ impl FileSystem for TmpFs {
         let Self { nodes, frames, .. } = self;
         let Some(Node {
             content: Content::File(f),
+            owner,
             ..
         }) = nodes.get_mut(&id.0)
         else {
             return Err(Error::IsDirectory);
         };
+        let uid = owner.uid;
         let kept = length.div_ceil(PAGE_BYTES as u64);
         let dropped = f.pages.split_off(&kept);
         if let Some(page) = f.pages.get(&page_of(length)) {
             frames.bytes_mut(page)[within_page(length)..].fill(0);
         }
         f.size = length;
-        self.give_pages(dropped);
+        self.give_pages(uid, dropped);
         self.touch_content(id);
         Ok(())
     }
@@ -618,9 +668,23 @@ impl FileSystem for TmpFs {
 
     fn set_owner(&mut self, id: NodeId, owner: Owner, mode: u16) -> Result<(), Error> {
         let node = self.node_mut(id)?;
-        node.owner = owner;
+        let previous = core::mem::replace(&mut node.owner, owner);
+        let pages = match &node.content {
+            Content::File(f) => f.pages.len() as u64,
+            Content::Directory(_) | Content::Special(_) | Content::Symlink(_) => 0,
+        };
         node.mode = mode;
         node.touch_change(clock::now());
+        if id != ROOT {
+            self.change_held(previous.uid, |held| {
+                held.pages -= pages;
+                held.nodes -= 1;
+            });
+            self.change_held(owner.uid, |held| {
+                held.pages += pages;
+                held.nodes += 1;
+            });
+        }
         Ok(())
     }
 
@@ -680,14 +744,10 @@ impl FileSystem for TmpFs {
 
 impl Drop for TmpFs {
     fn drop(&mut self) {
-        let files: Vec<BTreeMap<u64, Frame>> = self
-            .nodes
-            .values_mut()
-            .filter_map(|n| match &mut n.content {
-                Content::File(f) => Some(core::mem::take(&mut f.pages)),
-                Content::Directory(_) | Content::Special(_) | Content::Symlink(_) => None,
-            })
-            .collect();
-        files.into_iter().for_each(|pages| self.give_pages(pages));
+        for node in core::mem::take(&mut self.nodes).into_values() {
+            if let Content::File(f) = node.content {
+                self.give_pages(node.owner.uid, f.pages);
+            }
+        }
     }
 }

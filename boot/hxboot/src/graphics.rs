@@ -54,6 +54,14 @@ fn is_console(handle: Handle) -> bool {
 }
 
 pub fn framebuffer() -> Option<Framebuffer> {
+    #[cfg(feature = "orangepi-zero2w")]
+    if let Some(shown) = crate::onboard::framebuffer() {
+        return Some(shown);
+    }
+    firmware_framebuffer()
+}
+
+fn firmware_framebuffer() -> Option<Framebuffer> {
     let mut first = None;
     let mut console = None;
     uefi::for_each_handle(&efi::GRAPHICS_OUTPUT, |handle| {
@@ -149,4 +157,5 @@ pub fn status(text: fmt::Arguments) {
     while line.column < line.columns() {
         line.draw(b' ');
     }
+    line.screen.flush();
 }

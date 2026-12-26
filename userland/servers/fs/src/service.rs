@@ -8,7 +8,7 @@ use hxproto::{Bytes, Caller, Cap, time};
 use hxrt::println;
 use hxrt::sync::Mutex;
 
-use crate::device::Device;
+use hxblk_disk::Device;
 
 type Name = Bytes<NAME_BYTES>;
 pub type Mounted = Arc<Mutex<Option<Volume<Device>>>>;

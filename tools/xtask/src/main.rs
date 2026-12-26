@@ -1,8 +1,11 @@
 mod abi;
+mod board;
+mod builder;
 mod cpio;
 mod font;
 mod foreign;
 mod gdbstub;
+mod image;
 mod iso;
 #[path = "../../../microhx/kernel/config.rs"]
 mod kconfig;
@@ -11,15 +14,20 @@ mod pantry;
 mod pe;
 mod ports;
 mod proto;
+mod publish;
+mod radio;
+mod release;
 mod rustport;
 mod screen;
 mod snapshot;
+mod software;
 mod stdport;
 mod symbols;
 mod system;
 mod userland;
 mod volume;
 
+use board::Board;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -34,7 +42,7 @@ enum Arch {
 }
 
 impl Arch {
-    const ALL: [Arch; 3] = [Arch::X86_64, Arch::Aarch64, Arch::Riscv64];
+    const ACTIVE: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 
     fn parse(s: &str) -> Option<Self> {
         match s {
@@ -106,6 +114,13 @@ impl Arch {
             Self::Riscv64 => "riscv64imac-unknown-none-elf",
         }
     }
+
+    fn kernel_target(self) -> PathBuf {
+        match self {
+            Self::Aarch64 => root().join("microhx/targets").join(format!("{}.json", self.target())),
+            Self::X86_64 | Self::Riscv64 => self.target().into(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -143,6 +158,7 @@ enum Boot {
     Hxboot,
     Bios,
     Iso(IsoStart),
+    Installed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,6 +186,7 @@ impl Boot {
             "direct" => Self::Direct,
             "hxboot" => Self::Hxboot,
             "bios" => Self::Bios,
+            "installed" => Self::Installed,
             "iso" => iso(Firmware::Uefi, Medium::Disc),
             "iso-usb" => iso(Firmware::Uefi, Medium::Stick),
             "iso-bios" => iso(Firmware::Bios, Medium::Disc),
@@ -221,6 +238,7 @@ impl DiskBus {
 enum UsbBus {
     Xhci,
     Ehci,
+    Ohci,
 }
 
 impl UsbBus {
@@ -228,6 +246,7 @@ impl UsbBus {
         Some(match name {
             "xhci" => Self::Xhci,
             "ehci" => Self::Ehci,
+            "ohci" => Self::Ohci,
             _ => return None,
         })
     }
@@ -236,6 +255,7 @@ impl UsbBus {
         match self {
             Self::Xhci => "qemu-xhci,id=usb",
             Self::Ehci => "usb-ehci,id=usb",
+            Self::Ohci => "pci-ohci,id=usb,num-ports=6",
         }
     }
 
@@ -243,6 +263,7 @@ impl UsbBus {
         match self {
             Self::Xhci => "xHCI with",
             Self::Ehci => "EHCI with",
+            Self::Ohci => "OHCI with",
         }
     }
 }
@@ -253,6 +274,7 @@ enum NetCard {
     E1000,
     E1000e,
     Igb,
+    Radio,
 }
 
 impl NetCard {
@@ -262,13 +284,14 @@ impl NetCard {
             "e1000" => Self::E1000,
             "e1000e" => Self::E1000e,
             "igb" => Self::Igb,
+            "radio" => Self::Radio,
             _ => return None,
         })
     }
 
     fn device(self) -> &'static str {
         match self {
-            Self::Virtio => "virtio-net-pci",
+            Self::Virtio | Self::Radio => "virtio-net-pci",
             Self::E1000 => "e1000",
             Self::E1000e => "e1000e",
             Self::Igb => "igb",
@@ -278,16 +301,24 @@ impl NetCard {
     fn announced(self) -> &'static str {
         match self {
             Self::Virtio => "hxnet: virtio-net at ",
+            Self::Radio => "hxnet: radio model at ",
             Self::E1000 => "hxnet: intel e1000 at ",
             Self::E1000e => "hxnet: intel e1000e at ",
             Self::Igb => "hxnet: intel igb at ",
         }
     }
 
+    const fn features(self) -> &'static [&'static str] {
+        match self {
+            Self::Radio => &[radio::FEATURE],
+            _ => &[],
+        }
+    }
+
     fn devices(self, netdev: &str) -> Vec<String> {
         let device = self.device();
         match self {
-            Self::Virtio | Self::E1000 => vec![format!("{device},netdev={netdev}")],
+            Self::Virtio | Self::E1000 | Self::Radio => vec![format!("{device},netdev={netdev}")],
             Self::E1000e | Self::Igb => vec![
                 "pcie-root-port,id=netport,chassis=9".into(),
                 format!("{device},netdev={netdev},bus=netport"),
@@ -318,8 +349,9 @@ impl Iommu {
         })
     }
 
-    fn resolve(self, arch: Arch, smp: u32, testing: bool) -> Self {
+    fn resolve(self, arch: Arch, smp: u32, testing: bool, cpu: ArmCpu) -> Self {
         match (self, arch) {
+            (Self::Auto, Arch::Aarch64) if cpu == ArmCpu::CortexA53 => Self::None,
             (Self::Auto, _) if !testing => Self::None,
             (Self::Auto, Arch::X86_64) if smp == 1 => Self::Intel,
             (Self::Auto, Arch::X86_64) => Self::Amd,
@@ -354,8 +386,41 @@ impl Iommu {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmCpu {
+    Max,
+    CortexA53,
+}
+
+impl ArmCpu {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "max" => Some(Self::Max),
+            "cortex-a53" => Some(Self::CortexA53),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Max => "max",
+            Self::CortexA53 => "cortex-a53",
+        }
+    }
+
+    const fn interrupts(self, needs_messages: bool) -> &'static str {
+        match (self, needs_messages) {
+            (Self::CortexA53, _) => ",gic-version=2",
+            (Self::Max, true) => ",gic-version=3",
+            (Self::Max, false) => "",
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Options {
     arch: Arch,
+    board: Board,
     profile: Profile,
     boot: Boot,
     acpi: bool,
@@ -374,6 +439,10 @@ struct Options {
     ps2_only: bool,
     desktop_only: bool,
     kvm: bool,
+    cpu: ArmCpu,
+    serial_only: bool,
+    first_start: bool,
+    u_boot: Option<PathBuf>,
     ports: bool,
     system: bool,
     desktop: bool,
@@ -400,7 +469,8 @@ fn cargo_target(subcommand: &str, arch: Arch, profile: &Profile) -> Command {
     let mut cmd = cargo();
     cmd.env("RUSTC_BOOTSTRAP", "1")
         .env(kconfig::ENV, &profile.path)
-        .args([subcommand, "--target", arch.target()])
+        .args([subcommand, "-Zjson-target-spec", "--target"])
+        .arg(arch.kernel_target())
         .args([
             "-Zbuild-std=core,compiler_builtins",
             "-Zbuild-std-features=compiler-builtins-mem",
@@ -424,6 +494,9 @@ fn cargo_build(opts: &Options, package: &str) -> Result<PathBuf, String> {
             "target.{}.rustflags=[\"-Cpasses=sancov-module\", \"-Cllvm-args=-sanitizer-coverage-level=3\", \"-Cllvm-args=-sanitizer-coverage-inline-bool-flag\"]",
             opts.arch.target()
         ));
+    }
+    if package == "microhx" && opts.board == Board::OrangePiZero2W {
+        cmd.args(["--features", "orangepi-zero2w"]);
     }
     if opts.release {
         cmd.arg("--release");
@@ -475,6 +548,9 @@ fn build_hxboot(opts: &Options) -> Result<PathBuf, String> {
             "-Zbuild-std=core,compiler_builtins",
             "-Zbuild-std-features=compiler-builtins-mem",
         ]);
+    if opts.board == Board::OrangePiZero2W {
+        cmd.args(["--features", "orangepi-zero2w"]);
+    }
     if opts.arch == Arch::Riscv64 {
         cmd.env(
             "CARGO_ENCODED_RUSTFLAGS",
@@ -850,6 +926,8 @@ fn firmware(arch: Arch) -> Result<(PathBuf, PathBuf), String> {
 
 struct BuiltInitrd {
     arch: Arch,
+    net: NetCard,
+    board: Board,
     release: bool,
     system: bool,
     desktop: bool,
@@ -863,12 +941,17 @@ static BUILT_INITRDS: Mutex<Vec<BuiltInitrd>> = Mutex::new(Vec::new());
 fn selftest_initrd(opts: &Options) -> Result<PathBuf, String> {
     let mut built = BUILT_INITRDS.lock().map_err(|_| "initrd cache poisoned".to_string())?;
     let same = |b: &&BuiltInitrd| {
-        b.arch == opts.arch && b.release == opts.release && b.system == opts.system && b.desktop == opts.desktop
+        b.arch == opts.arch
+            && b.board == opts.board
+            && b.net.features() == opts.net.features()
+            && b.release == opts.release
+            && b.system == opts.system
+            && b.desktop == opts.desktop
     };
     if let Some(b) = built.iter().find(same) {
         return Ok(b.path.clone());
     }
-    let mut programs = userland::build(opts.arch, opts.release)?;
+    let mut programs = userland::build(opts.arch, opts.board, opts.net.features(), opts.release)?;
     programs.retain(|(path, _)| opts.system || !path.starts_with(PORTS_PREFIX));
     let init_config = match (opts.system, opts.desktop) {
         (true, true) => format!("{}{}", userland::SYSTEM_INIT_CONFIG, userland::DESKTOP_INIT_CONFIG),
@@ -879,12 +962,25 @@ fn selftest_initrd(opts: &Options) -> Result<PathBuf, String> {
     built.retain(|b| b.path != path);
     built.push(BuiltInitrd {
         arch: opts.arch,
+        board: opts.board,
         release: opts.release,
         system: opts.system,
         desktop: opts.desktop,
+        net: opts.net,
         path: path.clone(),
     });
     Ok(path)
+}
+
+fn build_kernel(opts: &Options) -> Result<PathBuf, String> {
+    kernel_image(opts.arch, cargo_build(opts, "microhx")?)
+}
+
+fn kernel_image(arch: Arch, elf: PathBuf) -> Result<PathBuf, String> {
+    match arch {
+        Arch::X86_64 => Ok(elf),
+        Arch::Aarch64 | Arch::Riscv64 => objcopy_binary(&elf),
+    }
 }
 
 fn build(opts: &Options, with_selftest: bool) -> Result<Images, String> {
@@ -892,10 +988,7 @@ fn build(opts: &Options, with_selftest: bool) -> Result<Images, String> {
         return Err("booting through BIOS is only for x86_64".into());
     }
     let elf = cargo_build(opts, "microhx")?;
-    let kernel = match opts.arch {
-        Arch::X86_64 => elf.clone(),
-        Arch::Aarch64 | Arch::Riscv64 => objcopy_binary(&elf)?,
-    };
+    let kernel = kernel_image(opts.arch, elf.clone())?;
     let initrd = match with_selftest {
         true => Some(selftest_initrd(opts)?),
         false => None,
@@ -903,6 +996,7 @@ fn build(opts: &Options, with_selftest: bool) -> Result<Images, String> {
     let mut iso = None;
     let (esp, disk, other) = match opts.boot {
         Boot::Direct => (None, None, None),
+        Boot::Installed => (None, Some(system::installed_volume(opts.arch)), None),
         Boot::Hxboot => {
             let loader = build_hxboot(opts)?;
             let esp = prepare_esp(opts, &kernel, initrd.as_deref(), &loader)?;
@@ -955,7 +1049,12 @@ const TEST_MEMORY: &str = "512M";
 const SYSTEM_MEMORY: &str = "1G";
 const SYSTEM_MEMORY_WITH_PORTS: &str = "2G";
 
-fn add_firmware(cmd: &mut Command, arch: Arch, vars_copy: &Path) -> Result<(), String> {
+fn add_firmware(cmd: &mut Command, opts: &Options, vars_copy: &Path) -> Result<(), String> {
+    let arch = opts.arch;
+    if let Some(u_boot) = &opts.u_boot {
+        cmd.arg("-bios").arg(u_boot);
+        return Ok(());
+    }
     let (code, vars) = firmware(arch)?;
     copy(&vars, vars_copy)?;
     let mut code_arg = std::ffi::OsString::from("if=pflash,format=raw,unit=0,readonly=on,file=");
@@ -963,7 +1062,7 @@ fn add_firmware(cmd: &mut Command, arch: Arch, vars_copy: &Path) -> Result<(), S
     let mut vars_arg = std::ffi::OsString::from("if=pflash,format=raw,unit=1,file=");
     vars_arg.push(vars_copy);
     cmd.arg("-drive").arg(code_arg).arg("-drive").arg(vars_arg);
-    if arch != Arch::X86_64 {
+    if arch != Arch::X86_64 && !opts.serial_only {
         cmd.args(["-device", "ramfb"]);
     }
     Ok(())
@@ -971,7 +1070,7 @@ fn add_firmware(cmd: &mut Command, arch: Arch, vars_copy: &Path) -> Result<(), S
 
 fn add_iso(cmd: &mut Command, opts: &Options, start: IsoStart, iso: &Path) -> Result<(), String> {
     if start.firmware == Firmware::Uefi {
-        add_firmware(cmd, opts.arch, &root().join("target/esp/iso.vars.fd"))?;
+        add_firmware(cmd, opts, &root().join("target/esp/iso.vars.fd"))?;
     }
     let mut drive = std::ffi::OsString::from("if=none,id=iso,format=raw,readonly=on,file=");
     drive.push(iso);
@@ -1015,12 +1114,12 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
         Arch::Aarch64 => {
             let mut c = Command::new("qemu-system-aarch64");
             let smmu = if opts.iommu == Iommu::Smmu { ",iommu=smmuv3" } else { "" };
-            let its = if opts.system { ",gic-version=3" } else { "" };
+            let interrupts = opts.cpu.interrupts(opts.system);
             c.args([
                 "-machine",
-                &format!("virt,virtualization=on{firmware_acpi}{smmu}{its}"),
+                &format!("virt,virtualization=on{firmware_acpi}{smmu}{interrupts}"),
                 "-cpu",
-                "max",
+                opts.cpu.name(),
             ]);
             c
         }
@@ -1063,7 +1162,7 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     };
     if opts.system {
         cmd.args(["-device", opts.usb.device()]);
-        if !opts.ps2_only {
+        if !opts.ps2_only && !opts.serial_only {
             cmd.args(["-device", "virtio-keyboard-pci"]);
             cmd.args(["-device", "virtio-tablet-pci,id=tablet"]);
             cmd.args(["-device", "usb-kbd,bus=usb.0,id=ukbd"]);
@@ -1071,9 +1170,16 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     }
     match &images.esp {
         None if images.disk.is_some() => {
+            if opts.boot == Boot::Installed {
+                add_firmware(&mut cmd, opts, &root().join("target/system/installed.vars.fd"))?;
+            }
             for image in images.disk.iter().chain(images.other.iter()) {
                 let mut drive = std::ffi::OsString::from("format=raw,file=");
                 drive.push(image);
+                if opts.boot == Boot::Installed {
+                    drive.push(",if=none,id=installed");
+                    cmd.args(["-device", "virtio-blk-pci,drive=installed,bootindex=0"]);
+                }
                 cmd.arg("-drive").arg(drive);
             }
         }
@@ -1092,7 +1198,7 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
             }
         }
         Some(esp) => {
-            add_firmware(&mut cmd, opts.arch, &esp.with_extension("vars.fd"))?;
+            add_firmware(&mut cmd, opts, &esp.with_extension("vars.fd"))?;
             let mut disk = std::ffi::OsString::from("if=none,id=esp,format=raw,readonly=on,file=fat:");
             disk.push(esp);
             cmd.arg("-drive")
@@ -1117,8 +1223,13 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     }
     cmd.args(&opts.extra);
     if opts.system {
-        cmd.args(["-device", "virtio-gpu-pci,id=vgpu"]);
-        cmd.args(["-netdev", "user,id=net0"]);
+        if !opts.serial_only {
+            cmd.args(["-device", "virtio-gpu-pci,id=vgpu"]);
+        }
+        match opts.net {
+            NetCard::Radio => cmd.args(radio::start(opts.arch, "net0")?),
+            _ => cmd.args(["-netdev", "user,id=net0"]),
+        };
         for device in opts.net.devices("net0") {
             cmd.args(["-device", &device]);
         }
@@ -1394,7 +1505,11 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "-p",
                 "hxpantry",
                 "-p",
+                "hxslots",
+                "-p",
                 "hxmath",
+                "-p",
+                "hxzone",
                 "-p",
                 "hxheap",
                 "-p",
@@ -1407,6 +1522,10 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "hxhid",
                 "-p",
                 "hxnic",
+                "-p",
+                "hxwlan",
+                "--features",
+                "hxwlan/access-point",
                 "-p",
                 "hxusbhost",
                 "-p",
@@ -1450,11 +1569,19 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "-p",
                 "hxpantry",
                 "-p",
+                "hxslots",
+                "-p",
                 "hxmath",
+                "-p",
+                "hxzone",
                 "-p",
                 "hxhid",
                 "-p",
                 "hxnic",
+                "-p",
+                "hxwlan",
+                "--features",
+                "hxwlan/access-point",
                 "-p",
                 "hxusbhost",
                 "-p",
@@ -1538,6 +1665,9 @@ fn usage() -> ExitCode {
          proto    compare the hxproto protocols with userland/proto/proto.snapshot (same rules as abi)\n  \
          symbols  compare functions declared by hxlibc headers with userland/libc/functions.snapshot\n  \
          system   boot the system through hxboot, type shell commands with sendkey and check the log and the screen\n  \
+         builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
+         (asks questions; cargo xtask builder --help lists the options)\n  \
+         installed  build an installed system, log in, write files, start it again and read them back\n  \
          iso      build a live image that boots from a disc, a USB stick and Ventoy, through UEFI and BIOS\n  \
          panic-screen  boot hxboot with panic_test and read the panic screen back from a QEMU screendump\n  \
          boot-screen   boot hxboot without hxcon and read the kernel log back from the screen\n  \
@@ -1549,6 +1679,8 @@ fn usage() -> ExitCode {
   \
          pantry   build the signed pantry repository for --arch (clicker; with --ports also packaged ports)\n           \
          into target/pantry/repo or the directory after --\n  \
+         publish  build the pantry repository, verify it and copy it with rsync to the site: a directory or\n           \
+         user@host:directory after --, or in ~/.config/hamixos/pantry/destination\n  \
          volume   create or check an hxfs disk image on the host\n           \
          (-- create <file> <MiB> [label], -- check <file>)\n  \
          model    exhaustive check of the capability derivation tree against its specification\n           \
@@ -1566,19 +1698,25 @@ fn usage() -> ExitCode {
          --splash <console|logo|mixed>     boot screen: the log only, the logo with a progress bar (system\n                                           default), or the logo over a dimmed log\n  \
          --acpi                            with --boot hxboot: firmware describes aarch64/riscv64 with ACPI\n  \
          --ports                           system: also run the ported programs (havoc); build them first with
-                                           `cargo xtask port -- havoc`
-  \
+                                           `cargo xtask port -- havoc`\n  \
          --suite <kernel|user|all|name>    test: the kernel self test, the user space suites, both (default)\n                                           or one user suite (hxrt, hxvfs, ...)\n  \
          --chainload                       with --boot hxboot or bios: a second disk is found by autodetection and\n                                           its loader (bootmgfw.efi or the MBR) boots MicroHX\n  \
          --iommu <none|intel|amd|smmuv3|riscv>\n                                           IOMMU for the guest (run: none; test: intel-iommu with 1 CPU and\n                                           amd-iommu with 4 on x86_64, smmuv3 and riscv-iommu with 4 CPUs)\n  \
-         --net <virtio|e1000|e1000e|igb>   system: the network card (default virtio)\n  \
-         --usb <xhci|ehci>                 system: the USB host controller (default xhci)\n  \
+         --net <virtio|e1000|e1000e|igb|radio>   system: the network card (default virtio); radio tests Wi-Fi against a model\n  \
+         --usb <xhci|ehci|ohci>            system: the USB host controller (default xhci)\n  \
          --disk <virtio|nvme|sata>         system: how the hxfs volume is attached (default virtio)\n  \
          --ps2                             system: x86_64 with only the PS/2 keyboard and mouse, input steps alone\n  \
          --kvm                             x86_64: run under KVM with the host CPU (needed for VMX guests)\n  \
+         --cpu <max|cortex-a53>            aarch64: cortex-a53 also means GICv2, like small boards\n  \
+         --first-start                     installed: an image without an account, made in the first start\n  \
+         --serial                          installed: no screen and no keyboard, log in over the serial port\n  \
+         --u-boot <u-boot.bin>             aarch64: start through this qemu_arm64 U-Boot instead of EDK2\n  \
          --tcg                             run: stay on TCG even when /dev/kvm is usable\n  \
          --nographic                       run: no window, the serial console only\n  \
          --run <command>                   with system: only run this shell command in the guest (repeatable)\n  \
+         --built                           publish: copy the repository that is already built, as it is\n  \
+         --dry-run                         publish: only show what would be copied\n  \
+         --prune                           publish: remove archives the new lists do not name\n  \
          -- <args>                         extra QEMU arguments"
     );
     ExitCode::FAILURE
@@ -1587,9 +1725,14 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return usage() };
+    let builder_args: Vec<String> = match command.as_str() {
+        "builder" => args.by_ref().collect(),
+        _ => Vec::new(),
+    };
     let mut config_arg = String::from("default");
     let mut opts = Options {
         arch: Arch::X86_64,
+        board: Board::Generic,
         profile: Profile {
             path: PathBuf::new(),
             name: String::new(),
@@ -1612,6 +1755,10 @@ fn main() -> ExitCode {
         ps2_only: false,
         desktop_only: false,
         kvm: false,
+        cpu: ArmCpu::Max,
+        serial_only: false,
+        first_start: false,
+        u_boot: None,
         ports: false,
         system: false,
         desktop: false,
@@ -1625,6 +1772,7 @@ fn main() -> ExitCode {
     let mut smp_given = false;
     let mut tcg = false;
     let mut update = false;
+    let mut publishing = publish::Choices::default();
     let mut splash: Option<String> = None;
     let mut suites = Suites::All;
     while let Some(a) = args.next() {
@@ -1637,6 +1785,9 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--release" => opts.release = true,
+            "--built" => publishing.is_built = true,
+            "--dry-run" => publishing.dry_run = true,
+            "--prune" => publishing.prune = true,
             "--smp" => {
                 opts.smp = args.next().and_then(|s| s.parse().ok()).unwrap_or(1);
                 smp_given = true;
@@ -1672,6 +1823,16 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--kvm" => opts.kvm = true,
+            "--first-start" => opts.first_start = true,
+            "--serial" => opts.serial_only = true,
+            "--cpu" => match args.next().as_deref().and_then(ArmCpu::parse) {
+                Some(cpu) => opts.cpu = cpu,
+                None => return usage(),
+            },
+            "--u-boot" => match args.next() {
+                Some(path) => opts.u_boot = Some(path.into()),
+                None => return usage(),
+            },
             "--ports" => opts.ports = true,
             "--run" => match args.next() {
                 Some(c) => opts.commands.push(c),
@@ -1714,23 +1875,21 @@ fn main() -> ExitCode {
         opts.cmdline = format!("{} gdb", opts.cmdline).trim().to_string();
     }
     println!("config {}: {}", opts.profile.name, opts.profile.config.describe());
+    let arches: Vec<Arch> = if all { Arch::ACTIVE.to_vec() } else { vec![opts.arch] };
     let result = match command.as_str() {
-        "build" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
-            arches.into_iter().try_for_each(|arch| {
-                let o = Options {
-                    arch,
-                    profile: opts.profile.clone(),
-                    cmdline: opts.cmdline.clone(),
-                    extra: Vec::new(),
-                    memory: opts.memory.clone(),
-                    commands: opts.commands.clone(),
-                    ..opts
-                };
-                build(&o, o.boot == Boot::Bios)
-                    .map(|i| println!("{}: {}", arch.name(), i.disk.as_ref().unwrap_or(&i.kernel).display()))
-            })
-        }
+        "build" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                profile: opts.profile.clone(),
+                cmdline: opts.cmdline.clone(),
+                extra: Vec::new(),
+                memory: opts.memory.clone(),
+                commands: opts.commands.clone(),
+                ..opts.clone()
+            };
+            build(&o, o.boot == Boot::Bios)
+                .map(|i| println!("{}: {}", arch.name(), i.disk.as_ref().unwrap_or(&i.kernel).display()))
+        }),
         "run" => {
             let system = !opts
                 .cmdline
@@ -1738,7 +1897,7 @@ fn main() -> ExitCode {
                 .any(|a| a.starts_with("roottask="));
             let starts = opts.cmdline.contains("hxroot.start=");
             run(&Options {
-                iommu: opts.iommu.resolve(opts.arch, opts.smp, false),
+                iommu: opts.iommu.resolve(opts.arch, opts.smp, false, opts.cpu),
                 profile: opts.profile.clone(),
                 boot: if system && !boot_given { Boot::Hxboot } else { opts.boot },
                 cmdline: match system && !starts {
@@ -1755,117 +1914,121 @@ fn main() -> ExitCode {
                 extra: opts.extra.clone(),
                 memory: opts.memory.clone(),
                 kvm: opts.kvm || (!tcg && opts.arch == Arch::X86_64 && kvm_usable()),
-                ..opts
+                ..opts.clone()
             })
         }
-        "system" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
-            arches.into_iter().try_for_each(|arch| {
-                let o = Options {
-                    arch,
-                    smp: if smp_given { opts.smp } else { 2 },
-                    boot: if boot_given { opts.boot } else { Boot::Hxboot },
-                    menu_timeout: system::MENU_TIMEOUT,
-                    iommu: opts.iommu.for_system(arch),
-                    profile: opts.profile.clone(),
-                    cmdline: format!("{} {}", userland::system_test_cmdline(), opts.cmdline)
-                        .trim()
-                        .to_string(),
-                    system: true,
-                    commands: opts.commands.clone(),
-                    extra: opts.extra.clone(),
-                    memory: match (opts.memory.as_str(), opts.ports) {
-                        ("", true) => SYSTEM_MEMORY_WITH_PORTS.to_string(),
-                        _ => opts.memory.clone(),
-                    },
-                    ..opts
-                };
-                let r = system::system(&o, root().join("target/system"));
-                match &r {
-                    Ok(()) => println!("\n== {} system: PASS ==\n", arch.name()),
-                    Err(e) => println!("\n== {} system: {e} ==\n", arch.name()),
+        "builder" => builder::command(&builder_args, &opts),
+        "installed" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                smp: if smp_given { opts.smp } else { 2 },
+                iommu: opts.iommu.for_system(arch),
+                system: true,
+                ..opts.clone()
+            };
+            let r = system::installed(&o, root().join("target/system"));
+            match &r {
+                Ok(()) => println!("\n== {} installed system: PASS ==\n", arch.name()),
+                Err(e) => println!("\n== {} installed system: {e} ==\n", arch.name()),
+            }
+            r
+        }),
+        "system" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                smp: if smp_given { opts.smp } else { 2 },
+                boot: if boot_given { opts.boot } else { Boot::Hxboot },
+                menu_timeout: system::MENU_TIMEOUT,
+                iommu: opts.iommu.for_system(arch),
+                profile: opts.profile.clone(),
+                cmdline: format!("{} {}", userland::system_test_cmdline(), opts.cmdline)
+                    .trim()
+                    .to_string(),
+                system: true,
+                commands: opts.commands.clone(),
+                extra: opts.extra.clone(),
+                memory: match (opts.memory.as_str(), opts.ports) {
+                    ("", true) => SYSTEM_MEMORY_WITH_PORTS.to_string(),
+                    _ => opts.memory.clone(),
+                },
+                ..opts.clone()
+            };
+            let r = system::system(&o, root().join("target/system"));
+            match &r {
+                Ok(()) => println!("\n== {} system: PASS ==\n", arch.name()),
+                Err(e) => println!("\n== {} system: {e} ==\n", arch.name()),
+            }
+            r
+        }),
+        "iso" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                boot: Boot::Iso(IsoStart {
+                    firmware: Firmware::Uefi,
+                    medium: Medium::Disc,
+                }),
+                profile: opts.profile.clone(),
+                cmdline: format!("{} iommu=off {}", userland::SYSTEM_CMDLINE, opts.cmdline)
+                    .trim()
+                    .to_string(),
+                menu_timeout: ISO_MENU_SECONDS,
+                system: true,
+                desktop: true,
+                commands: Vec::new(),
+                extra: Vec::new(),
+                memory: String::new(),
+                ..opts.clone()
+            };
+            build(&o, true).map(|images| {
+                if let Some(iso) = images.iso {
+                    println!("{}: {}", arch.name(), iso.display());
                 }
-                r
             })
-        }
-        "iso" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
-            arches.into_iter().try_for_each(|arch| {
-                let o = Options {
-                    arch,
-                    boot: Boot::Iso(IsoStart {
-                        firmware: Firmware::Uefi,
-                        medium: Medium::Disc,
-                    }),
-                    profile: opts.profile.clone(),
-                    cmdline: format!("{} iommu=off {}", userland::SYSTEM_CMDLINE, opts.cmdline)
-                        .trim()
-                        .to_string(),
-                    menu_timeout: ISO_MENU_SECONDS,
-                    system: true,
-                    desktop: true,
-                    commands: Vec::new(),
-                    extra: Vec::new(),
-                    memory: String::new(),
-                    ..opts
-                };
-                build(&o, true).map(|images| {
-                    if let Some(iso) = images.iso {
-                        println!("{}: {}", arch.name(), iso.display());
-                    }
-                })
-            })
-        }
-        "panic-screen" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
-            arches.into_iter().try_for_each(|arch| {
-                let o = Options {
-                    arch,
-                    smp: 1,
-                    boot: Boot::Hxboot,
-                    menu_timeout: 1,
-                    iommu: opts.iommu.resolve(arch, 1, false),
-                    profile: opts.profile.clone(),
-                    cmdline: format!("{} panic_test", opts.cmdline).trim().to_string(),
-                    commands: opts.commands.clone(),
-                    extra: opts.extra.clone(),
-                    memory: opts.memory.clone(),
-                    ..opts
-                };
-                let r = screen::panic_screen(&o, root().join("target/panic-screen"));
-                match &r {
-                    Ok(()) => println!("\n== {} panic screen: PASS ==\n", arch.name()),
-                    Err(e) => println!("\n== {} panic screen: {e} ==\n", arch.name()),
-                }
-                r
-            })
-        }
-        "boot-screen" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
-            arches.into_iter().try_for_each(|arch| {
-                let o = Options {
-                    arch,
-                    smp: 1,
-                    boot: Boot::Hxboot,
-                    menu_timeout: 1,
-                    iommu: opts.iommu.resolve(arch, 1, false),
-                    profile: opts.profile.clone(),
-                    cmdline: format!("{} {}", screen::BOOT_SCREEN_CMDLINE, opts.cmdline)
-                        .trim()
-                        .to_string(),
-                    commands: opts.commands.clone(),
-                    extra: opts.extra.clone(),
-                    memory: opts.memory.clone(),
-                    ..opts
-                };
-                let r = screen::boot_screen(&o, root().join("target/boot-screen"));
-                match &r {
-                    Ok(()) => println!("\n== {} boot screen: PASS ==\n", arch.name()),
-                    Err(e) => println!("\n== {} boot screen: {e} ==\n", arch.name()),
-                }
-                r
-            })
-        }
+        }),
+        "panic-screen" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                smp: 1,
+                boot: Boot::Hxboot,
+                menu_timeout: 1,
+                iommu: opts.iommu.resolve(arch, 1, false, opts.cpu),
+                profile: opts.profile.clone(),
+                cmdline: format!("{} panic_test", opts.cmdline).trim().to_string(),
+                commands: opts.commands.clone(),
+                extra: opts.extra.clone(),
+                memory: opts.memory.clone(),
+                ..opts.clone()
+            };
+            let r = screen::panic_screen(&o, root().join("target/panic-screen"));
+            match &r {
+                Ok(()) => println!("\n== {} panic screen: PASS ==\n", arch.name()),
+                Err(e) => println!("\n== {} panic screen: {e} ==\n", arch.name()),
+            }
+            r
+        }),
+        "boot-screen" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                smp: 1,
+                boot: Boot::Hxboot,
+                menu_timeout: 1,
+                iommu: opts.iommu.resolve(arch, 1, false, opts.cpu),
+                profile: opts.profile.clone(),
+                cmdline: format!("{} {}", screen::BOOT_SCREEN_CMDLINE, opts.cmdline)
+                    .trim()
+                    .to_string(),
+                commands: opts.commands.clone(),
+                extra: opts.extra.clone(),
+                memory: opts.memory.clone(),
+                ..opts.clone()
+            };
+            let r = screen::boot_screen(&o, root().join("target/boot-screen"));
+            match &r {
+                Ok(()) => println!("\n== {} boot screen: PASS ==\n", arch.name()),
+                Err(e) => println!("\n== {} boot screen: {e} ==\n", arch.name()),
+            }
+            r
+        }),
         "abi" => abi::check(update),
         "font" => match opts.extra.first() {
             Some(source) => font::convert(&root(), Path::new(source)),
@@ -1882,16 +2045,16 @@ fn main() -> ExitCode {
                 .first()
                 .map(PathBuf::from)
                 .unwrap_or_else(pantry::default_output);
-            pantry::build(opts.arch, opts.ports, &out).map(drop)
+            pantry::build(&opts, release::version(), &out).map(drop)
         }
+        "publish" => publish::command(&arches, &opts, publishing),
         "port" => match opts.extra.first() {
             Some(name) if foreign::known(name) => foreign::build(opts.arch, name),
             Some(name) => ports::build(opts.arch, name),
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
-        "check" => check(&if all { Arch::ALL.to_vec() } else { vec![opts.arch] }, &opts.profile),
+        "check" => check(&arches, &opts.profile),
         "test" => {
-            let arches: Vec<Arch> = if all { Arch::ALL.to_vec() } else { vec![opts.arch] };
             let runs: Vec<(u32, &str)> = if smp_given {
                 vec![(opts.smp, "")]
             } else {
@@ -1912,13 +2075,13 @@ fn main() -> ExitCode {
                         arch,
                         smp,
                         menu_timeout: 1,
-                        iommu: opts.iommu.resolve(arch, smp, true),
+                        iommu: opts.iommu.resolve(arch, smp, true, opts.cpu),
                         profile: opts.profile.clone(),
                         cmdline: with_selftest_root(&format!("{} {extra}", opts.cmdline)),
                         commands: opts.commands.clone(),
                         extra: opts.extra.clone(),
                         memory: opts.memory.clone(),
-                        ..opts
+                        ..opts.clone()
                     };
                     let clusters = if extra.is_empty() {
                         String::new()
@@ -1945,13 +2108,13 @@ fn main() -> ExitCode {
                         arch,
                         smp,
                         menu_timeout: 1,
-                        iommu: opts.iommu.resolve(arch, smp, true),
+                        iommu: opts.iommu.resolve(arch, smp, true, opts.cpu),
                         profile: opts.profile.clone(),
                         cmdline: format!("{} {}", opts.cmdline, suite.cmdline).trim().to_string(),
                         commands: opts.commands.clone(),
                         extra: opts.extra.clone(),
                         memory: opts.memory.clone(),
-                        ..opts
+                        ..opts.clone()
                     };
                     record(name, test_one(&o, Suite::User(suite)));
                 }

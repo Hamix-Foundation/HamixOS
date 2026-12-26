@@ -15,9 +15,9 @@ const BURST: usize = 16;
 const LONGEST_FRAME: usize = ETHERNET_MTU - IP_MTU + u16::MAX as usize;
 
 pub struct Switch {
-    wire: Option<Wire>,
-    mac: [u8; 6],
-    enabled: bool,
+    wires: Vec<Wire>,
+    active: Option<usize>,
+    fallback_mac: [u8; 6],
     local: VecDeque<Vec<u8>>,
     reassembler: Reassembler,
     next_ident: u32,
@@ -52,12 +52,11 @@ fn from_self(frame: &[u8], mac: [u8; 6]) -> bool {
 }
 
 impl Switch {
-    pub fn new(wire: Option<Wire>, fallback_mac: [u8; 6]) -> Self {
-        let mac = wire.as_ref().map_or(fallback_mac, Wire::station);
+    pub fn new(wires: Vec<Wire>, active: Option<usize>, fallback_mac: [u8; 6]) -> Self {
         Self {
-            enabled: wire.is_some(),
-            wire,
-            mac,
+            wires,
+            active,
+            fallback_mac,
             local: VecDeque::new(),
             reassembler: Reassembler::new(),
             next_ident: hxrt::random::u64() as u32,
@@ -65,26 +64,43 @@ impl Switch {
         }
     }
 
-    pub const fn mac(&self) -> [u8; 6] {
-        self.mac
+    pub fn mac(&self) -> [u8; 6] {
+        self.active_wire().map_or(self.fallback_mac, Wire::station)
     }
 
-    pub const fn wire(&self) -> Option<&Wire> {
-        self.wire.as_ref()
+    pub fn wires(&self) -> &[Wire] {
+        &self.wires
+    }
+
+    pub fn wire_mut(&mut self, index: usize) -> Option<&mut Wire> {
+        self.wires.get_mut(index)
+    }
+
+    pub fn active_wire(&self) -> Option<&Wire> {
+        self.wires.get(self.active?)
+    }
+
+    pub const fn active(&self) -> Option<usize> {
+        self.active
+    }
+
+    pub fn activate(&mut self, index: Option<usize>) {
+        self.active = index.filter(|&index| index < self.wires.len());
     }
 
     pub fn acknowledge(&mut self) {
-        if let Some(wire) = self.wire.as_mut() {
-            wire.acknowledge();
+        self.wires.iter_mut().for_each(Wire::acknowledge);
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> (Option<u64>, bool) {
+        let mut next = None;
+        let mut has_changed = false;
+        for wireless in self.wires.iter_mut().filter_map(Wire::wireless_mut) {
+            let deadline = wireless.tick(now_ms);
+            next = [next, deadline].into_iter().flatten().min();
+            has_changed |= wireless.take_change();
         }
-    }
-
-    pub const fn enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub const fn enable(&mut self, enabled: bool) {
-        self.enabled = enabled;
+        (next, has_changed)
     }
 
     pub fn has_local(&self) -> bool {
@@ -92,10 +108,15 @@ impl Switch {
     }
 
     fn next_from_wire(&mut self, now: Instant) -> Option<Vec<u8>> {
-        let wire = self.wire.as_mut()?;
+        let active = self.active;
+        for (index, wire) in self.wires.iter_mut().enumerate() {
+            while Some(index) != active && wire.take_frame().is_some() {}
+        }
+        let wire = self.wires.get_mut(active?)?;
+        let mac = wire.station();
         loop {
             let frame = wire.take_frame()?;
-            if !self.enabled || names_loopback(&frame) || from_self(&frame, self.mac) {
+            if names_loopback(&frame) || from_self(&frame, mac) {
                 continue;
             }
             if let Some(whole) = self.reassembler.accept(frame, now) {
@@ -105,22 +126,25 @@ impl Switch {
     }
 
     fn send<R>(&mut self, length: usize, fill: impl FnOnce(&mut [u8]) -> R) -> R {
-        let (local, local_bytes, mac, enabled) = (&mut self.local, &mut self.local_bytes, self.mac, self.enabled);
+        let mac = self.mac();
+        let mut wire = self.active.and_then(|active| self.wires.get_mut(active));
+        let is_enabled = wire.is_some();
+        let (local, local_bytes) = (&mut self.local, &mut self.local_bytes);
         let mut route = |frame: &[u8]| {
             let own = EthernetFrame::new_checked(frame).is_ok_and(|f| f.dst_addr() == EthernetAddress(mac));
             if own && local.len() < LOCAL_FRAMES {
                 *local_bytes += frame.len() as u64;
                 local.push_back(frame.to_vec());
             }
-            enabled && !own && !names_loopback(frame)
+            is_enabled && !own && !names_loopback(frame)
         };
-        if let Some(wire) = self.wire.as_mut().filter(|_| length <= ETHERNET_MTU) {
+        if let Some(wire) = wire.as_mut().filter(|_| length <= ETHERNET_MTU) {
             return wire.send(length, fill, route);
         }
         let mut frame = vec![0u8; length];
         let result = fill(&mut frame);
         if route(&frame)
-            && let Some(wire) = self.wire.as_mut()
+            && let Some(wire) = wire
         {
             self.next_ident = self.next_ident.wrapping_add(1);
             fragments::split(&frame, IP_MTU, self.next_ident, |piece| wire.send_frame(piece));
@@ -156,7 +180,8 @@ impl phy::Device for Switch {
     }
 
     fn transmit(&mut self, _: Instant) -> Option<Outgoing<'_>> {
-        let wire_ready = !self.enabled || self.wire.as_mut().is_none_or(Wire::can_send);
+        let wire = self.active.and_then(|active| self.wires.get_mut(active));
+        let wire_ready = wire.is_none_or(Wire::can_send);
         (wire_ready && self.local.len() < LOCAL_FRAMES).then_some(Outgoing(self))
     }
 

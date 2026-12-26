@@ -9,7 +9,7 @@ use hxdriver::{DeviceError, Mmio};
 use hxproto::blk::{BLOCK_BYTES, Geometry};
 use hxproto::device;
 
-use crate::disk::{Completion, Disk, Operation, settles};
+use crate::disk::{Completion, Disk, Operation, Span, settles};
 
 pub const CLASS: u32 = 0x01_06_01;
 
@@ -377,17 +377,17 @@ impl Disk for SataDisk {
         self.port.controller.completion.has_interrupt()
     }
 
-    fn transfer(&mut self, operation: Operation, first: u64, pages: &[u64]) -> bool {
+    fn transfer(&mut self, operation: Operation, first: u64, span: Span) -> bool {
         let command = match operation {
             Operation::Read => READ,
             Operation::Write => WRITE,
             Operation::Flush => FLUSH,
         };
-        if !pages.iter().all(|&page| self.port.controller.reaches(page)) {
+        if !span.pages.iter().all(|&page| self.port.controller.reaches(page)) {
             return false;
         }
         let mut at = first;
-        for part in pages.chunks(MOST_REGIONS) {
+        for part in span.pages.chunks(MOST_REGIONS) {
             let regions = part.iter().map(|&address| Region {
                 address,
                 bytes: BLOCK_BYTES,

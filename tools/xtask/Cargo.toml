@@ -13,6 +13,8 @@ hxabi = { path = "../../userland/abi" }
 hxproto = { path = "../../userland/proto" }
 hxfont = { path = "../../userland/font" }
 hxpantry = { path = "../../userland/pantry-format" }
+hxcrypt = { path = "../../userland/crypt" }
+hxwlan = { path = "../../userland/wlan", features = ["access-point"] }
 hxsign = { path = "../../userland/sign" }
 
 [lints]

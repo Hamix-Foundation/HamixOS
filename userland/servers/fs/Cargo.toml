@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+hxblk-disk = { path = "../../blkdisk" }
 hxfs-volume = { path = "../../fs" }
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }

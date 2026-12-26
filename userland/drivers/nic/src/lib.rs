@@ -2,13 +2,18 @@
 
 extern crate alloc;
 
+pub mod allwinner;
+pub mod atheros;
 mod board;
 mod buffers;
 pub mod intel;
 pub mod realtek;
 mod ring;
+pub mod wireless;
 
 use alloc::vec::Vec;
+
+use wireless::Wireless;
 
 pub use board::{Board, Fault, Memory, Signal};
 
@@ -28,6 +33,14 @@ pub trait Card {
     fn take_frame(&mut self) -> Option<Vec<u8>>;
     fn outgoing(&mut self) -> Option<&mut [u8]>;
     fn submit(&mut self, length: usize);
+
+    fn wireless(&mut self) -> Option<&mut dyn Wireless> {
+        None
+    }
+
+    fn wireless_ref(&self) -> Option<&dyn Wireless> {
+        None
+    }
 }
 
 fn is_station(address: &Station) -> bool {

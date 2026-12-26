@@ -17,11 +17,17 @@ pub enum Operation {
     Flush,
 }
 
+pub struct Span<'a> {
+    pub pages: &'a [u64],
+    #[cfg_attr(not(feature = "orangepi-zero2w"), expect(dead_code))]
+    pub bytes: &'a mut [u8],
+}
+
 pub trait Disk {
     fn kind(&self) -> &'static str;
     fn geometry(&self) -> Geometry;
     fn has_interrupt(&self) -> bool;
-    fn transfer(&mut self, operation: Operation, first: u64, pages: &[u64]) -> bool;
+    fn transfer(&mut self, operation: Operation, first: u64, span: Span) -> bool;
     fn flush(&mut self) -> bool;
 }
 

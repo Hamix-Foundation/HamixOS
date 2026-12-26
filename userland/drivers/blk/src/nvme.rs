@@ -10,7 +10,7 @@ use hxdriver::{DeviceError, Mmio};
 use hxproto::blk::{BLOCK_BYTES, Geometry};
 use hxproto::device;
 
-use crate::disk::{Completion, Disk, Operation, settles};
+use crate::disk::{Completion, Disk, Operation, Span, settles};
 
 pub const CLASS: u32 = 0x01_08_02;
 
@@ -377,7 +377,7 @@ impl Disk for Namespace {
         self.controller.borrow().completion.has_interrupt()
     }
 
-    fn transfer(&mut self, operation: Operation, first: u64, pages: &[u64]) -> bool {
+    fn transfer(&mut self, operation: Operation, first: u64, span: Span) -> bool {
         let mut controller = self.controller.borrow_mut();
         let opcode = match operation {
             Operation::Read => READ,
@@ -385,7 +385,7 @@ impl Disk for Namespace {
             Operation::Flush => FLUSH,
         };
         let mut at = first;
-        for part in pages.chunks(controller.most_pages) {
+        for part in span.pages.chunks(controller.most_pages) {
             let sector = at * self.shape.sectors_per_block;
             let sectors = part.len() as u64 * self.shape.sectors_per_block;
             let command = Command {

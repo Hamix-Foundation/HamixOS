@@ -233,6 +233,20 @@ terminal {
   font: 14px "Noto Sans Mono", monospace;
 }
 
+.login-card {
+  min-width: 340px;
+  padding: 24px;
+  gap: 10px;
+  color: var(--text);
+  background: var(--window);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-window);
+  box-shadow: 0 6px 24px var(--drop);
+}
+.login-power { gap: 8px; }
+.login-power button { icon-size: 16px; icon-color: var(--text); color: var(--text); padding: 5px 12px; }
+image.login-logo { icon-size: 28px; color: var(--accent); margin: 0 10px 0 0; }
+
 .about { padding: 24px; gap: 6px; }
 image.about-logo { icon-size: 64px; color: var(--accent); margin: 0 0 12px; }
 label.version { font-size: 20px; font-weight: 700; }
@@ -470,11 +484,11 @@ box.rows {
   box-shadow: inset 0 1px var(--rim);
   gap: 0;
 }
-box.list-row { min-height: 40px; padding: 4px 12px; gap: 8px; border-bottom: 1px solid var(--row-line); }
+box.list-row, radio.list-row { min-height: 40px; padding: 4px 12px; gap: 8px; border-bottom: 1px solid var(--row-line); }
 box.list-row label.value { color: var(--muted); }
 box.choices { padding: 6px 10px; gap: 6px; }
 box.section-head { gap: 8px; }
-list.networks { height: 180px; }
+list.networks { height: 116px; }
 item.network { min-height: 38px; padding: 0 10px; gap: 8px; }
 item.network label.value { color: var(--muted); }
 item.network:checked label.value { color: var(--selected-text); }
@@ -505,6 +519,8 @@ tooltip {
 }
 
 checkbox, radio { gap: 8px; padding: 2px 0; }
+radio.list-row { min-height: 48px; padding: 6px 12px; gap: 12px; }
+radio.list-row:hover { background: var(--row-hover); }
 checkbox indicator, radio indicator {
   width: 16px;
   height: 16px;

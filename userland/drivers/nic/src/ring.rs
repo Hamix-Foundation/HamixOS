@@ -1,5 +1,3 @@
-use core::sync::atomic::{Ordering, fence};
-
 use crate::board::{Board, Fault, Memory};
 
 pub const DESCRIPTOR_BYTES: usize = 16;
@@ -40,7 +38,7 @@ impl<M: Memory> Ring<M> {
 
     pub fn word(&self, index: usize, word: usize) -> u32 {
         let value = self.memory.read(index * DESCRIPTOR_BYTES + word * size_of::<u32>());
-        fence(Ordering::SeqCst);
+        M::settle();
         value
     }
 
@@ -49,14 +47,14 @@ impl<M: Memory> Ring<M> {
             .write(index * DESCRIPTOR_BYTES + word * size_of::<u32>(), value);
     }
 
+    pub fn publish(&self) {
+        M::settle();
+    }
+
     pub fn put_address(&self, index: usize, first_word: usize, address: u64) {
         self.put(index, first_word, address as u32);
         self.put(index, first_word + 1, (address >> 32) as u32);
     }
-}
-
-pub fn publish() {
-    fence(Ordering::SeqCst);
 }
 
 #[derive(Default)]

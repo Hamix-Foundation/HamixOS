@@ -21,6 +21,8 @@ pub use trap::{idle, return_to_user};
 
 pub fn adopt_instructions() {}
 
+pub fn publish_code(_start: usize, _bytes: usize) {}
+
 use core::arch::{asm, global_asm};
 
 use crate::drivers::ns16550::{Bus, Ns16550};
@@ -401,8 +403,6 @@ pub mod gdb {
         }
         true
     }
-
-    pub fn sync_icache(_addr: usize, _len: usize) {}
 }
 
 pub mod idle {

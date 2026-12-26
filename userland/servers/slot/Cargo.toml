@@ -1,0 +1,21 @@
+[package]
+name = "hxslot"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxslot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxblk-disk = { path = "../../blkdisk" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+hxslots = { path = "../../slots" }
+
+[lints]
+workspace = true

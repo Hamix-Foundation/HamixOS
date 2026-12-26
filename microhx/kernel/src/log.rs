@@ -75,6 +75,26 @@ pub fn write(level: Level, args: fmt::Arguments) {
     OUTPUT.give(taken);
 }
 
+fn harmless(byte: u8) -> u8 {
+    match byte {
+        b'\n' | b'\t' => byte,
+        _ if byte.is_ascii_control() => b'?',
+        _ => byte,
+    }
+}
+
+pub fn write_untrusted(bytes: &[u8]) {
+    const CHUNK: usize = 64;
+    for chunk in bytes.chunks(CHUNK) {
+        let mut filtered = [0; CHUNK];
+        filtered
+            .iter_mut()
+            .zip(chunk)
+            .for_each(|(to, &from)| *to = harmless(from));
+        write_user(&filtered[..chunk.len()], true);
+    }
+}
+
 pub fn write_user(bytes: &[u8], logged: bool) {
     let taken = OUTPUT.take();
     let r = RING.get();

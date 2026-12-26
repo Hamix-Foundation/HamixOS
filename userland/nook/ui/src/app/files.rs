@@ -13,7 +13,9 @@ use crate::icons;
 use crate::icons::Icon;
 
 const VFS: &str = "/svc/vfs";
-pub const CONFIG: &str = "/etc/nook.conf";
+const SYSTEM_CONFIG: &str = "/etc/nook.conf";
+const USER_CONFIG_DIRECTORY: &str = ".config";
+const USER_CONFIG: &str = "nook.conf";
 pub const THEMES: &str = "/usr/share/nook/themes";
 const SANS: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
 const SANS_BOLD: &str = "/usr/share/fonts/noto/NotoSans-Bold.ttf";
@@ -248,12 +250,35 @@ pub fn setting(text: &str, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty() && !v.contains('/'))
 }
 
+fn user_config_directory() -> Option<String> {
+    let home = hxrt::environment()
+        .filter_map(|entry| core::str::from_utf8(entry).ok())
+        .find_map(|entry| entry.strip_prefix("HOME="))
+        .filter(|home| home.starts_with('/'))?;
+    Some(alloc::format!("{}/{USER_CONFIG_DIRECTORY}", home.trim_end_matches('/')))
+}
+
+fn user_config() -> String {
+    user_config_directory()
+        .and_then(|directory| read_file(&alloc::format!("{directory}/{USER_CONFIG}")))
+        .unwrap_or_default()
+}
+
+pub fn read_config() -> String {
+    let system = read_file(SYSTEM_CONFIG).unwrap_or_default();
+    alloc::format!("{}\n{system}", user_config())
+}
+
 pub fn config_value(key: &str) -> Option<String> {
-    setting(&read_file(CONFIG)?, key)
+    setting(&read_config(), key)
 }
 
 pub fn save_setting(key: &str, value: &str) -> Result<(), FileError> {
-    let current = read_file(CONFIG).unwrap_or_default();
+    let directory = user_config_directory().ok_or(FileError::Open)?;
+    if !is_directory(&directory) {
+        make_dir(&directory)?;
+    }
+    let current = user_config();
     let mut lines: Vec<String> = current
         .lines()
         .filter(|l| l.split('=').next().is_none_or(|k| k.trim() != key))
@@ -262,7 +287,7 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), FileError> {
     lines.push(alloc::format!("{key} = {value}"));
     let mut text = lines.join("\n");
     text.push('\n');
-    write_file(CONFIG, text.as_bytes())
+    write_file(&alloc::format!("{directory}/{USER_CONFIG}"), text.as_bytes())
 }
 
 struct FontFiles {

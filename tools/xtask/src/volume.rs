@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::FileExt;
@@ -6,9 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxfs_volume::{BLOCK, Disk, DiskError, FsError, Identity, Kind, LABEL_BYTES, Owner, ROOT, Time, Volume};
 
+use crate::cpio::{self, Record};
 use crate::root;
 
 const MIB: u64 = 1 << 20;
+const PERMISSIONS: u32 = 0o7777;
 const RUN_MIB: u64 = 1024;
 const TEST_MIB: u64 = 64;
 const RUN_LABEL: &str = "hamixos";
@@ -20,14 +23,26 @@ const GUEST_FILES: [(&str, &[u8]); 2] = [
 ];
 const LARGE_FILE: &str = "tree/large";
 
-struct Image(File, u64);
+struct Image {
+    file: File,
+    start: u64,
+    blocks: u64,
+}
 
 impl Image {
     fn open(path: &Path) -> Result<Self, String> {
         let named = |e| format!("{}: {e}", path.display());
         let file = OpenOptions::new().read(true).write(true).open(path).map_err(named)?;
         let blocks = file.metadata().map_err(named)?.len() / BLOCK as u64;
-        Ok(Self(file, blocks))
+        Ok(Self { file, start: 0, blocks })
+    }
+
+    fn place(&self, first: u64, bytes: usize) -> Result<u64, DiskError> {
+        first
+            .checked_add((bytes / BLOCK) as u64)
+            .filter(|&end| end <= self.blocks)
+            .map(|_| self.start + first * BLOCK as u64)
+            .ok_or(DiskError::OutOfRange)
     }
 
     fn create(path: &Path, bytes: u64) -> Result<Self, String> {
@@ -42,23 +57,21 @@ impl Image {
 
 impl Disk for Image {
     fn blocks(&self) -> u64 {
-        self.1
+        self.blocks
     }
 
     fn read(&mut self, first: u64, out: &mut [u8]) -> Result<(), DiskError> {
-        self.0
-            .read_exact_at(out, first.checked_mul(BLOCK as u64).ok_or(DiskError::OutOfRange)?)
-            .map_err(|_| DiskError::Io)
+        let at = self.place(first, out.len())?;
+        self.file.read_exact_at(out, at).map_err(|_| DiskError::Io)
     }
 
     fn write(&mut self, first: u64, data: &[u8]) -> Result<(), DiskError> {
-        self.0
-            .write_all_at(data, first * BLOCK as u64)
-            .map_err(|_| DiskError::Io)
+        let at = self.place(first, data.len())?;
+        self.file.write_all_at(data, at).map_err(|_| DiskError::Io)
     }
 
     fn flush(&mut self) -> Result<(), DiskError> {
-        self.0.sync_data().map_err(|_| DiskError::Io)
+        self.file.sync_data().map_err(|_| DiskError::Io)
     }
 }
 
@@ -82,17 +95,84 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(out)
 }
 
-fn format(path: &Path, mebibytes: u64, name: &str) -> Result<Volume<Image>, String> {
+pub type Uuid = [u8; 16];
+
+pub fn new_uuid() -> Result<Uuid, String> {
+    random()
+}
+
+pub struct System<'a> {
+    pub uuid: Uuid,
+    pub records: &'a [Record<'a>],
+}
+
+pub fn install(file: File, start: u64, bytes: u64, system: &System) -> Result<(), String> {
+    let image = Image {
+        file,
+        start,
+        blocks: bytes / BLOCK as u64,
+    };
+    let identity = identity(system.uuid, RUN_LABEL)?;
+    let mut volume = Volume::format(image, identity, now()).map_err(failure)?;
+    let mut placed = BTreeMap::new();
+    for record in system.records {
+        place(&mut volume, record, &mut placed).map_err(|e| format!("{}: {}", record.name, failure(e)))?;
+    }
+    volume.commit().map_err(failure)?;
+    match volume.check().map_err(failure)?.is_clean() {
+        true => Ok(()),
+        false => Err("the new system volume is damaged".into()),
+    }
+}
+
+fn place(volume: &mut Volume<Image>, record: &Record, placed: &mut BTreeMap<u32, u64>) -> Result<(), FsError> {
+    let (parents, name) = record.name.rsplit_once('/').unwrap_or(("", record.name));
+    let dir = parents
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .try_fold(ROOT, |dir, part| volume.lookup(dir, part.as_bytes()))?;
+    let name = name.as_bytes();
+    let owner = Owner {
+        uid: record.uid,
+        gid: record.gid,
+    };
+    let mode = (record.mode & PERMISSIONS) as u16;
+    match record.mode & !PERMISSIONS {
+        cpio::DIRECTORY => volume.create(dir, name, Kind::Directory, mode, owner).map(drop),
+        cpio::SYMLINK => volume.symlink(dir, name, record.data, owner).map(drop),
+        _ => {
+            let node = match placed.get(&record.inode) {
+                Some(&node) => {
+                    volume.hard_link(dir, name, node)?;
+                    node
+                }
+                None => volume.create(dir, name, Kind::File, mode, owner)?,
+            };
+            placed.insert(record.inode, node);
+            let mut written = 0;
+            while written < record.data.len() {
+                written += volume.write(node, written as u64, &record.data[written..])?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn identity(uuid: Uuid, name: &str) -> Result<Identity, String> {
     let mut label = [0; LABEL_BYTES];
     label
         .get_mut(..name.len())
         .ok_or("the label is longer than 32 bytes")?
         .copy_from_slice(name.as_bytes());
-    let identity = Identity {
-        uuid: random()?,
+    Ok(Identity {
+        uuid,
         hash_key: random()?,
         label,
-    };
+    })
+}
+
+fn format(path: &Path, mebibytes: u64, name: &str) -> Result<Volume<Image>, String> {
+    let identity = identity(random()?, name)?;
     let bytes = mebibytes.checked_mul(MIB).ok_or("the volume is too large")?;
     Volume::format(Image::create(path, bytes)?, identity, now()).map_err(failure)
 }

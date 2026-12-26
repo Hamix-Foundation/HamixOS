@@ -1,5 +1,5 @@
 use microhx_abi::object::MAX_SLOT_RANGE;
-use microhx_abi::syscall::{REG_CPTR, REG_REPLY, REG_SYSNO};
+use microhx_abi::syscall::{REG_CPTR, REG_DEBUG_CONTROL, REG_REPLY, REG_SYSNO};
 use microhx_abi::{CapKind, Error, Label, ObjectType, Rights, Syscall};
 
 use crate::cap::lookup::{WORD_BITS, lookup_cap, lookup_exact, slot_of};
@@ -43,6 +43,9 @@ pub fn handle(t: &mut Tcb) -> ! {
     crate::trace::record_as(crate::trace::Kind::Syscall, t.tid, number);
     let call = Syscall::from_word(number).filter(|s| crate::config::DEBUG_SYSCALLS || !s.is_debug());
     match call {
+        Some(debug) if debug.needs_debug_control() && !holds_debug_control(t) => {
+            ipc::set_error(t, Error::IllegalOperation)
+        }
         Some(Syscall::Call) => {
             crate::fastpath::call(t);
             invoke(t, true, true)
@@ -59,9 +62,13 @@ pub fn handle(t: &mut Tcb) -> ! {
         Some(Syscall::Wait) => wait(t, true),
         Some(Syscall::NbWait) => wait(t, false),
         Some(Syscall::Yield) => sched::rotate(t),
-        Some(Syscall::DebugPutChar) => crate::log::write_user(&[t.ctx.reg(REG_CPTR) as u8], true),
+        Some(Syscall::DebugPutChar) => write_debug(t, &[t.ctx.reg(REG_CPTR) as u8], true),
         Some(Syscall::DebugLogRead) => log_read(t),
         Some(Syscall::DebugPutString) => put_string(t),
+        Some(Syscall::DebugConsoleRead) => match crate::console::typed() {
+            Some((count, bytes)) => ipc::set_reply(t, 0, &[count, usize::from_le_bytes(bytes)]),
+            None => ipc::set_error(t, Error::IllegalOperation),
+        },
         Some(Syscall::DebugClock) => {
             let words = [
                 crate::time::irqs(),
@@ -113,7 +120,18 @@ fn put_string(t: &mut Tcb) {
     }
     let msg = unsafe { &(*buf).msg };
     let bytes = unsafe { core::slice::from_raw_parts(msg[LOG_BYTES_OFFSET..].as_ptr() as *const u8, len) };
-    crate::log::write_user(bytes, logged);
+    write_debug(t, bytes, logged);
+}
+
+fn write_debug(t: &Tcb, bytes: &[u8], logged: bool) {
+    match holds_debug_control(t) {
+        true => crate::log::write_user(bytes, logged),
+        false => crate::log::write_untrusted(bytes),
+    }
+}
+
+fn holds_debug_control(t: &Tcb) -> bool {
+    peek(t, t.ctx.reg(REG_DEBUG_CONTROL)).is_some_and(|c| c.cap_type() == CapType::DebugControl)
 }
 
 fn log_read(t: &mut Tcb) {

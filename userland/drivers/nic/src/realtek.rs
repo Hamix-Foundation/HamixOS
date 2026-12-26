@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use crate::board::{Board, Fault, Memory, Signal};
 use crate::buffers::Buffers;
-use crate::ring::{Ring, Window, publish};
+use crate::ring::{Ring, Window};
 use crate::{Card, ETHERNET_MTU, Station, choose_station, station_of, station_words};
 
 pub const VENDOR: u16 = 0x10ec;
@@ -449,7 +449,7 @@ impl<B: Board> Realtek<B> {
             self.transmit
                 .put(index, COMMAND_WORD, descriptor_end(&self.transmit, index))
         });
-        publish();
+        self.receive.publish();
         board.write8(CONFIG_LOCK, CONFIG_UNLOCKED);
         let (low, high) = station_words(self.station);
         board.write32(STATION + 4, high);
@@ -514,7 +514,7 @@ impl<B: Board> Realtek<B> {
         let ring = &self.receive;
         ring.put(index, OPTIONS_WORD, 0);
         ring.put_address(index, ADDRESS_WORD, self.incoming.address(index));
-        publish();
+        ring.publish();
         ring.put(index, COMMAND_WORD, OWNED | descriptor_end(ring, index) | RECEIVE_ROOM);
     }
 
@@ -592,11 +592,11 @@ impl<B: Board> Card for Realtek<B> {
         self.transmit.put(index, OPTIONS_WORD, 0);
         self.transmit
             .put_address(index, ADDRESS_WORD, self.leaving.address(index));
-        publish();
+        self.transmit.publish();
         let end = descriptor_end(&self.transmit, index);
         self.transmit
             .put(index, COMMAND_WORD, OWNED | end | FIRST | LAST | padded as u32);
-        publish();
+        self.transmit.publish();
         self.window.take();
         match self.generation.is_two_and_half() {
             true => self.board.write16(DOORBELL_8125, DOORBELL_NORMAL_8125),

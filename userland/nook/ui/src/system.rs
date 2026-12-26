@@ -6,7 +6,9 @@ use core::ops::Range;
 use hxproto::Cap;
 use hxproto::audio::{self, DEVICE_PLAYBACK, FORMAT_S16, Format, Output, VOLUME_MAX};
 use hxproto::net::{
-    self, Address, FAMILY_V4, FAMILY_V6, LINK_LOOPBACK, LINK_WIRELESS, Link, PASSPHRASE_BYTES, SSID_BYTES, Station,
+    self, Address, FAILURE_NEEDS_PASSPHRASE, FAILURE_NO_ANSWER, FAILURE_NONE, FAILURE_NOT_FOUND, FAILURE_UNSUPPORTED,
+    FAILURE_WRONG_PASSPHRASE, FAMILY_V4, FAMILY_V6, LINK_LOOPBACK, LINK_WIRELESS, Link, PASSPHRASE_BYTES,
+    RADIO_CONNECTED, RADIO_JOINING, RADIO_SCANNING, RadioState, SSID_BYTES, Station,
 };
 use hxproto::vfs::IO_BYTES;
 use hxrt::ipc::Endpoint;
@@ -14,7 +16,6 @@ use hxrt::ipc::Endpoint;
 use crate::icons::{self, Icon};
 use crate::wav::{self, WavError};
 
-pub const PRIMARY_LINK: u32 = 0;
 const LINKS_MAX: u32 = 16;
 const QUIET_VOLUME: u16 = VOLUME_MAX / 3;
 const CHIME_RATE: u32 = 48_000;
@@ -142,15 +143,18 @@ impl Network {
     }
 
     pub fn link(&self) -> Option<Link> {
-        self.0
-            .link(PRIMARY_LINK)
-            .ok()
-            .flatten()
-            .filter(|link| link.kind != LINK_LOOPBACK)
+        self.primary().map(|(_, link)| link)
     }
 
     pub fn set_enabled(&self, enabled: bool) -> bool {
-        self.0.set_enabled(PRIMARY_LINK, enabled).is_ok()
+        self.primary()
+            .is_some_and(|(index, _)| self.0.set_enabled(index, enabled).is_ok())
+    }
+
+    fn primary(&self) -> Option<(u32, Link)> {
+        let links = self.links();
+        let active = links.iter().find(|(_, link)| link.enabled);
+        active.or(links.first()).copied()
     }
 }
 
@@ -174,7 +178,7 @@ impl Mode {
 pub enum Scan {
     NoAdapter,
     Failed,
-    Found(alloc::vec::Vec<Station>),
+    Started,
 }
 
 impl Network {
@@ -216,13 +220,28 @@ impl Network {
         let Some(radio) = self.radio() else {
             return Scan::NoAdapter;
         };
-        let Ok(count) = self.0.scan(radio) else {
-            return Scan::Failed;
+        match self.0.scan(radio) {
+            Ok(_) => Scan::Started,
+            Err(_) => Scan::Failed,
+        }
+    }
+
+    pub fn stations(&self) -> Vec<Station> {
+        let Some(radio) = self.radio() else {
+            return Vec::new();
         };
-        let stations = (0..count)
+        let count = self.0.stations(radio).unwrap_or(0);
+        (0..count)
             .filter_map(|position| self.0.station(radio, position).ok().flatten())
-            .collect();
-        Scan::Found(stations)
+            .collect()
+    }
+
+    pub fn radio_state(&self) -> Option<RadioState> {
+        self.0.radio(self.radio()?).ok()
+    }
+
+    pub fn leave(&self) -> bool {
+        self.radio().is_some_and(|radio| self.0.leave(radio).is_ok())
     }
 
     pub fn join(&self, ssid: &[u8], passphrase: &[u8]) -> bool {
@@ -234,6 +253,22 @@ impl Network {
             return false;
         };
         self.0.join(radio, ssid, passphrase).is_ok()
+    }
+}
+
+pub fn describe_radio(state: &RadioState) -> String {
+    let name = String::from_utf8_lossy(state.ssid.as_slice()).into_owned();
+    match (state.state, state.failure) {
+        (RADIO_CONNECTED, _) => format!("Connected to {name}"),
+        (RADIO_JOINING, _) => format!("Connecting to {name}…"),
+        (RADIO_SCANNING, _) => String::from("Searching for networks…"),
+        (_, FAILURE_NONE) => String::new(),
+        (_, FAILURE_WRONG_PASSPHRASE) => String::from("The password is wrong."),
+        (_, FAILURE_NEEDS_PASSPHRASE) => String::from("This network needs a password."),
+        (_, FAILURE_NOT_FOUND) => String::from("The network is not in range."),
+        (_, FAILURE_NO_ANSWER) => String::from("The network does not answer."),
+        (_, FAILURE_UNSUPPORTED) => String::from("The protection of this network is not supported."),
+        _ => String::from("The network refused the connection."),
     }
 }
 
@@ -288,6 +323,7 @@ pub fn describe_link(link: Option<&Link>) -> String {
     match link {
         None => String::from("No network device"),
         Some(l) if !l.enabled => String::from("Disabled"),
+        Some(l) if !l.carrier && l.kind == LINK_WIRELESS => String::from("Not connected"),
         Some(l) if !l.carrier => String::from("Cable unplugged"),
         Some(l) if !l.configured => String::from("Connecting…"),
         Some(l) => format!("Connected, {}", address_text(&l.address)),

@@ -206,6 +206,10 @@ pub const LEAST_KIND: i32 = -20;
 
 pub const LOAD_SCALE: u32 = 2048;
 
+pub const MEMORY_PLENTY: u8 = 0;
+pub const MEMORY_LOW: u8 = 1;
+pub const MEMORY_WANTED: u8 = 2;
+
 pub const MIN_MEMORY_BITS: u8 = 12;
 pub const MAX_MEMORY_BITS: u8 = 26;
 
@@ -223,7 +227,7 @@ pub fn grow_from_parent() {
 
 crate::protocol! {
     name "hxproc";
-    version (2, 15);
+    version (2, 16);
     errors {
         NotFound = 1,
         BadImage = 2,
@@ -303,6 +307,9 @@ crate::protocol! {
         78 session_terminal() -> Option<u32>;
         79 set_session_terminal(number: u32) -> ();
         80 stage_program(program: Cap) -> ();
+        81 lend_memory(size_bits: u8, id: u64, urgent: bool) -> Cap;
+        82 reclaim_memory(id: u64) -> ();
+        83 memory_state() -> u8;
         66 watch_exit(pid: u64, waiter: u64, signal: Option<Cap>) -> Option<Exit>;
     }
 }

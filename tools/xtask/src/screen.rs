@@ -317,7 +317,7 @@ pub fn boot_screen(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         memory: opts.memory.clone(),
         profile: opts.profile.clone(),
         commands: opts.commands.clone(),
-        ..*opts
+        ..opts.clone()
     };
     let image = dump_after(&mixed, &scratch, "splash", BOOT_SCREEN_MARKER)?;
     let lines = boot_lines(&image)?;

@@ -9,6 +9,9 @@ publish = false
 test = false
 bench = false
 
+[features]
+noncoherent = []
+
 [dependencies]
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }

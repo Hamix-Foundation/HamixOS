@@ -47,6 +47,15 @@ impl Remote {
         let window = Bulk::receive_shared(|index| client.window_page(index)).ok()?;
         Some(Self { client, window, root })
     }
+
+    pub fn connect_at(path: &[&[u8]]) -> Option<Self> {
+        let mut volume = Self::connect()?;
+        volume.root = path
+            .iter()
+            .try_fold(volume.root, |dir, name| volume.lookup(dir, name).ok())?;
+        volume.pin(volume.root);
+        Some(volume)
+    }
 }
 
 impl FileSystem for Remote {

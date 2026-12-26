@@ -13,9 +13,9 @@ struct Arena {
 }
 
 impl Backing for Arena {
-    fn extend(&mut self, mapped: usize, limit: usize) -> Option<usize> {
+    fn extend(&mut self, mapped: usize, limit: usize) -> usize {
         assert!(limit > mapped && limit.is_multiple_of(PAGE_SIZE));
-        (limit <= self.limit).then_some(limit)
+        if limit <= self.limit { limit } else { mapped }
     }
 
     fn map_metadata(&mut self, page: usize) -> Option<()> {

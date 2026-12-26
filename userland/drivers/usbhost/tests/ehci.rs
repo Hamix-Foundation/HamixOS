@@ -4,9 +4,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use hxhid::Pointer;
-use hxusbhost::ehci::{Board, Controller, SHARED_BYTES};
+use hxusbhost::ehci::Ehci;
 use hxusbhost::hid::Feed;
 use hxusbhost::request::UsbError;
+use hxusbhost::tree::{Board, Controller, SHARED_BYTES};
 
 const OPERATIONAL: usize = 0x20;
 const COMMAND: usize = OPERATIONAL;
@@ -117,6 +118,7 @@ struct World {
     next_feed: u32,
     log: Vec<String>,
     freed_translators: u32,
+    refuses_high_speed: bool,
 }
 
 #[derive(Clone)]
@@ -390,7 +392,7 @@ impl Board for Fake {
             STATUS => old,
             PORT => {
                 let mut kept = value & !0x2a | old & 0x2a & !value;
-                if old & 1 << 8 != 0 && value & 1 << 8 == 0 {
+                if old & 1 << 8 != 0 && value & 1 << 8 == 0 && !world.refuses_high_speed {
                     kept |= 1 << 2;
                     world.gadgets[0].is_enabled = true;
                     world.gadgets[0].address = 0;
@@ -476,12 +478,13 @@ fn machine(kinds: &[Kind]) -> Fake {
             next_feed: 0,
             log: vec![],
             freed_translators: 0,
+            refuses_high_speed: false,
         })),
         now: Rc::new(Cell::new(1)),
     }
 }
 
-fn turn(fake: &Fake, controller: &mut Controller<Fake>, times: usize) {
+fn turn(fake: &Fake, controller: &mut Controller<Ehci<Fake>>, times: usize) {
     for _ in 0..times {
         controller.collect();
         controller.service_ports();
@@ -496,7 +499,7 @@ fn send(fake: &Fake, at: usize, report: &[u8]) {
 #[test]
 fn slow_devices_behind_the_hub_work() {
     let fake = machine(&[Kind::Keyboard, Kind::Mouse]);
-    let mut controller = Controller::start(fake.clone()).unwrap();
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
     turn(&fake, &mut controller, 10);
     assert_eq!(fake.world.borrow().attached.len(), 2, "{:#?}", fake.world.borrow().log);
     for _ in 0..5 {
@@ -514,7 +517,7 @@ fn slow_devices_behind_the_hub_work() {
 #[test]
 fn a_device_can_leave_and_return() {
     let fake = machine(&[Kind::Keyboard]);
-    let mut controller = Controller::start(fake.clone()).unwrap();
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
     turn(&fake, &mut controller, 10);
     for is_attached in [false, true, false, true] {
         {
@@ -534,7 +537,7 @@ fn a_device_can_leave_and_return() {
 #[test]
 fn unplugging_the_hub_removes_everything_behind_it() {
     let fake = machine(&[Kind::Keyboard, Kind::Mouse]);
-    let mut controller = Controller::start(fake.clone()).unwrap();
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
     turn(&fake, &mut controller, 10);
     fake.world.borrow_mut().gadgets[0].is_enabled = false;
     fake.world.borrow_mut().registers[PORT / 4] = 0b10 | 1 << 12;
@@ -545,7 +548,7 @@ fn unplugging_the_hub_removes_everything_behind_it() {
 #[test]
 fn a_silent_device_does_not_stop_the_keyboard() {
     let fake = machine(&[Kind::Keyboard, Kind::Silent]);
-    let mut controller = Controller::start(fake.clone()).unwrap();
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
     turn(&fake, &mut controller, 300);
     send(&fake, 1, &[0, 0, 4, 0, 0, 0, 0, 0]);
     turn(&fake, &mut controller, 5);
@@ -560,7 +563,7 @@ fn garbage_descriptors_are_survived() {
     for noise in 0..400 {
         let fake = machine(&[Kind::Garbage, Kind::Keyboard]);
         fake.world.borrow_mut().noise = noise * 7919;
-        let mut controller = Controller::start(fake.clone()).unwrap();
+        let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
         turn(&fake, &mut controller, 300);
         send(&fake, 2, &[0, 0, 4, 0, 0, 0, 0, 0]);
         turn(&fake, &mut controller, 5);
@@ -576,5 +579,28 @@ fn garbage_descriptors_are_survived() {
 fn a_missing_controller_is_refused() {
     let fake = machine(&[]);
     fake.world.borrow_mut().registers.fill(u32::MAX);
-    assert!(Controller::start(fake).is_err());
+    assert!(Ehci::start(fake).is_err());
+}
+
+#[test]
+fn a_slow_device_goes_to_the_companion() {
+    let fake = machine(&[]);
+    fake.world.borrow_mut().refuses_high_speed = true;
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
+    turn(&fake, &mut controller, 5);
+    let world = fake.world.borrow();
+    assert!(world.registers[PORT / 4] & 1 << 13 != 0, "{:#?}", world.log);
+    assert!(world.attached.is_empty());
+}
+
+#[test]
+fn a_low_speed_device_goes_to_the_companion_without_a_reset() {
+    let fake = machine(&[]);
+    fake.world.borrow_mut().registers[PORT / 4] |= 0b01 << 10;
+    let mut controller = Controller::new(Ehci::start(fake.clone()).unwrap());
+    turn(&fake, &mut controller, 5);
+    let world = fake.world.borrow();
+    assert!(world.registers[PORT / 4] & 1 << 13 != 0, "{:#?}", world.log);
+    assert!(world.registers[PORT / 4] & 1 << 2 == 0);
+    assert!(world.attached.is_empty());
 }

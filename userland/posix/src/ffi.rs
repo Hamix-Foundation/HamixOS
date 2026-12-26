@@ -258,6 +258,25 @@ unsafe extern "C" {
     pub fn flock(fd: c_int, operation: c_int) -> c_int;
     pub fn getsid(pid: Pid) -> Pid;
     pub fn openlog(ident: *const c_char, options: c_int, facility: c_int);
+    pub fn hxseat_give(user: u32) -> c_int;
+    pub fn hxwlan_scan() -> c_int;
+    pub fn hxwlan_network(position: c_uint, out: *mut crate::wireless::NetworkRecord) -> c_int;
+    pub fn hxwlan_state(out: *mut crate::wireless::StateRecord) -> c_int;
+    pub fn hxwlan_join(name: *const c_void, length: usize, passphrase: *const c_char) -> c_int;
+    pub fn hxwlan_leave() -> c_int;
+    pub fn hxwlan_known(position: c_uint, out: *mut crate::wireless::KnownRecord) -> c_int;
+    pub fn hxwlan_remember(network: *const crate::wireless::KnownRecord) -> c_int;
+    pub fn hxwlan_forget(name: *const c_void, length: usize) -> c_int;
+    pub fn hxwlan_wait() -> c_int;
+    pub fn hxswap_usage(out: *mut crate::swap::Usage) -> c_int;
+    pub fn hxswap_room() -> i64;
+    pub fn hxswap_create(mebibytes: u64) -> c_int;
+    pub fn hxslot_active() -> c_int;
+    pub fn hxslot_switch() -> c_int;
+    pub fn hxslot_capacity(part: c_int) -> i64;
+    pub fn hxslot_read(part: c_int, out: *mut c_void, size: usize, offset: i64) -> isize;
+    pub fn hxslot_write(part: c_int, data: *const c_void, size: usize, offset: i64) -> isize;
+    pub fn hxslot_finish(part: c_int, length: i64) -> c_int;
     pub fn syslog(priority: c_int, format: *const c_char, ...);
     pub fn _exit(code: c_int) -> !;
 

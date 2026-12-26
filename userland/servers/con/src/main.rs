@@ -6,6 +6,7 @@ extern crate alloc;
 mod journal;
 mod keymap;
 mod screen;
+mod serial;
 mod stream;
 mod terminal;
 
@@ -30,6 +31,7 @@ use terminal::Terminal;
 
 hxrt::main!(main);
 
+const DEBUG_CONTROL: &str = "/cap/debug";
 const DEVICES: &str = device::CONSOLE;
 const GPU: &str = "/svc/gpu";
 const INPUT: &str = "/svc/input";
@@ -397,6 +399,9 @@ fn main() -> i32 {
         println!("hxcon: needs {SERVICE}");
         return 1;
     };
+    if let Some(control) = hxrt::lookup(DEBUG_CONTROL) {
+        sys::debug::set_control(control);
+    }
     let screen = open_screen();
     let (columns, rows) = screen
         .as_ref()
@@ -438,6 +443,10 @@ fn main() -> i32 {
     let (reader, shown) = (typed.clone(), display.clone());
     if let Err(e) = thread::spawn(move || keyboard(reader, shown)) {
         println!("hxcon: cannot start the keyboard thread: {e:?}");
+    }
+    let (reader, shown) = (typed.clone(), display.clone());
+    if let Err(e) = thread::spawn(move || serial::follow(&reader, &shown)) {
+        println!("hxcon: cannot start the serial thread: {e:?}");
     }
     let stream = match stream::start(display.clone(), typed.clone()) {
         Ok(cap) => cap,

@@ -4,6 +4,9 @@
 extern crate alloc;
 
 mod messages;
+mod radio;
+#[cfg(feature = "radio-model")]
+mod radio_model;
 mod service;
 mod stack;
 mod switch;
@@ -43,11 +46,11 @@ fn main() -> i32 {
         println!("hxnet: cannot create a notification");
         return 1;
     };
-    let wire = wire::find(&devices, signal);
-    if wire.is_none() {
+    let wires = wire::find(&devices, signal);
+    if wires.is_empty() {
         println!("hxnet: no network device, only lo0");
     }
-    let polled = wire.as_ref().is_some_and(wire::Wire::is_polled);
+    let polled = wires.iter().any(wire::Wire::is_polled);
     let Ok(timer) = Timer::new(signal) else {
         println!("hxnet: cannot create a timer");
         return 1;
@@ -56,8 +59,9 @@ fn main() -> i32 {
         println!("hxnet: cannot poll the device");
         return 1;
     }
-    let switch = Switch::new(wire, wire::fallback_station());
-    let Ok(net) = Mutex::new(Net::new(switch, Endpoint(service), hxrt::random::u64())) else {
+    let active = wire::with_carrier(&wires);
+    let switch = Switch::new(wires, active, wire::fallback_station());
+    let Ok(net) = Mutex::new(Net::new(switch, Endpoint(service))) else {
         println!("hxnet: cannot create a lock");
         return 1;
     };

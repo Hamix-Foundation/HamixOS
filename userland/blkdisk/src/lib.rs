@@ -1,3 +1,7 @@
+#![no_std]
+
+extern crate alloc;
+
 use alloc::sync::Arc;
 
 use hxfs_volume::partition::Range;

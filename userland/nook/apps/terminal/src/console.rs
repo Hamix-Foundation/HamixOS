@@ -237,7 +237,7 @@ impl Console<'_> {
                     metrics,
                     origin: (area.x, area.y),
                 };
-                painter.paint(term, image, focused, rows);
+                painter.paint(term, image, focused, rows.clone());
             })
             .map(drop)
     }
@@ -261,6 +261,9 @@ impl Console<'_> {
                 key_bytes(key, self.term.application_cursor(), &mut bytes);
                 self.term.scroll_view(-(self.term.view() as i32));
                 self.send(&bytes);
+                if key == Key::Enter && self.window.connection().invite_anyone().is_err() {
+                    println!("nook-terminal: a started program opens in the background");
+                }
             }
         }
     }

@@ -1,0 +1,12 @@
+pub const SYSTEM_CONTROL: u32 = 0x0300_0000;
+pub const CLOCKS: u32 = 0x0300_1000;
+pub const EFUSES: u32 = 0x0300_6000;
+pub const PULSES: u32 = 0x0300_a000;
+pub const PINS: u32 = 0x0300_b000;
+pub const SMHC0: u32 = 0x0402_0000;
+pub const EMAC1: u32 = 0x0503_0000;
+pub const DISPLAY_ENGINE: u32 = 0x0100_0000;
+pub const HDMI: u32 = 0x0600_0000;
+pub const TIMING_ROUTER: u32 = 0x0651_0000;
+pub const TIMING: u32 = 0x0651_5000;
+pub const CONTROL_BLOCKS: [u32; 5] = [SYSTEM_CONTROL, CLOCKS, EFUSES, PULSES, PINS];

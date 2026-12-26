@@ -264,7 +264,7 @@ fn write_memory(addr: usize, data: &[u8]) -> bool {
         let p = translate(addr + i).unwrap();
         unsafe { p.write_volatile(b) };
     }
-    hw::sync_icache(addr, data.len());
+    crate::arch::publish_code(addr, data.len());
     true
 }
 

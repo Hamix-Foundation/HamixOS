@@ -72,6 +72,7 @@ pub struct BootInfo {
     pub extra: usize,
     pub extra_size: usize,
     pub platform_control: CPtr,
+    pub debug_control: CPtr,
 }
 
 const _: () = assert!(core::mem::size_of::<BootInfo>() <= 4096);

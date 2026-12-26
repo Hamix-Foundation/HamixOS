@@ -11,8 +11,12 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+orangepi-zero2w = ["dep:hxsunxi", "hxdriver/noncoherent"]
+
 [dependencies]
 hxdriver = { path = "../lib" }
+hxsunxi = { path = "../sunxi", optional = true }
 hxhid = { path = "../hid" }
 hxusbhost = { path = "../usbhost" }
 hxproto = { path = "../../proto" }

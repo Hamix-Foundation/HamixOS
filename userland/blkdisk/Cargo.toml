@@ -1,0 +1,18 @@
+[package]
+name = "hxblk-disk"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+hxfs-volume = { path = "../fs" }
+hxproto = { path = "../proto" }
+hxrt = { path = "../rt" }
+
+[lints]
+workspace = true

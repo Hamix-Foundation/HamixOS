@@ -1,0 +1,17 @@
+[package]
+name = "hxpager"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+hxproto = { path = "../proto" }
+hxrt = { path = "../rt" }
+
+[lints]
+workspace = true

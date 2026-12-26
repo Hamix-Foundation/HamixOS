@@ -9,7 +9,7 @@ const BIN_SCAN: usize = 16;
 const WORD_BITS: usize = u64::BITS as usize;
 
 pub trait Backing {
-    fn extend(&mut self, mapped: usize, limit: usize) -> Option<usize>;
+    fn extend(&mut self, mapped: usize, limit: usize) -> usize;
     fn map_metadata(&mut self, page: usize) -> Option<()>;
 }
 
@@ -130,7 +130,10 @@ impl<B: Backing> Heap<B> {
             .filter(|&limit| limit <= self.end)?;
         self.describe_to(top)?;
         if limit > self.mapped {
-            self.mapped = self.backing.extend(self.mapped, limit)?;
+            self.mapped = self.backing.extend(self.mapped, limit);
+            if limit > self.mapped {
+                return None;
+            }
         }
         self.top = top;
         Some(first)

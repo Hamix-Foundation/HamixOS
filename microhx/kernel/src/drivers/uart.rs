@@ -1,5 +1,7 @@
 use super::ns16550::Ns16550;
 use super::pl011::Pl011;
+#[cfg(feature = "orangepi-zero2w")]
+use super::usb_serial::UsbSerial;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Device {
@@ -14,6 +16,8 @@ pub enum Uart {
     None,
     Ns16550(Ns16550, bool),
     Pl011(Pl011),
+    #[cfg(feature = "orangepi-zero2w")]
+    Usb(UsbSerial),
     #[cfg(target_arch = "riscv64")]
     Sbi,
 }
@@ -24,6 +28,8 @@ impl Uart {
             Self::None => {}
             Self::Ns16550(u, program_baud) => u.init(*program_baud),
             Self::Pl011(u) => u.init(),
+            #[cfg(feature = "orangepi-zero2w")]
+            Self::Usb(_) => {}
             #[cfg(target_arch = "riscv64")]
             Self::Sbi => {}
         }
@@ -34,6 +40,8 @@ impl Uart {
             Self::None => {}
             Self::Ns16550(u, _) => u.putc(c),
             Self::Pl011(u) => u.putc(c),
+            #[cfg(feature = "orangepi-zero2w")]
+            Self::Usb(u) => u.putc(c),
             #[cfg(target_arch = "riscv64")]
             Self::Sbi => crate::arch::sbi::console_putchar(c),
         }
@@ -69,11 +77,23 @@ impl Uart {
         }
     }
 
+    pub fn is_connected(&self) -> bool {
+        match self {
+            Self::Ns16550(u, _) => u.is_connected(),
+            Self::Pl011(_) => true,
+            #[cfg(feature = "orangepi-zero2w")]
+            Self::Usb(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn getc(&self) -> Option<u8> {
         match self {
             Self::None => None,
             Self::Ns16550(u, _) => u.getc(),
             Self::Pl011(u) => u.getc(),
+            #[cfg(feature = "orangepi-zero2w")]
+            Self::Usb(u) => u.getc(),
             #[cfg(target_arch = "riscv64")]
             Self::Sbi => None,
         }
@@ -81,6 +101,10 @@ impl Uart {
 }
 
 pub fn from_fdt(fdt: &crate::boot::fdt::Fdt) -> Option<Uart> {
+    #[cfg(feature = "orangepi-zero2w")]
+    if let Some(port) = UsbSerial::left_by_firmware(fdt) {
+        return Some(Uart::Usb(port));
+    }
     const PL011: &[&str] = &["arm,pl011", "arm,primecell"];
     const NS16550: &[&str] = &[
         "ns16550a",

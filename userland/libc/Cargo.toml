@@ -14,9 +14,11 @@ bench = false
 hxcrypt = { path = "../crypt" }
 hxmath = { path = "../math" }
 hxmem = { path = "../mem" }
+hxpager = { path = "../pager" }
 hxproto = { path = "../proto" }
 hxregex = { path = "../regex" }
 hxrt = { path = "../rt" }
+hxzone = { path = "../zone" }
 
 [lints]
 workspace = true

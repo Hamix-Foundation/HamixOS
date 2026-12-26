@@ -87,7 +87,8 @@ fn describe(unit: &Unit, now: u64) -> String {
 impl Init {
     fn spawn(&mut self, index: usize) -> Option<u64> {
         let service = &self.supervisor.units[index].service;
-        let (path, args) = service.argv.split_first()?;
+        let launch = service.launch();
+        let (path, args) = launch.split_first()?;
         let joined = args.join("\0");
         let spawned = Bytes::<PATH_BYTES>::from_slice(path.as_bytes())
             .zip(Bytes::<ARGS_BYTES>::from_slice(joined.as_bytes()))

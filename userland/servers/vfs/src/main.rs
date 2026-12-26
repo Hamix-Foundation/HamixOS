@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod access;
+mod base;
 mod changes;
 mod clock;
 mod config;
@@ -41,8 +42,9 @@ use hxproto::vfs::{MountOptions, Service};
 use hxrt::ipc::Endpoint;
 use hxrt::println;
 
+use base::Base;
 use changes::Changes;
-use config::Config;
+use config::{Config, Root};
 use counter::Counters;
 use devfs::DevFs;
 use fifo::Fifos;
@@ -75,20 +77,51 @@ const DEV: &[u8] = b"/dev";
 const SHM: &[u8] = b"/dev/shm";
 const PTS: &[u8] = b"/dev/pts";
 const VOLUME: &[u8] = b"/mnt";
+const BASE_DIRECTORIES: [&[u8]; 2] = [b"/bin", b"/usr"];
+const LOCAL: &[u8] = b"/usr/local";
 const UNRELEASED: i32 = 2;
 
-fn mount(config: &Config, registry: &Registry) -> Result<(Namespace, Devices), &'static str> {
+fn read_initrd() -> Result<Box<dyn FileSystem>, &'static str> {
     let files = hxrt::lookup(INITRD).ok_or("no /svc/initrd in the namespace")?;
     let files = initrd::Client::connect(Endpoint(files)).map_err(|_| "cannot reach /svc/initrd")?;
-    let root = InitFs::load(files).map_err(|_| "cannot read the initrd")?;
-    let base: Box<dyn FileSystem> = match config.overlay_bytes {
-        Some(bytes) => {
+    let files = InitFs::load(files).map_err(|_| "cannot read the initrd")?;
+    Ok(Box::new(files))
+}
+
+fn open_root(config: &Config) -> Result<Box<dyn FileSystem>, &'static str> {
+    match config.root {
+        Root::Initrd => read_initrd(),
+        Root::Overlay(bytes) => {
             let upper = TmpFs::new(bytes, config.overlay_files, ROOT_MODE).map_err(|_| "cannot create the overlay")?;
-            Box::new(UnionFs::new(Box::new(root), upper).map_err(|_| "cannot layer the root")?)
+            let layered = UnionFs::new(read_initrd()?, upper).map_err(|_| "cannot layer the root")?;
+            Ok(Box::new(layered))
         }
-        None => Box::new(root),
-    };
-    let mut namespace = Namespace::new(base);
+        Root::Volume => {
+            let volume = Remote::connect().ok_or("the system volume is missing or damaged")?;
+            Ok(Box::new(volume))
+        }
+    }
+}
+
+fn mount_base(namespace: &mut Namespace, version: &[u8]) -> Result<(), &'static str> {
+    let local = Remote::connect_at(&[b"usr", b"local"]).ok_or("the volume has no /usr/local")?;
+    for point in BASE_DIRECTORIES {
+        let directory = Base::open(version, &point[1..]).ok_or("the system version of this start is missing")?;
+        namespace
+            .mount(point, Box::new(directory), MountOptions::default())
+            .map_err(|_| "cannot mount the system version")?;
+    }
+    namespace
+        .mount(LOCAL, Box::new(local), MountOptions::NO_SET_ID)
+        .map(drop)
+        .map_err(|_| "cannot mount /usr/local")
+}
+
+fn mount(config: &Config, registry: &Registry) -> Result<(Namespace, Devices), &'static str> {
+    let mut namespace = Namespace::new(open_root(config)?);
+    if let Some(version) = &config.base {
+        mount_base(&mut namespace, version.as_slice())?;
+    }
     let tmp = TmpFs::new(config.tmp_bytes, config.tmp_files, TMP_MODE).map_err(|_| "cannot create /tmp")?;
     namespace
         .mount(TMP, Box::new(tmp), MountOptions::NO_SET_ID)
@@ -103,7 +136,9 @@ fn mount(config: &Config, registry: &Registry) -> Result<(Namespace, Devices), &
     namespace
         .mount(SHM, Box::new(shm), MountOptions::NO_PROGRAMS)
         .map_err(|_| "cannot mount /dev/shm")?;
-    if let Some(volume) = Remote::connect() {
+    if config.root != Root::Volume
+        && let Some(volume) = Remote::connect()
+    {
         namespace
             .mount(VOLUME, Box::new(volume), MountOptions::NO_SET_ID)
             .map_err(|_| "cannot mount /mnt")?;

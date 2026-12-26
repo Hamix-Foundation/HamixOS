@@ -198,8 +198,12 @@ mod image {
         let text_offset = u64_at(file, 8).ok_or(Error::Kernel("header"))?;
         let image_size = u64_at(file, 16).ok_or(Error::Kernel("header"))?;
         let image_size = if image_size == 0 { file.len() as u64 } else { image_size };
-        if image_size < file.len() as u64 || image_size > MAX_KERNEL || text_offset >= ALIGN as u64 {
+        if image_size > MAX_KERNEL || text_offset >= ALIGN as u64 {
             return Err(Error::Kernel("kernel image size is out of range"));
+        }
+        let (code, padding) = file.split_at(file.len().min(image_size as usize));
+        if padding.iter().any(|&byte| byte != 0) {
+            return Err(Error::Kernel("kernel file is longer than its header says"));
         }
         if !text_offset.is_multiple_of(PAGE as u64) {
             return Err(Error::Kernel("kernel text offset is not page aligned"));
@@ -209,7 +213,7 @@ mod image {
         let image = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, platform::pages_for(size) * PAGE) };
         image.fill(0);
         let start = text_offset as usize;
-        image[start..start + file.len()].copy_from_slice(file);
+        image[start..start + code.len()].copy_from_slice(code);
         Ok(Kernel {
             entry: base + text_offset,
             base,

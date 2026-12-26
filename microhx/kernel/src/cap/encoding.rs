@@ -30,6 +30,7 @@ pub enum CapType {
     GuestSpace = 24,
     PlatformControl = 25,
     Timer = 26,
+    DebugControl = 27,
 }
 
 const TYPE_BITS: u64 = 5;
@@ -127,6 +128,7 @@ impl Cap {
             24 => CapType::GuestSpace,
             25 => CapType::PlatformControl,
             26 => CapType::Timer,
+            27 => CapType::DebugControl,
             _ => CapType::Null,
         }
     }
@@ -229,6 +231,13 @@ impl Cap {
     pub fn platform_control() -> Cap {
         Cap {
             w0: CapType::PlatformControl as u64,
+            w1: 0,
+        }
+    }
+
+    pub fn debug_control() -> Cap {
+        Cap {
+            w0: CapType::DebugControl as u64,
             w1: 0,
         }
     }
@@ -565,6 +574,7 @@ impl Cap {
                 | CapType::IoSpaceControl
                 | CapType::IoDevice
                 | CapType::PlatformControl
+                | CapType::DebugControl
         )
     }
 
@@ -588,6 +598,7 @@ impl Cap {
             CapType::AsidControl => matches!(other.cap_type(), CapType::AsidControl | CapType::AsidPool),
             CapType::DomainSet => other.cap_type() == CapType::DomainSet,
             CapType::PlatformControl => other.cap_type() == CapType::PlatformControl,
+            CapType::DebugControl => other.cap_type() == CapType::DebugControl,
             CapType::IoSpaceControl => matches!(other.cap_type(), CapType::IoSpaceControl | CapType::IoDevice),
             CapType::IoDevice => other.cap_type() == CapType::IoDevice && other.io_device_id() == self.io_device_id(),
             CapType::Null => false,

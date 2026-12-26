@@ -2,17 +2,23 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use hxdriver::dma::Block;
+use hxdriver::dma::{self, Block};
 use hxdriver::pci::{self, Function};
 use hxdriver::wake::Interrupt;
 use hxdriver::{DeviceError, Mmio, virtio};
+#[cfg(feature = "orangepi-zero2w")]
+use hxnic::allwinner::{self, Allwinner, Identity};
+use hxnic::atheros::{self, Atheros};
 use hxnic::intel::{self, Intel};
 use hxnic::realtek::{self, Realtek};
+use hxnic::wireless::{Wireless, WirelessCard};
 use hxnic::{Board, Card, ETHERNET_MTU, Fault, Memory, Signal, Station};
 use hxproto::device::Client;
 use hxrt::ipc::Notification;
 use hxrt::println;
 
+#[cfg(feature = "radio-model")]
+use crate::radio_model::RadioModel;
 use crate::virtio_net::{NETWORK, NO_VECTOR, VirtioNet};
 
 const MSIX_VECTOR: u16 = 0;
@@ -50,6 +56,10 @@ impl Memory for Slab {
 
     fn bytes_mut(&mut self, at: usize, length: usize) -> &mut [u8] {
         self.0.bytes_mut(at, length)
+    }
+
+    fn settle() {
+        dma::barrier();
     }
 }
 
@@ -104,6 +114,9 @@ enum Kind {
     Virtio,
     Intel,
     Realtek,
+    Atheros,
+    #[cfg(feature = "orangepi-zero2w")]
+    Allwinner,
 }
 
 fn kind_of(function: &Function) -> Option<Kind> {
@@ -111,7 +124,18 @@ fn kind_of(function: &Function) -> Option<Kind> {
         (virtio::VENDOR, device) if NETWORK.contains(&device) => Some(Kind::Virtio),
         (intel::VENDOR, device) if intel::Family::of(device).is_some() => Some(Kind::Intel),
         (realtek::VENDOR, device) if realtek::is_supported(device) => Some(Kind::Realtek),
+        (atheros::VENDOR, device) if atheros::is_supported(device) => Some(Kind::Atheros),
+        #[cfg(feature = "orangepi-zero2w")]
+        (hxsunxi::onboard::VENDOR, hxsunxi::onboard::ETHERNET) => Some(Kind::Allwinner),
         _ => None,
+    }
+}
+
+#[cfg(feature = "orangepi-zero2w")]
+fn onboard_identity(function: &Function) -> Identity {
+    Identity {
+        station: core::array::from_fn(|i| function.read(hxsunxi::onboard::STATION + i)),
+        calibration: function.read(hxsunxi::onboard::CALIBRATION),
     }
 }
 
@@ -133,7 +157,10 @@ pub struct Wire {
 
 impl Wire {
     fn open(devices: &Client, function: &Function, kind: Kind, signal: Notification) -> Result<Self, DeviceError> {
-        let interrupt = Interrupt::of(devices, function, signal)?;
+        let interrupt = match kind {
+            Kind::Atheros => None,
+            _ => Interrupt::of(devices, function, signal)?,
+        };
         let has_table = function.capabilities().any(|(id, _)| id == MSIX_CAPABILITY);
         let how = match (&interrupt, has_table) {
             (None, _) => Signal::Polled,
@@ -145,7 +172,10 @@ impl Wire {
         let card: Box<dyn Card + Send> = match kind {
             Kind::Virtio => {
                 let vector = if interrupt.is_some() { MSIX_VECTOR } else { NO_VECTOR };
-                Box::new(VirtioNet::open(devices, function, vector, fallback)?)
+                let card = VirtioNet::open(devices, function, vector, fallback)?;
+                #[cfg(feature = "radio-model")]
+                let card = WirelessCard::new(RadioModel::new(card), hxrt::random::fill);
+                Box::new(card)
             }
             Kind::Intel => {
                 let board = registers(devices, function, intel::REGISTER_BYTES)?;
@@ -154,6 +184,16 @@ impl Wire {
             Kind::Realtek => {
                 let board = registers(devices, function, realtek::register_bytes(device))?;
                 Box::new(Realtek::open(board, device, how, fallback).map_err(device_error)?)
+            }
+            Kind::Atheros => {
+                let board = registers(devices, function, atheros::REGISTER_BYTES)?;
+                let antenna = Atheros::open(board, fallback).map_err(device_error)?;
+                Box::new(WirelessCard::new(antenna, hxrt::random::fill))
+            }
+            #[cfg(feature = "orangepi-zero2w")]
+            Kind::Allwinner => {
+                let board = registers(devices, function, allwinner::REGISTER_BYTES)?;
+                Box::new(Allwinner::open(board, onboard_identity(function)).map_err(device_error)?)
             }
         };
         Ok(Self {
@@ -175,6 +215,14 @@ impl Wire {
 
     pub fn carrier(&self) -> bool {
         self.card.carrier()
+    }
+
+    pub fn wireless(&self) -> Option<&dyn Wireless> {
+        self.card.wireless_ref()
+    }
+
+    pub fn wireless_mut(&mut self) -> Option<&mut dyn Wireless> {
+        self.card.wireless()
     }
 
     pub fn acknowledge(&mut self) {
@@ -242,19 +290,23 @@ fn announce(function: &Function, wire: &Wire) {
     );
 }
 
-fn with_carrier(wires: &[Wire]) -> usize {
+pub fn with_carrier(wires: &[Wire]) -> Option<usize> {
+    if wires.len() < 2 {
+        return (!wires.is_empty()).then_some(0);
+    }
     for _ in 0..CARRIER_POLLS {
         if let Some(live) = wires.iter().position(Wire::carrier) {
-            return live;
+            return Some(live);
         }
         if hxrt::time::sleep_ns(CARRIER_INTERVAL_NS).is_err() {
             break;
         }
     }
-    0
+    let radio = wires.iter().position(|wire| wire.wireless().is_some());
+    radio.or(Some(0))
 }
 
-pub fn find(devices: &Client, signal: Notification) -> Option<Wire> {
+pub fn find(devices: &Client, signal: Notification) -> Vec<Wire> {
     let functions = pci::find_all(devices, |f| kind_of(f).is_some()).unwrap_or_default();
     let mut wires = Vec::new();
     for function in &functions {
@@ -270,12 +322,5 @@ pub fn find(devices: &Client, signal: Notification) -> Option<Wire> {
             }
         }
     }
-    match wires.len() {
-        0 => None,
-        1 => wires.pop(),
-        _ => {
-            let chosen = with_carrier(&wires);
-            Some(wires.swap_remove(chosen))
-        }
-    }
+    wires
 }

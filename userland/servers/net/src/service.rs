@@ -1,14 +1,23 @@
 use alloc::sync::Arc;
 
 use hxproto::net::{
-    Address, Conversation, Error, HOST_BYTES, Link, PASSPHRASE_BYTES, Resolved, SSID_BYTES, Server, Station,
+    Address, Conversation, Error, HOST_BYTES, KnownNetwork, Link, PASSPHRASE_BYTES, RadioState, Resolved, SSID_BYTES,
+    Server, Station,
 };
 use hxproto::vfs::{IO_BYTES, Stat, Status, Time};
 use hxproto::{Bytes, Caller, Cap, role};
 use hxrt::ipc::Notification;
 use hxrt::sync::Mutex;
 
+use crate::radio;
 use crate::stack::{HANDLE_BADGE, Net};
+
+fn may_configure(caller: &Caller) -> Result<(), Error> {
+    match caller.badge & HANDLE_BADGE == 0 && role::is_operator(caller.badge) {
+        true => Ok(()),
+        false => Err(Error::NotPermitted),
+    }
+}
 
 pub struct Service {
     pub net: Arc<Mutex<Net>>,
@@ -102,7 +111,8 @@ impl Server for Service {
     }
 
     fn socket(&mut self, caller: &Caller, kind: u8, family: u8) -> Result<Cap, Error> {
-        self.net.lock().open(kind, family, role::is_superuser(caller.badge))
+        let (superuser, user) = (role::is_superuser(caller.badge), role::user_of(caller.badge));
+        self.net.lock().open(kind, family, superuser, user)
     }
 
     fn bind_to(&mut self, caller: &Caller, address: Address) -> Result<(), Error> {
@@ -154,9 +164,7 @@ impl Server for Service {
     }
 
     fn set_enabled(&mut self, caller: &Caller, index: u32, enabled: bool) -> Result<(), Error> {
-        if caller.badge & HANDLE_BADGE != 0 || !role::is_operator(caller.badge) {
-            return Err(Error::NotPermitted);
-        }
+        may_configure(caller)?;
         self.with(|n| n.set_enabled(index, enabled))
     }
 
@@ -176,15 +184,73 @@ impl Server for Service {
         self.net.lock().option(caller.badge, name)
     }
 
-    fn scan(&mut self, _: &Caller, index: u32) -> Result<u32, Error> {
-        Err(self.net.lock().no_radio(index))
+    fn scan(&mut self, caller: &Caller, index: u32) -> Result<u32, Error> {
+        may_configure(caller)?;
+        self.with(|n| {
+            let radio = n.radio(index)?;
+            radio.scan();
+            Ok(radio.networks().len() as u32)
+        })
     }
 
-    fn station(&mut self, _: &Caller, index: u32, _: u32) -> Result<Option<Station>, Error> {
-        Err(self.net.lock().no_radio(index))
+    fn stations(&mut self, _: &Caller, index: u32) -> Result<u32, Error> {
+        Ok(self.net.lock().radio(index)?.networks().len() as u32)
     }
 
-    fn join(&mut self, _: &Caller, index: u32, _: Bytes<SSID_BYTES>, _: Bytes<PASSPHRASE_BYTES>) -> Result<(), Error> {
-        Err(self.net.lock().no_radio(index))
+    fn station(&mut self, _: &Caller, index: u32, position: u32) -> Result<Option<Station>, Error> {
+        let networks = self.net.lock().radio(index)?.networks();
+        Ok(networks.get(position as usize).map(radio::station_of))
+    }
+
+    fn join(
+        &mut self,
+        caller: &Caller,
+        index: u32,
+        ssid: Bytes<SSID_BYTES>,
+        passphrase: Bytes<PASSPHRASE_BYTES>,
+    ) -> Result<(), Error> {
+        may_configure(caller)?;
+        if ssid.as_slice().is_empty() {
+            return Err(Error::Invalid);
+        }
+        self.with(|n| {
+            let joined = n.radio(index)?.join(ssid.as_slice(), passphrase.as_slice());
+            joined.map_err(|_| Error::Invalid)?;
+            n.set_enabled(index, true)
+        })
+    }
+
+    fn leave(&mut self, caller: &Caller, index: u32) -> Result<(), Error> {
+        may_configure(caller)?;
+        self.with(|n| n.radio(index).map(|radio| radio.leave()))
+    }
+
+    fn radio(&mut self, _: &Caller, index: u32) -> Result<RadioState, Error> {
+        Ok(radio::state_of(&self.net.lock().radio(index)?.condition()))
+    }
+
+    fn known(&mut self, caller: &Caller, index: u32, position: u32) -> Result<Option<KnownNetwork>, Error> {
+        if !role::is_superuser(caller.badge) || caller.badge & HANDLE_BADGE != 0 {
+            return Err(Error::NotPermitted);
+        }
+        let mut net = self.net.lock();
+        let known = net.radio(index)?.known().get(position as usize);
+        Ok(known.map(radio::stored))
+    }
+
+    fn remember(&mut self, caller: &Caller, index: u32, network: KnownNetwork) -> Result<(), Error> {
+        if !role::is_superuser(caller.badge) || caller.badge & HANDLE_BADGE != 0 {
+            return Err(Error::NotPermitted);
+        }
+        let known = radio::restored(&network).ok_or(Error::Invalid)?;
+        self.with(|n| n.radio(index).map(|radio| radio.remember(known)))
+    }
+
+    fn forget(&mut self, caller: &Caller, index: u32, ssid: Bytes<SSID_BYTES>) -> Result<(), Error> {
+        may_configure(caller)?;
+        self.with(|n| match n.radio(index)?.forget(ssid.as_slice()) {
+            true => Ok(()),
+            false => Err(Error::NotFound),
+        })
     }
 }

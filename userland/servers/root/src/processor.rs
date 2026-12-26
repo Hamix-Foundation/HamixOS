@@ -17,6 +17,11 @@ const ARM_CORES: [(&str, &str); 12] = [
     ("arm,neoverse-v1", "ARM Neoverse V1"),
     ("arm,max", "ARMv8 (QEMU max)"),
 ];
+#[cfg(target_arch = "aarch64")]
+const ARM_CHIPS: [(&str, &str); 2] = [
+    ("allwinner,sun50i-h616", "Allwinner H616"),
+    ("allwinner,sun50i-h618", "Allwinner H618"),
+];
 #[cfg(target_arch = "riscv64")]
 const RISCV_BASE: &str = "rv64";
 #[cfg(target_arch = "riscv64")]
@@ -72,7 +77,14 @@ fn first_cpu<'a>(tree: &Fdt<'a>) -> Option<microhx_boot::fdt::Node<'a>> {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn arm_model(tree: &Fdt) -> Option<String> {
+fn arm_chip(tree: &Fdt) -> Option<&'static str> {
+    let compatible = tree.find_path("/")?.prop("compatible")?;
+    let known = ARM_CHIPS.iter().find(|(c, _)| compatible.strings().any(|s| s == *c));
+    known.map(|(_, name)| *name)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn arm_core(tree: &Fdt) -> Option<String> {
     let cpu = first_cpu(tree)?;
     let compatible = cpu.prop("compatible")?;
     let first = compatible.strings().next()?;
@@ -82,6 +94,15 @@ fn arm_model(tree: &Fdt) -> Option<String> {
             None => alloc::format!("ARMv8 ({first})"),
         },
     )
+}
+
+#[cfg(target_arch = "aarch64")]
+fn arm_model(tree: &Fdt) -> Option<String> {
+    let core = arm_core(tree)?;
+    Some(match arm_chip(tree) {
+        Some(chip) => alloc::format!("{chip} ({core})"),
+        None => core,
+    })
 }
 
 #[cfg(target_arch = "riscv64")]

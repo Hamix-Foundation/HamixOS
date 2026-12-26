@@ -17,9 +17,13 @@ path = "probe/main.rs"
 test = false
 bench = false
 
+[features]
+orangepi-zero2w = ["dep:hxsunxi"]
+
 [dependencies]
 hxdriver = { path = "../../drivers/lib" }
 hxproto = { path = "../../proto" }
+hxsunxi = { path = "../../drivers/sunxi", optional = true }
 hxrt = { path = "../../rt" }
 
 [lints]

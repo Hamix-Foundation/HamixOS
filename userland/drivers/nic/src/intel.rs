@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use crate::board::{Board, Fault, Signal};
 use crate::buffers::Buffers;
-use crate::ring::{ENTRIES, RING_BYTES, Ring, Window, publish};
+use crate::ring::{ENTRIES, RING_BYTES, Ring, Window};
 use crate::{Card, ETHERNET_MTU, Station, choose_station, station_of, station_words};
 
 pub const VENDOR: u16 = 0x8086;
@@ -301,7 +301,7 @@ impl<B: Board> Intel<B> {
         board.write32(RAH0, high | STATION_VALID);
         self.place(TRANSMIT, &self.transmit)?;
         (0..self.receive.entries()).for_each(|index| self.offer(index));
-        publish();
+        self.receive.publish();
         if self.family.is_advanced() {
             board.write32(RECEIVE + RING_SPLIT, SPLIT_ONE_BUFFER_2K);
         }
@@ -452,7 +452,7 @@ impl<B: Board> Card for Intel<B> {
                 false => None,
             };
             self.offer(index);
-            publish();
+            self.receive.publish();
             self.board.write32(RECEIVE + RING_TAIL, index as u32);
             self.next = self.receive.after(index);
             if frame.is_some() {
@@ -481,7 +481,7 @@ impl<B: Board> Card for Intel<B> {
         self.transmit.put_address(index, 0, self.leaving.address(index));
         self.transmit.put(index, STATUS_WORD, payload);
         self.transmit.put(index, LENGTH_WORD, command);
-        publish();
+        self.transmit.publish();
         self.window.take();
         self.board
             .write32(TRANSMIT + RING_TAIL, self.transmit.after(index) as u32);

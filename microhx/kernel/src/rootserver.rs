@@ -331,6 +331,7 @@ pub fn create(params: &BootParams) {
     cte::insert_original(Cap::asid_control(), b.slot(SLOT_ASID_CONTROL));
     cte::insert_original(Cap::domain_set(), b.slot(SLOT_DOMAIN_SET));
     let platform_control = b.push(Cap::platform_control());
+    let debug_control = b.push(Cap::debug_control());
     if crate::arch::ioport::SUPPORTED {
         crate::arch::ioport::reserve_kernel();
         cte::insert_original(Cap::io_port_control(), b.slot(SLOT_IO_PORT_CONTROL));
@@ -373,6 +374,9 @@ pub fn create(params: &BootParams) {
                     let dst = phys_ptr::<u8>(pa + (file_lo - va));
                     unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
                 }
+            }
+            if exec {
+                crate::arch::publish_code(phys_to_virt(pa), PAGE_SIZE);
             }
             b.map_page(va, pa, write, exec);
             va += PAGE_SIZE;
@@ -484,6 +488,7 @@ pub fn create(params: &BootParams) {
     info.extra = extra_va;
     info.extra_size = extra_len;
     info.platform_control = platform_control;
+    info.debug_control = debug_control;
     for (c, slot) in info.cpu_cluster.iter_mut().enumerate().take(crate::smp::count()) {
         *slot = crate::cluster::of_cpu(c) as u8;
     }

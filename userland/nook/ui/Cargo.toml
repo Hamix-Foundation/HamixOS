@@ -10,6 +10,7 @@ name = "nook_ui"
 bench = false
 
 [dependencies]
+hxzone = { path = "../../zone" }
 hxdraw = { path = "../../draw" }
 hxfont = { path = "../../font" }
 hxkeymap = { path = "../../keymap" }

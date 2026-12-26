@@ -10,4 +10,4 @@ pub use files::*;
 pub use menu::{Action, Choice, Menu, MenuItem, PopupMenu, shortcut_label};
 pub use themes::*;
 pub use timer::Timer;
-pub use window::{AppWindow, Frame, Published, Sides};
+pub use window::{ACCEPTED, AppWindow, Frame, Prompt, Published, Sides};

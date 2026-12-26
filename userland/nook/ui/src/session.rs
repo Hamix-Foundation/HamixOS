@@ -7,7 +7,8 @@ use hxproto::{Bytes, Cap, vfs};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::sys::abi::CPtr;
 
-use crate::app::{read_file, vfs_root};
+use crate::app::{config_value, read_file, vfs_root};
+use crate::zones::{ZONE_KEY, Zone};
 
 const PASSWD: &str = "/etc/passwd";
 const DEFAULT_SHELL: &str = "/bin/hxsh";
@@ -15,6 +16,7 @@ const ROOT_PATH: &str = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin";
 const USER_PATH: &str = "/bin:/usr/bin:/usr/local/bin";
 const RUNTIME_BASE: &str = "/tmp/runtime-";
 const RUNTIME_MODE: u16 = 0o700;
+const RUNTIME_VARIABLE: &str = "XDG_RUNTIME_DIR";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -50,7 +52,20 @@ pub struct Launch<'a> {
 
 pub struct Child {
     pub pid: u64,
-    lent: Option<vfs::Client>,
+    lent: Vec<vfs::Client>,
+}
+
+impl Child {
+    pub fn lend(&mut self, stream: vfs::Client) {
+        self.lent.push(stream);
+    }
+}
+
+fn variable(name: &str) -> Option<String> {
+    hxrt::environment().find_map(|entry| {
+        let (key, value) = core::str::from_utf8(entry).ok()?.split_once('=')?;
+        (key == name && !value.is_empty()).then(|| String::from(value))
+    })
 }
 
 fn account_line(line: &str, uid: u32) -> Option<Account> {
@@ -83,6 +98,15 @@ pub struct Session {
     proc: proc::Client,
 }
 
+pub fn processor_name() -> Option<String> {
+    let system = proc::Client::connect(Endpoint(hxrt::start_info()?.parent))
+        .ok()?
+        .system()
+        .ok()?;
+    let name = String::from_utf8_lossy(system.model.as_slice());
+    (!name.trim().is_empty()).then(|| name.trim().into())
+}
+
 impl Session {
     pub fn connect() -> Option<Self> {
         let proc = proc::Client::connect(Endpoint(hxrt::start_info()?.parent)).ok()?;
@@ -98,16 +122,21 @@ impl Session {
 
     pub fn runtime_dir(&self) -> Option<String> {
         let uid = self.proc.credentials().ok()?.uid;
-        Some(format!("{RUNTIME_BASE}{uid}"))
+        let root = vfs_root()?;
+        let assigned = variable(RUNTIME_VARIABLE).filter(|path| root.is_private_directory(path, uid));
+        Some(assigned.unwrap_or_else(|| format!("{RUNTIME_BASE}{uid}")))
     }
 
     pub fn prepare_runtime(&self) -> Option<String> {
         let path = self.runtime_dir()?;
         let wire = Bytes::<{ vfs::PATH_BYTES }>::from_slice(path.as_bytes())?;
-        match vfs_root()?.make_dir(wire, RUNTIME_MODE) {
-            Ok(()) | Err(vfs::Error::Exists) => Some(path),
-            Err(_) => None,
+        let root = vfs_root()?;
+        match root.make_dir(wire, RUNTIME_MODE) {
+            Ok(()) | Err(vfs::Error::Exists) => {}
+            Err(_) => return None,
         }
+        let uid = self.proc.credentials().ok()?.uid;
+        root.is_private_directory(&path, uid).then_some(path)
     }
 
     pub fn environment(&self, overrides: &[(&str, &str)]) -> Vec<String> {
@@ -129,7 +158,10 @@ impl Session {
         };
         set(&mut environment, "PATH", path, false);
         if let Some(runtime) = self.runtime_dir() {
-            set(&mut environment, "XDG_RUNTIME_DIR", &runtime, false);
+            set(&mut environment, RUNTIME_VARIABLE, &runtime, true);
+        }
+        if let Some(zone) = config_value(ZONE_KEY).as_deref().and_then(Zone::named) {
+            set(&mut environment, "TZ", zone.rules, true);
         }
         set(&mut environment, "WAYLAND_DISPLAY", Self::WAYLAND_DISPLAY, false);
         for (key, value) in overrides {
@@ -164,7 +196,10 @@ impl Session {
         let stdio = launch.stdio.map(|s| s.map(Cap::Slot));
         let argc = launch.argv.len() as u32;
         match self.proc.launch(stdio, SAME_GROUP, argc) {
-            Ok(pid) => Ok(Child { pid, lent: directory }),
+            Ok(pid) => Ok(Child {
+                pid,
+                lent: directory.into_iter().collect(),
+            }),
             Err(e) => {
                 if let Some(d) = directory {
                     let _ = d.release();
@@ -183,7 +218,7 @@ impl Session {
         while let Ok(Some(exit)) = self.proc.wait(ANY_CHILD) {
             if let Some(i) = children.iter().position(|c| c.pid == exit.pid) {
                 let child = children.swap_remove(i);
-                if let Some(lent) = child.lent {
+                for lent in child.lent {
                     let _ = lent.release();
                 }
             }

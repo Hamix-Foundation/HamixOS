@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hxproto::net::{LINK_WIRELESS, Link, SECURITY_OPEN, Station};
+use hxproto::net::{LINK_WIRELESS, Link, RADIO_SCANNING, SECURITY_OPEN, SECURITY_UNSUPPORTED, Station};
 use hxrt::println;
 use nook_ui::app::{config_value, save_setting};
 use nook_ui::system::{self, Mode, Network, Scan};
@@ -20,6 +20,9 @@ const MODES: [(Mode, &str, &str); 3] = [
 ];
 const NO_ADAPTER: &str = "No wireless adapter was found. Wi-Fi needs a supported adapter; this computer has none.";
 const SCAN_FAILED: &str = "The wireless adapter could not search for networks.";
+const JOIN_FAILED: &str = "Could not connect. A password has 8 to 63 characters.";
+const LEAVE_FAILED: &str = "Could not disconnect.";
+const QUALITY_STEP: u8 = 10;
 const NOTHING_FOUND: &str = "No wireless networks are in range.";
 const OFF_TEXT: &str = "Networking is off. Programs cannot reach other computers until you choose Wi-Fi or Ethernet.";
 
@@ -45,6 +48,9 @@ struct Wireless {
     passphrase: NodeId,
     connect: NodeId,
     chosen: Option<Station>,
+    trouble: &'static str,
+    count: Option<usize>,
+    has_moved: bool,
 }
 
 pub struct NetworkPage {
@@ -112,6 +118,9 @@ fn build_wireless(ui: &mut Ui, page: NodeId) -> Wireless {
         passphrase,
         connect,
         chosen: None,
+        trouble: "",
+        count: None,
+        has_moved: false,
     }
 }
 
@@ -163,6 +172,9 @@ impl NetworkPage {
     pub fn refresh(&mut self, ui: &mut Ui) {
         let mode = self.mode();
         let link = self.primary();
+        if mode == Mode::Wireless {
+            self.show_wireless(ui);
+        }
         let state = (mode, link);
         if self.shown == Some(state) {
             return;
@@ -210,35 +222,58 @@ impl NetworkPage {
             return;
         };
         let w = &mut self.wireless;
-        ui.remove_children(w.list);
-        w.stations.clear();
         w.chosen = None;
         ui.set_hidden(w.join, true);
-        let message = match network.scan() {
+        w.trouble = match network.scan() {
             Scan::NoAdapter => NO_ADAPTER,
             Scan::Failed => SCAN_FAILED,
-            Scan::Found(stations) if stations.is_empty() => NOTHING_FOUND,
-            Scan::Found(stations) => {
-                for station in stations {
-                    let item = ui.add(w.list, Spec::item("").row().class("network"));
-                    ui.add(item, Spec::label(&system::station_name(&station)).grow(1));
-                    let lock = if station.security == SECURITY_OPEN {
-                        "Open"
-                    } else {
-                        "Secured"
-                    };
-                    let state = if station.connected { "Connected · " } else { "" };
-                    let detail = format!("{state}{lock} · signal {}%", station.quality);
-                    ui.add(item, Spec::label(&detail).class("value"));
-                    w.stations.push((item, station));
-                }
-                ""
-            }
+            Scan::Started => "",
+        };
+        w.count = None;
+        self.show_wireless(ui);
+    }
+
+    fn show_wireless(&mut self, ui: &mut Ui) {
+        let Some(network) = &self.network else {
+            return;
+        };
+        let stations = network.stations();
+        let state = network.radio_state().unwrap_or_default();
+        let w = &mut self.wireless;
+        let described = system::describe_radio(&state);
+        let message = match (w.trouble, described.as_str()) {
+            ("", "") if stations.is_empty() => NOTHING_FOUND,
+            ("", described) => described,
+            (trouble, _) => trouble,
         };
         ui.set_text(w.message, message);
         ui.set_hidden(w.message, message.is_empty());
-        ui.set_hidden(w.list, w.stations.is_empty());
-        println!("nook-settings: wi-fi search found {} networks", w.stations.len());
+        ui.set_hidden(w.list, stations.is_empty());
+        if state.state != RADIO_SCANNING && w.count != Some(stations.len()) {
+            w.count = Some(stations.len());
+            println!("nook-settings: wi-fi search found {} networks", stations.len());
+        }
+        let look = |s: &Station| (s.ssid, s.security, s.connected, s.quality / QUALITY_STEP);
+        let is_same = stations.iter().map(look).eq(w.stations.iter().map(|(_, s)| look(s)));
+        if is_same {
+            return;
+        }
+        w.has_moved = true;
+        ui.remove_children(w.list);
+        w.stations.clear();
+        for station in stations {
+            let item = ui.add(w.list, Spec::item("").row().class("network"));
+            ui.add(item, Spec::label(&system::station_name(&station)).grow(1));
+            let lock = match station.security {
+                SECURITY_OPEN => "Open",
+                SECURITY_UNSUPPORTED => "Not supported",
+                _ => "Secured",
+            };
+            let state = if station.connected { "Connected · " } else { "" };
+            let detail = format!("{state}{lock} · signal {}%", station.quality);
+            ui.add(item, Spec::label(&detail).class("value"));
+            w.stations.push((item, station));
+        }
     }
 
     fn choose(&mut self, ui: &mut Ui, item: NodeId) -> bool {
@@ -248,27 +283,57 @@ impl NetworkPage {
         };
         w.chosen = Some(station);
         let name = system::station_name(&station);
-        ui.set_text(w.join_title, &format!("Join “{name}”"));
-        ui.set_hidden(w.passphrase, station.security == SECURITY_OPEN);
+        let (title, action) = match (station.connected, station.security) {
+            (true, _) => (format!("Connected to “{name}”"), "Disconnect"),
+            (_, SECURITY_UNSUPPORTED) => (format!("The protection of “{name}” is not supported"), ""),
+            _ => (format!("Join “{name}”"), "Connect"),
+        };
+        let needs_passphrase = !station.connected && !action.is_empty() && station.security != SECURITY_OPEN;
+        ui.set_text(w.join_title, &title);
+        ui.set_text(w.connect, action);
+        ui.set_hidden(w.connect, action.is_empty());
+        ui.set_hidden(w.passphrase, !needs_passphrase);
         ui.set_hidden(w.join, false);
+        w.has_moved = true;
+        if needs_passphrase {
+            ui.focus(w.passphrase);
+        }
+        println!("nook-settings: chose {name}");
         true
     }
 
-    fn join(&mut self, ui: &mut Ui) {
+    fn act(&mut self, ui: &mut Ui) {
         let (Some(network), Some(station)) = (&self.network, self.wireless.chosen) else {
+            return;
+        };
+        if !station.connected {
+            return self.join(ui, station);
+        }
+        let left = network.leave();
+        self.wireless.trouble = if left { "" } else { LEAVE_FAILED };
+        ui.set_hidden(self.wireless.join, left);
+        if left {
+            self.wireless.chosen = None;
+        }
+        println!("nook-settings: left {}: {left}", system::station_name(&station));
+        self.show_wireless(ui);
+    }
+
+    fn join(&mut self, ui: &mut Ui, station: Station) {
+        let Some(network) = &self.network else {
             return;
         };
         let passphrase = String::from(ui.text(self.wireless.passphrase));
         let joined = network.join(station.ssid.as_slice(), passphrase.as_bytes());
         let name = system::station_name(&station);
-        let message = match joined {
-            true => format!("Connecting to {name}…"),
-            false => format!("Could not join {name}."),
-        };
-        ui.set_text(self.wireless.message, &message);
-        ui.set_hidden(self.wireless.message, false);
+        self.wireless.trouble = if joined { "" } else { JOIN_FAILED };
         ui.set_text(self.wireless.passphrase, "");
+        ui.set_hidden(self.wireless.join, joined);
+        if joined {
+            self.wireless.chosen = None;
+        }
         println!("nook-settings: join {name}: {joined}");
+        self.show_wireless(ui);
     }
 
     fn set_mode(&mut self, ui: &mut Ui, mode: Mode) {
@@ -290,8 +355,19 @@ impl NetworkPage {
         self.refresh(ui);
     }
 
-    pub fn mode_buttons(&self) -> &[(NodeId, Mode)] {
-        &self.modes
+    pub fn spots(&self) -> Vec<(String, NodeId)> {
+        let modes = self
+            .modes
+            .iter()
+            .map(|&(radio, mode)| (format!("mode {mode:?}"), radio));
+        let stations = self.wireless.stations.iter();
+        let networks = stations.map(|(item, station)| (format!("network {}", system::station_name(station)), *item));
+        let action = (self.wireless.chosen.is_some()).then(|| (String::from("network action"), self.wireless.connect));
+        modes.chain(networks).chain(action).collect()
+    }
+
+    pub fn take_change(&mut self) -> bool {
+        core::mem::take(&mut self.wireless.has_moved)
     }
 
     pub fn respond(&mut self, ui: &mut Ui, response: Response) -> bool {
@@ -308,11 +384,11 @@ impl NetworkPage {
                 true
             }
             Response::Clicked(id) if id == self.wireless.connect => {
-                self.join(ui);
+                self.act(ui);
                 true
             }
             Response::Activated(id) if id == self.wireless.passphrase => {
-                self.join(ui);
+                self.act(ui);
                 true
             }
             Response::Selected(id) | Response::Clicked(id) => self.choose(ui, id),

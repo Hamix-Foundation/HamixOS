@@ -7,7 +7,7 @@ use hxrt::fault::{Fault, Kind};
 use hxrt::ipc::Endpoint;
 use hxrt::signal::main_tcb;
 use hxrt::sys::abi::object::redirect::SP_BELOW;
-use hxrt::sys::abi::{CPtr, Rights};
+use hxrt::sys::abi::{CPtr, Error, Rights};
 use hxrt::sys::invoke::{tcb_redirect, tcb_resume, tcb_suspend, tcb_write_registers};
 use hxrt::{space, thread};
 
@@ -33,6 +33,7 @@ struct Watched {
     thread: PthreadT,
     tcb: CPtr,
     route: CPtr,
+    paged: Option<CPtr>,
     mask: &'static AtomicU64,
     alternate: &'static Region,
 }
@@ -66,15 +67,38 @@ impl Watched {
             return Err(Errno(ENOMEM));
         }
         self.route = route;
+        self.route_through_pager();
         Ok(())
+    }
+
+    fn route_through_pager(&mut self) {
+        if self.route == 0 {
+            return;
+        }
+        if self.paged.is_none() {
+            self.paged = hxrt::paging::route(self.tcb, self.route);
+        }
+        if let Some(paged) = self.paged {
+            let _ = space::route_faults(self.tcb, paged);
+        }
     }
 
     fn disarm(&mut self) {
         if self.route != 0 {
-            let _ = space::route_faults(self.tcb, space::fault_endpoint());
+            let _ = space::route_faults(self.tcb, thread::default_route(self.tcb));
             let _ = space::destroy(core::mem::take(&mut self.route));
+            if let Some(paged) = self.paged.take() {
+                let _ = space::destroy(paged);
+            }
         }
     }
+}
+
+pub(crate) fn route_through_pager() -> Result<(), Error> {
+    THREADS.with(|threads| {
+        threads.iter_mut().for_each(Watched::route_through_pager);
+        thread::route_all_through_pager(|tcb| threads.iter().any(|t| t.tcb == tcb && t.route != 0))
+    })
 }
 
 pub(super) fn watch(mask: &'static AtomicU64, alternate: &'static Region, endpoint: CPtr) {
@@ -82,6 +106,7 @@ pub(super) fn watch(mask: &'static AtomicU64, alternate: &'static Region, endpoi
         thread: crate::pthread::current(),
         tcb: thread::current_tcb(),
         route: 0,
+        paged: None,
         mask,
         alternate,
     };
@@ -125,6 +150,7 @@ pub(super) fn catch_all(endpoint: CPtr, mask: &'static AtomicU64, alternate: &'s
                 thread: 0,
                 tcb: main,
                 route: 0,
+                paged: None,
                 mask,
                 alternate,
             });
@@ -142,6 +168,9 @@ pub(super) fn forget_all() {
         if watched.route != 0 {
             let _ = space::destroy(watched.route);
         }
+        if let Some(paged) = watched.paged {
+            let _ = space::destroy(paged);
+        }
     }
 }
 
@@ -156,10 +185,10 @@ fn code_of(kind: Kind) -> c_int {
     }
 }
 
-fn give_up(watched: &Watched) {
+fn fault_again(watched: &Watched, reroute: fn(&mut Watched)) {
     THREADS.with(|threads| {
         if let Some(t) = threads.iter_mut().find(|t| t.tcb == watched.tcb) {
-            t.disarm();
+            reroute(t);
         }
     });
     if tcb_suspend(watched.tcb).is_ok() {
@@ -171,11 +200,14 @@ pub(super) fn caught(tcb: CPtr, fault: Fault) {
     let Some(watched) = THREADS.with(|threads| threads.iter().find(|t| t.tcb == tcb).copied()) else {
         return;
     };
+    if crate::swapping::is_worth_a_retry(tcb, &fault) {
+        return fault_again(&watched, Watched::route_through_pager);
+    }
     let number = of_fault(fault.kind);
     let handler = ACTIONS.get(number).handler;
     let blocked = watched.mask.load(Ordering::Acquire) & bit(number) != 0;
     if blocked || matches!(handler, SIG_DFL | SIG_IGN) || deliver(&watched, number, fault).is_none() {
-        give_up(&watched);
+        fault_again(&watched, Watched::disarm);
     }
 }
 

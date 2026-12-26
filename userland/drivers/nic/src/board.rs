@@ -1,3 +1,5 @@
+use core::sync::atomic::{Ordering, fence};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Unsupported,
@@ -18,6 +20,10 @@ pub trait Memory {
     fn write(&self, at: usize, value: u32);
     fn copy_out(&self, at: usize, out: &mut [u8]);
     fn bytes_mut(&mut self, at: usize, length: usize) -> &mut [u8];
+
+    fn settle() {
+        fence(Ordering::SeqCst);
+    }
 }
 
 pub trait Board {

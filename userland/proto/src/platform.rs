@@ -1,4 +1,4 @@
-use crate::Cap;
+use crate::{Bytes, Cap};
 
 crate::structure! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,13 +51,14 @@ pub const CLIENT_INTERRUPTS: usize = 64;
 pub const CLIENT_PORT_RANGES: usize = 16;
 pub const CLIENT_IO_DEVICES: usize = 256;
 pub const ISA_INTERRUPTS: u8 = 16;
+pub const BOARD_BYTES: usize = 64;
 pub const RTC_CMOS: u8 = 1;
 pub const RTC_PL031: u8 = 2;
 pub const RTC_GOLDFISH: u8 = 3;
 
 crate::protocol! {
     name "hxplatform";
-    version (1, 5);
+    version (1, 6);
     errors {
         Absent = 1,
         NotDevice = 2,
@@ -77,5 +78,6 @@ crate::protocol! {
         23 splash() -> u8;
         24 isa_interrupt(line: u8) -> Cap;
         25 io_device(requester: u16) -> Cap;
+        26 board() -> Bytes<BOARD_BYTES>;
     }
 }

@@ -8,12 +8,12 @@ use hxgpu::{Buffer, Canvas, Pool};
 use hxproto::holder::Holder;
 use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, PointerEvent};
 use hxproto::window::{
-    APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE, CURSOR_DEFAULT, ENTER,
-    Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LEAVE,
-    MAX_EDGE, MAX_SESSIONS, MAX_SURFACES, MOTION, Point, RELATIVE, Server, Size, TITLE_MAX, TOPLEVEL_FOCUSED,
+    ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE, CURSOR_DEFAULT,
+    ENTER, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL,
+    LEAVE, MAX_EDGE, MAX_SESSIONS, MAX_SURFACES, MOTION, Point, RELATIVE, Server, Size, TITLE_MAX, TOPLEVEL_FOCUSED,
     TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
 };
-use hxproto::{Bytes, Caller, Cap, gpu};
+use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::println;
 use hxrt::space;
@@ -31,6 +31,7 @@ const SESSION_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::
 const DARKEN_NS: u64 = 450_000_000;
 const REVEAL_NS: u64 = 550_000_000;
 const OPAQUE: u32 = 255;
+const INVITATION_NS: u64 = 10_000_000_000;
 
 fn eased(elapsed: u64, span: u64) -> u32 {
     let t = elapsed.min(span) * 1024 / span.max(1);
@@ -52,7 +53,19 @@ fn phase(elapsed: u64) -> Phase {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guest {
+    Process(usize),
+    Anyone,
+}
+
+struct Invitation {
+    guest: Guest,
+    until: u64,
+}
+
 struct Session {
+    lobby: usize,
     holder: Holder,
     events: VecDeque<Event>,
     watcher: Option<Notification>,
@@ -139,6 +152,8 @@ pub struct Display {
     transition: Option<u64>,
     animator: Notification,
     clipboard: Vec<u8>,
+    seat: Option<u32>,
+    invitation: Option<Invitation>,
     manager: Option<u32>,
     outline: Option<(u32, Rect)>,
     confined: Option<(u32, u8)>,
@@ -192,6 +207,8 @@ impl Display {
             transition: None,
             animator,
             clipboard: Vec::new(),
+            seat: None,
+            invitation: None,
             confined: None,
             raw: (mode.width as i32 / 2, mode.height as i32 / 2),
         })
@@ -426,6 +443,9 @@ impl Display {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
+        if key.action != hxproto::input::RELEASED {
+            self.invitation.take_if(|i| i.guest == Guest::Anyone);
+        }
         if let Some(focus) = self.focus {
             self.send(focus, KEY, key.code, u32::from(key.action));
         }
@@ -525,7 +545,84 @@ impl Display {
             .ok_or(Error::NoSurface)
     }
 
-    fn open_session(&mut self) -> Result<Cap, Error> {
+    fn admits(&self, lobby: usize) -> bool {
+        role::is_superuser(lobby) || self.seat.is_some_and(|seat| role::user_of(lobby) == Some(seat))
+    }
+
+    fn assign_seat(&mut self, lobby: usize, user: u32) -> Result<(), Error> {
+        if !role::is_superuser(lobby) || self.sessions.contains_key(&lobby) {
+            return Err(Error::NotPermitted);
+        }
+        if self.seat.replace(user) != Some(user) {
+            self.clipboard.clear();
+            let ended: Vec<usize> = self
+                .sessions
+                .iter()
+                .filter(|(_, session)| !self.admits(session.lobby))
+                .map(|(&badge, _)| badge)
+                .collect();
+            ended.into_iter().for_each(|badge| self.end_session(badge));
+            println!("hxdisplay: the seat belongs to user {user}");
+        }
+        Ok(())
+    }
+
+    fn focus_owner(&self) -> Option<usize> {
+        self.owner_of(self.focus)
+    }
+
+    fn owner_of(&self, surface: Option<u32>) -> Option<usize> {
+        self.surfaces.get(&surface?).map(|s| s.owner)
+    }
+
+    fn invite(&mut self, badge: usize, process: u64) -> Result<(), Error> {
+        self.session(badge)?;
+        if self.focus_owner() != Some(badge) {
+            return Err(Error::NotFocused);
+        }
+        self.invitation = Some(Invitation {
+            guest: match process {
+                ANYONE => Guest::Anyone,
+                process => Guest::Process(role::process_tag(process)),
+            },
+            until: hxrt::time::monotonic_ns() + INVITATION_NS,
+        });
+        Ok(())
+    }
+
+    fn is_invited(&self, badge: usize) -> bool {
+        let process = self.sessions.get(&badge).and_then(|s| role::process_of(s.lobby));
+        self.invitation.as_ref().is_some_and(|i| {
+            let is_guest = i.guest == Guest::Anyone || process.map(Guest::Process) == Some(i.guest);
+            is_guest && hxrt::time::monotonic_ns() < i.until
+        })
+    }
+
+    fn accept_invitation(&mut self, badge: usize) -> bool {
+        let accepted = self.is_invited(badge);
+        if accepted {
+            self.invitation = None;
+        }
+        accepted
+    }
+
+    fn may_take_focus(&mut self, badge: usize) -> bool {
+        let Some(holder) = self.focus_owner() else {
+            return true;
+        };
+        holder == badge || self.manager_session() == Some(holder) || self.accept_invitation(badge)
+    }
+
+    fn may_cover(&self, badge: usize, layer: u8) -> bool {
+        matches!(layer, LAYER_BACKGROUND | LAYER_NORMAL)
+            || [self.manager_session(), self.focus_owner(), self.owner_of(self.hover)].contains(&Some(badge))
+            || self.is_invited(badge)
+    }
+
+    fn open_session(&mut self, lobby: usize) -> Result<Cap, Error> {
+        if self.sessions.contains_key(&lobby) || !self.admits(lobby) {
+            return Err(Error::NotPermitted);
+        }
         if self.sessions.len() >= MAX_SESSIONS {
             self.end_abandoned();
         }
@@ -538,6 +635,7 @@ impl Display {
         self.sessions.insert(
             badge,
             Session {
+                lobby,
                 holder: Holder::new(cap.0),
                 events: VecDeque::new(),
                 watcher: None,
@@ -610,6 +708,15 @@ impl Display {
     }
 
     fn show(&mut self, badge: usize, surface: u32, visible: bool) -> Result<(), Error> {
+        let layer = self.owned(badge, surface)?.layer;
+        if visible && !self.may_cover(badge, layer) {
+            return Err(Error::NotFocused);
+        }
+        let focusable = visible && self.may_take_focus(badge);
+        self.set_visible(badge, surface, visible, focusable)
+    }
+
+    fn set_visible(&mut self, badge: usize, surface: u32, visible: bool, focusable: bool) -> Result<(), Error> {
         let shown = self.owned(badge, surface)?;
         let area = shown.area();
         let listed = !shown.title.is_empty();
@@ -625,7 +732,7 @@ impl Display {
                     LAYER_BACKGROUND => self.focus.is_none(),
                     _ => true,
                 };
-                if takes_focus {
+                if takes_focus && focusable {
                     self.set_focus(Some(surface));
                 }
             }
@@ -700,6 +807,10 @@ impl Display {
         if !matches!(layer, LAYER_BACKGROUND | LAYER_NORMAL | LAYER_PANEL | LAYER_OVERLAY) {
             return Err(Error::BadLayer);
         }
+        self.owned(badge, surface)?;
+        if self.stack.contains(&surface) && !self.may_cover(badge, layer) {
+            return Err(Error::NotFocused);
+        }
         self.owned(badge, surface)?.layer = layer;
         if self.stack.contains(&surface) {
             self.raise(surface);
@@ -732,6 +843,9 @@ impl Display {
     }
 
     fn clip_write(&mut self, badge: usize, offset: u32, data: &[u8], last: bool) -> Result<(), Error> {
+        if self.focus_owner() != Some(badge) {
+            return Err(Error::NotFocused);
+        }
         let session = self.session(badge)?;
         if offset == 0 {
             session.clip_draft.clear();
@@ -753,8 +867,7 @@ impl Display {
     }
 
     fn clip_read(&self, badge: usize, offset: u32) -> Result<Bytes<CLIP_CHUNK>, Error> {
-        let focused = self.focus.and_then(|f| self.surfaces.get(&f)).map(|s| s.owner);
-        if focused != Some(badge) {
+        if self.focus_owner() != Some(badge) {
             return Err(Error::NotFocused);
         }
         let start = (offset as usize).min(self.clipboard.len());
@@ -923,7 +1036,7 @@ impl Display {
         let owner = self.surfaces.get(&surface).map(|s| s.owner).ok_or(Error::NoSurface)?;
         match self.active_toplevel() == Some(surface) {
             true => self.minimize(owner, surface),
-            false => self.show(owner, surface, true),
+            false => self.set_visible(owner, surface, true, true),
         }
     }
 }
@@ -931,8 +1044,16 @@ impl Display {
 pub struct Windows(pub Arc<Mutex<Display>>);
 
 impl Server for Windows {
-    fn session(&mut self, _: &Caller) -> Result<Cap, Error> {
-        self.0.lock().open_session()
+    fn session(&mut self, caller: &Caller) -> Result<Cap, Error> {
+        self.0.lock().open_session(caller.badge)
+    }
+
+    fn seat(&mut self, caller: &Caller, user: u32) -> Result<(), Error> {
+        self.0.lock().assign_seat(caller.badge, user)
+    }
+
+    fn invite(&mut self, caller: &Caller, process: u64) -> Result<(), Error> {
+        self.0.lock().invite(caller.badge, process)
     }
 
     fn screen(&mut self, _: &Caller) -> Result<Size, Error> {

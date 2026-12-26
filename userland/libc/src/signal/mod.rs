@@ -1507,6 +1507,10 @@ impl Survivor {
     }
 }
 
+pub(crate) fn route_faults_through_pager() -> Result<(), hxrt::sys::abi::Error> {
+    faults::route_through_pager()
+}
+
 pub(crate) fn resume() {
     let _ = ensure_running();
 }

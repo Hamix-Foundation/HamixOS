@@ -11,6 +11,10 @@ const HEADER_MIN: usize = 92;
 const CHECKSUM_AT: usize = 16;
 const ENTRY_MIN: usize = 128;
 const ENTRIES_MAX: usize = 1024;
+const CLASSIC_TABLE_AT: usize = 446;
+const CLASSIC_ENTRY: usize = 16;
+const CLASSIC_ENTRIES: usize = 4;
+const CLASSIC_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Range {
@@ -49,11 +53,32 @@ fn header(sector: &[u8]) -> Option<Header> {
     sane.then_some(found)
 }
 
+fn usable(start: u64, sectors: u64, disk: &impl Disk) -> Option<Range> {
+    let (first, blocks) = (start / SECTORS_PER_BLOCK, sectors / SECTORS_PER_BLOCK);
+    let fits = first.checked_add(blocks)? <= disk.blocks();
+    (start.is_multiple_of(SECTORS_PER_BLOCK) && blocks > 0 && fits).then_some(Range { first, blocks })
+}
+
+fn classic(sector: &[u8], disk: &impl Disk) -> Vec<Range> {
+    if sector[SECTOR - CLASSIC_SIGNATURE.len()..] != CLASSIC_SIGNATURE {
+        return Vec::new();
+    }
+    let range = |entry: &[u8; CLASSIC_ENTRY]| {
+        let mut r = Reader(&entry[8..]);
+        let (start, sectors) = (r.u32().ok()?, r.u32().ok()?);
+        (entry[4] != 0 && start != 0)
+            .then(|| usable(start.into(), sectors.into(), disk))
+            .flatten()
+    };
+    let table = &sector[CLASSIC_TABLE_AT..CLASSIC_TABLE_AT + CLASSIC_ENTRIES * CLASSIC_ENTRY];
+    table.as_chunks().0.iter().filter_map(range).collect()
+}
+
 pub fn partitions(disk: &mut impl Disk) -> Result<Vec<Range>, DiskError> {
     let mut first = alloc::vec![0; BLOCK];
     disk.read(0, &mut first)?;
     let Some(h) = header(&first[SECTOR..2 * SECTOR]) else {
-        return Ok(Vec::new());
+        return Ok(classic(&first[..SECTOR], disk));
     };
     let length = h.entries * h.entry_bytes;
     let skip = (h.entries_at % SECTORS_PER_BLOCK) as usize * SECTOR;
@@ -67,11 +92,8 @@ pub fn partitions(disk: &mut impl Disk) -> Result<Vec<Range>, DiskError> {
         let (kind, rest) = entry.split_at(16);
         let mut r = Reader(&rest[16..]);
         let (start, end) = (r.u64().ok()?, r.u64().ok()?.checked_add(1)?);
-        let blocks = end.checked_sub(start)? / SECTORS_PER_BLOCK;
-        let first = start / SECTORS_PER_BLOCK;
-        let fits = first.checked_add(blocks)? <= disk.blocks();
-        let usable = kind != [0; 16] && start.is_multiple_of(SECTORS_PER_BLOCK) && blocks > 0 && fits;
-        usable.then_some(Range { first, blocks })
+        let sectors = end.checked_sub(start)?;
+        (kind != [0; 16]).then(|| usable(start, sectors, disk)).flatten()
     };
     Ok(table.chunks_exact(h.entry_bytes).filter_map(range).collect())
 }

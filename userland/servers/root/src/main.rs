@@ -107,7 +107,7 @@ fn main() -> i32 {
     let Ok(shared) = Mutex::new(Shared {
         pool,
         children: Vec::new(),
-        names: Registry::new(),
+        names: Registry::new(bi.debug_control),
         processor: Processor {
             model: Bytes::from_slice(model.as_bytes()).unwrap_or_default(),
             cpus: space::cpus() as u32,

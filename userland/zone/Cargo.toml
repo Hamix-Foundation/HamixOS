@@ -1,0 +1,11 @@
+[package]
+name = "hxzone"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+microhx-boot = { path = "../../microhx/boot" }
+
+[lints]
+workspace = true

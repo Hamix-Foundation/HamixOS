@@ -18,13 +18,14 @@ hxroot.start=bin/hxvfs</svc/initrd>/svc/vfs,bin/app</svc/vfs
 | `sessions=N` | завершитися, коли закінчилось N сеансів; для тестів |
 | `shm=МіБ` | розмір tmpfs у `/dev/shm` для `shm_open` і `memfd_create` (32 МіБ: два буфери вікна Wayland 1920×1080 — це вже 16 МіБ) |
 | `overlay=МіБ` | зробити корінь записуваним: union поверх initfs з верхнім шаром tmpfs цього розміру (див. [Union-корінь](#union-корінь)). Зміни живуть до перезавантаження, до появи `hxfs` |
+| `root=volume` | коренем є том `hxfs` з `/svc/fs`: зміни лишаються після перезавантаження. Без тому `hxvfs` завершується з помилкою, а не стартує з порожнім коренем; `/mnt` тоді не монтується |
 | `overlayfiles=N` | найбільша кількість вузлів верхнього шару (8192) |
 
 Дерево:
 
 | Шлях | ФС | Що там |
 |---|---|---|
-| `/` | initfs або union | вміст initrd (через `/svc/initrd`, протокол `hxinitrd` 3.0, власники з cpio); з `overlay=` — записуваний union поверх нього |
+| `/` | initfs, union або hxfs | вміст initrd (через `/svc/initrd`, протокол `hxinitrd` 3.0, власники з cpio); з `overlay=` — записуваний union поверх нього; з `root=volume` — том на диску |
 | `/tmp` | tmpfs | файли й каталоги в пам'яті `hxvfs`, права `1777`; `nosuid` |
 | `/mnt` | hxfs | том на диску, якщо `/svc/fs` його знайшов ([опис](HXFS.md)); `nosuid` |
 | `/dev` | devfs | пристрої: `null`, `zero`, `random`, `urandom`, `ptmx`; каталоги `shm` і `pts` — точки монтування; `nosuid`, `noexec` |

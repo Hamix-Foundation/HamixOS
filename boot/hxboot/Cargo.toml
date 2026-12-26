@@ -19,10 +19,12 @@ required-features = ["bios"]
 
 [features]
 bios = []
+orangepi-zero2w = ["dep:hxsunxi"]
 
 [dependencies]
 microhx-boot = { path = "../../microhx/boot" }
 microhx-sys = { path = "../../microhx/sys" }
+hxsunxi = { path = "../../userland/drivers/sunxi", optional = true }
 
 [lints]
 workspace = true

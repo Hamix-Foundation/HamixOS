@@ -592,6 +592,13 @@ mod client {
             handle(self.open(self::path(path)?, flags, mode)?)
         }
 
+        pub fn is_private_directory(&self, path: &str, owner: u32) -> bool {
+            const OTHERS: u16 = 0o077;
+            Bytes::from_slice(path.as_bytes())
+                .and_then(|p| self.status_link(p).ok())
+                .is_some_and(|s| s.kind == super::KIND_DIRECTORY && s.uid == owner && s.mode & OTHERS == 0)
+        }
+
         pub fn dup(&self) -> Result<Client, Error> {
             handle(self.duplicate()?)
         }

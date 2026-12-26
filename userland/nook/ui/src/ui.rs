@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use hxdraw::{ImageMut, Rect};
+use hxdraw::{Damage, ImageMut, Rect};
 use hxkeymap::Key;
 
 use crate::cursor::Cursor;
@@ -260,6 +260,34 @@ pub struct Ui {
     backdrop: bool,
     motion: Motion,
     pub(crate) dirty: bool,
+    whole: bool,
+    touched: Vec<NodeId>,
+    painted: Vec<Option<Painted>>,
+    painted_focus: Option<NodeId>,
+    wraps: Vec<bool>,
+    resolved: Vec<Option<Resolved>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Painted {
+    frame: Rect,
+    scroll: u32,
+    extent: u32,
+    caret: Caret,
+}
+
+struct Resolved {
+    state: State,
+    classes: Vec<&'static str>,
+    style: Style,
+    slider: Option<Style>,
+    selection: Option<Style>,
+}
+
+struct Looks {
+    styles: Vec<Style>,
+    sliders: Vec<Option<Style>>,
+    selections: Vec<Option<Style>>,
 }
 
 pub(crate) fn shrink(rect: Rect, edges: Edges) -> Rect {
@@ -314,6 +342,12 @@ impl Ui {
             backdrop: false,
             motion: Motion::default(),
             dirty: true,
+            whole: true,
+            touched: Vec::new(),
+            painted: Vec::new(),
+            painted_focus: None,
+            wraps: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 
@@ -321,7 +355,7 @@ impl Ui {
         let id = self.nodes.len();
         self.nodes.push(node(spec, Some(parent)));
         self.nodes[parent].children.push(id);
-        self.dirty = true;
+        self.mark_dirty();
         id
     }
 
@@ -349,12 +383,12 @@ impl Ui {
         let node = &mut self.nodes[id];
         node.spec.text = String::from(text);
         node.caret = node.caret.clamped(text);
-        self.dirty = true;
+        self.touch(id);
     }
 
     pub fn set_disabled(&mut self, id: NodeId, disabled: bool) {
         self.nodes[id].spec.disabled = disabled;
-        self.dirty = true;
+        self.restate();
     }
 
     pub fn set_checked(&mut self, id: NodeId, checked: bool) {
@@ -369,7 +403,7 @@ impl Ui {
                 self.nodes[part].spec.hidden = !checked;
             }
         }
-        self.dirty = true;
+        self.restate();
     }
 
     pub fn set_class(&mut self, id: NodeId, class: &'static str, present: bool) {
@@ -380,7 +414,7 @@ impl Ui {
             (true, false) => classes.retain(|&c| c != class),
             _ => return,
         }
-        self.dirty = true;
+        self.restate();
     }
 
     pub fn has_class(&self, id: NodeId, class: &str) -> bool {
@@ -390,7 +424,7 @@ impl Ui {
     pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
         if self.nodes[id].spec.hidden != hidden {
             self.nodes[id].spec.hidden = hidden;
-            self.dirty = true;
+            self.restate();
         }
     }
 
@@ -409,7 +443,7 @@ impl Ui {
                 *held = None;
             }
         }
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     pub fn insert(&mut self, parent: NodeId, index: usize, spec: Spec) -> NodeId {
@@ -422,7 +456,7 @@ impl Ui {
 
     pub fn set_icon(&mut self, id: NodeId, icon: &Icon) {
         self.nodes[id].spec.icon = Some(icon.clone());
-        self.dirty = true;
+        self.touch(id);
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
@@ -435,35 +469,46 @@ impl Ui {
 
     pub fn set_scroll(&mut self, id: NodeId, scroll: u32) {
         self.nodes[id].scroll = scroll;
+        self.restate();
+    }
+
+    pub fn restate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub(crate) fn touch(&mut self, id: NodeId) {
+        self.touched.push(id);
         self.dirty = true;
     }
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+        self.whole = true;
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.resolved.clear();
         self.icons.borrow_mut().clear();
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     pub fn set_backdrop(&mut self, backdrop: bool) {
         if self.backdrop != backdrop {
             self.backdrop = backdrop;
-            self.dirty = true;
+            self.restate();
         }
     }
 
     pub fn focus(&mut self, id: NodeId) {
         self.focus = Some(id);
-        self.dirty = true;
+        self.restate();
     }
 
     pub fn set_animated(&mut self, animated: bool) {
         self.motion.enabled = animated;
         self.motion.restart();
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     pub const fn set_time(&mut self, now: u64) {
@@ -481,6 +526,9 @@ impl Ui {
         let mut touched = self.motion.apply(&mut self.styles);
         for (id, frame) in self.motion.gliding(&self.styles) {
             self.nodes[id].frame = frame;
+            if let Some(Some(painted)) = self.painted.get_mut(id) {
+                painted.frame = frame;
+            }
             touched.push(id);
         }
         touched
@@ -546,15 +594,21 @@ impl Ui {
         self.nodes[id].spec.role == Role::Plain && owner.is_some_and(|o| self.nodes[o].spec.checked)
     }
 
-    fn restyle(&mut self) {
+    fn restyle(&mut self) -> Looks {
         let count = self.nodes.len();
-        let mut styles = alloc::vec![Style::default(); count];
+        let unseen = Style {
+            hidden: true,
+            ..Style::default()
+        };
+        let mut styles = alloc::vec![unseen; count];
         let mut sliders = alloc::vec![None; count];
         let mut selections = alloc::vec![None; count];
         let states: Vec<State> = (0..count).map(|id| self.state(id)).collect();
-        let mut stack: Vec<(NodeId, usize)> = alloc::vec![(ROOT, 0)];
+        let mut stack: Vec<(NodeId, usize, bool)> = alloc::vec![(ROOT, 0, true)];
         let mut path: Vec<Element> = Vec::new();
-        while let Some((id, depth)) = stack.pop() {
+        let mut resolved = core::mem::take(&mut self.resolved);
+        resolved.resize_with(count, || None);
+        while let Some((id, depth, is_same_above)) = stack.pop() {
             path.truncate(depth);
             let spec = &self.nodes[id].spec;
             path.push(Element {
@@ -563,39 +617,130 @@ impl Ui {
                 classes: &spec.classes,
                 state: states[id],
             });
-            let parent = match self.nodes[id].parent {
-                Some(p) => styles[p].clone(),
-                None => Style::default(),
-            };
-            styles[id] = self.theme.style(&path, &parent);
+            let known = resolved[id]
+                .take()
+                .filter(|known| is_same_above && known.state == states[id] && known.classes == spec.classes);
+            let is_same = known.is_some();
+            let look = known.unwrap_or_else(|| {
+                let parent = self.nodes[id].parent.and_then(|p| resolved[p].as_ref());
+                self.resolve(&mut path, parent.map(|p| &p.style), spec)
+            });
+            styles[id] = look.style.clone();
             styles[id].hidden |= spec.hidden;
-            if matches!(spec.role, Role::Scroll | Role::Editor) {
-                path.push(Element {
-                    tag: "slider",
-                    id: None,
-                    classes: &[],
-                    state: State::empty().with(State::BACKDROP, self.backdrop),
-                });
-                sliders[id] = Some(self.theme.style(&path, &styles[id]));
-                path.pop();
+            sliders[id].clone_from(&look.slider);
+            selections[id].clone_from(&look.selection);
+            resolved[id] = Some(look);
+            if !styles[id].hidden {
+                stack.extend(self.nodes[id].children.iter().rev().map(|&c| (c, depth + 1, is_same)));
             }
-            if spec.role == Role::Editor {
-                path.push(Element {
-                    tag: "selection",
-                    id: None,
-                    classes: &[],
-                    state: State::empty().with(State::BACKDROP, self.backdrop),
-                });
-                selections[id] = Some(self.theme.style(&path, &styles[id]));
-                path.pop();
-            }
-            stack.extend(self.nodes[id].children.iter().rev().map(|&c| (c, depth + 1)));
         }
+        self.resolved = resolved;
         self.motion.retarget(&self.styles, &styles);
-        self.styles = styles;
+        let before = Looks {
+            styles: core::mem::replace(&mut self.styles, styles),
+            sliders: core::mem::replace(&mut self.sliders, sliders),
+            selections: core::mem::replace(&mut self.selections, selections),
+        };
         self.motion.apply(&mut self.styles);
-        self.sliders = sliders;
-        self.selections = selections;
+        self.wraps = self.find_wrapping();
+        before
+    }
+
+    fn resolve<'a>(&self, path: &mut Vec<Element<'a>>, parent: Option<&Style>, spec: &'a Spec) -> Resolved {
+        let own = path.len();
+        let state = path[own - 1].state;
+        let style = self.theme.style(path, parent.unwrap_or(&Style::default()));
+        let mut part = |tag: &'static str| {
+            path.push(Element {
+                tag,
+                id: None,
+                classes: &[],
+                state: State::empty().with(State::BACKDROP, self.backdrop),
+            });
+            let part = self.theme.style(path, &style);
+            path.truncate(own);
+            part
+        };
+        let slider = matches!(spec.role, Role::Scroll | Role::Editor).then(|| part("slider"));
+        let selection = (spec.role == Role::Editor).then(|| part("selection"));
+        Resolved {
+            state,
+            classes: spec.classes.clone(),
+            style,
+            slider,
+            selection,
+        }
+    }
+
+    fn find_wrapping(&self) -> Vec<bool> {
+        let mut wraps: Vec<bool> = self.nodes.iter().map(|node| node.spec.wrap).collect();
+        for id in (0..self.nodes.len()).rev() {
+            if let Some(parent) = self.nodes[id].parent.filter(|_| wraps[id] && !self.styles[id].hidden) {
+                wraps[parent] = true;
+            }
+        }
+        wraps
+    }
+
+    fn painting(&self) -> Vec<Option<Painted>> {
+        let mut shown: Vec<Option<Painted>> = Vec::with_capacity(self.nodes.len());
+        for (id, node) in self.nodes.iter().enumerate() {
+            let is_reached = match node.parent {
+                Some(parent) => shown[parent].is_some(),
+                None => id == ROOT,
+            };
+            shown.push((is_reached && !self.styles[id].hidden).then_some(Painted {
+                frame: node.frame,
+                scroll: node.scroll,
+                extent: node.extent,
+                caret: node.caret,
+            }));
+        }
+        shown
+    }
+
+    fn remember_painting(&mut self, painted: Vec<Option<Painted>>) {
+        self.painted = painted;
+        self.painted_focus = self.focus;
+        self.touched.clear();
+        self.dirty = false;
+        self.whole = false;
+    }
+
+    fn differences(&self, before: &Looks, now: &[Option<Painted>]) -> Damage {
+        let mut damage = Damage::new();
+        let refocused =
+            |id: NodeId| self.painted_focus != self.focus && [self.painted_focus, self.focus].contains(&Some(id));
+        for (id, now) in now.iter().enumerate() {
+            let was = self.painted.get(id).copied().flatten();
+            let is_same = was == *now
+                && before.styles.get(id) == self.styles.get(id)
+                && before.sliders.get(id) == self.sliders.get(id)
+                && before.selections.get(id) == self.selections.get(id)
+                && !self.touched.contains(&id)
+                && !refocused(id);
+            if is_same {
+                continue;
+            }
+            if let (Some(was), Some(style)) = (was, before.styles.get(id)) {
+                damage.add(reach(style, was.frame));
+            }
+            if let Some(now) = now {
+                damage.add(reach(&self.styles[id], now.frame));
+            }
+        }
+        damage
+    }
+
+    pub fn update(&mut self, area: Rect) -> Option<Damage> {
+        if self.whole {
+            return None;
+        }
+        let before = self.arrange_all(area);
+        let now = self.painting();
+        let damage = self.differences(&before, &now);
+        self.remember_painting(now);
+        Some(damage)
     }
 
     fn content_size(&self, id: NodeId, width: Option<u32>) -> (u32, u32) {
@@ -641,7 +786,11 @@ impl Ui {
             Direction::Column => inner_width,
             Direction::Row => None,
         };
-        let sizes = visible.iter().map(|&c| self.measure(c, child_width));
+        let widths = match (node.spec.direction, inner_width) {
+            (Direction::Row, Some(room)) if self.wraps[id] => self.widths_in_row(&visible, room, style.gap),
+            _ => alloc::vec![child_width; visible.len()],
+        };
+        let sizes = visible.iter().zip(widths).map(|(&c, width)| self.measure(c, width));
         let (main, cross) = match node.spec.direction {
             Direction::Column => sizes.fold((0u32, 0u32), |(h, w), (cw, ch)| (h + ch, w.max(cw))),
             Direction::Row => sizes.fold((0u32, 0u32), |(w, h), (cw, ch)| (w + cw, h.max(ch))),
@@ -654,6 +803,36 @@ impl Ui {
             Direction::Column => (size.0.max(cross), size.1.max(main)),
             Direction::Row => (size.0.max(main), size.1.max(cross)),
         }
+    }
+
+    fn widths_in_row(&self, children: &[NodeId], room: u32, gap: u32) -> Vec<Option<u32>> {
+        let mut sizes: Vec<(u32, u32)> = children.iter().map(|&c| self.measure(c, None)).collect();
+        let gaps = gap * (children.len() as u32).saturating_sub(1);
+        let used = |sizes: &[(u32, u32)]| sizes.iter().map(|size| size.0).sum::<u32>() + gaps;
+        let excess = used(&sizes).saturating_sub(room);
+        self.squeeze(children, &mut sizes, Direction::Row, excess);
+        let extras = self.grown(children, room.saturating_sub(used(&sizes)));
+        sizes
+            .iter()
+            .zip(extras)
+            .map(|(size, extra)| Some(size.0 + extra))
+            .collect()
+    }
+
+    fn grown(&self, children: &[NodeId], free: u32) -> Vec<u32> {
+        let total: u32 = children.iter().map(|&c| self.nodes[c].spec.grow).sum();
+        let last = children.iter().rposition(|&c| self.nodes[c].spec.grow > 0);
+        let mut handed = 0;
+        let share = |(i, &child): (usize, &NodeId)| {
+            let extra = match self.nodes[child].spec.grow {
+                0 => 0,
+                _ if Some(i) == last => free - handed,
+                grow => free * grow / total,
+            };
+            handed += extra;
+            extra
+        };
+        children.iter().enumerate().map(share).collect()
     }
 
     pub(crate) fn measure(&self, id: NodeId, width: Option<u32>) -> (u32, u32) {
@@ -750,7 +929,7 @@ impl Ui {
             true => 0,
             false => room.saturating_sub(shared),
         };
-        let total_grow: u32 = visible.iter().map(|&c| self.nodes[c].spec.grow).sum();
+        let extras = self.grown(&visible, free);
         if scrolls {
             self.nodes[id].extent = used;
             self.nodes[id].scroll = self.nodes[id].scroll.min(used.saturating_sub(inner_main));
@@ -759,17 +938,8 @@ impl Ui {
             true => -(self.nodes[id].scroll as i32),
             false => 0,
         };
-        let mut handed = 0;
-        let last_grower = visible.iter().rposition(|&c| self.nodes[c].spec.grow > 0);
         for (i, (&child, size)) in visible.iter().zip(&sizes).enumerate() {
-            let grow = self.nodes[child].spec.grow;
-            let extra = match (grow, total_grow) {
-                (0, _) | (_, 0) => 0,
-                _ if Some(i) == last_grower => free - handed,
-                _ => free * grow / total_grow,
-            };
-            handed += extra;
-            let main = main_of(size) + extra + shares[i];
+            let main = main_of(size) + extras[i] + shares[i];
             let rect = match direction {
                 Direction::Column => Rect::new(inner.x, inner.y + pen, inner.width, main),
                 Direction::Row => Rect::new(inner.x + pen, inner.y, main, inner.height),
@@ -781,11 +951,12 @@ impl Ui {
 
     pub fn measure_root(&mut self, width: u32) -> (u32, u32) {
         self.restyle();
+        self.mark_dirty();
         self.measure(ROOT, Some(width))
     }
 
-    pub fn layout(&mut self, area: Rect) {
-        self.restyle();
+    fn arrange_all(&mut self, area: Rect) -> Looks {
+        let looks = self.restyle();
         let before: Vec<(NodeId, Rect, Rect)> = (0..self.nodes.len())
             .filter(|&id| self.styles[id].transition.glides)
             .filter_map(|id| Some((id, self.nodes[id].frame, self.nodes[self.nodes[id].parent?].frame)))
@@ -801,14 +972,16 @@ impl Ui {
         for (id, frame) in self.motion.gliding(&self.styles) {
             self.nodes[id].frame = frame;
         }
+        looks
     }
 
     pub fn render(&mut self, target: &mut ImageMut, area: Rect) {
-        self.layout(area);
+        self.arrange_all(area);
         let clip = target.clip();
         self.paint(target, ROOT);
         target.set_clip(clip);
-        self.dirty = false;
+        let painted = self.painting();
+        self.remember_painting(painted);
     }
 
     fn hit(&self, id: NodeId, x: i32, y: i32) -> Option<NodeId> {
@@ -879,7 +1052,7 @@ impl Ui {
     fn lead_by_keys(&mut self) {
         self.focus_visible = true;
         self.led_by_keys = self.single_highlight;
-        self.dirty = true;
+        self.restate();
     }
 
     fn lead_by_pointer(&mut self, at: (i32, i32)) {
@@ -896,7 +1069,7 @@ impl Ui {
         let hovered = self.hit(ROOT, x, y);
         let target = |h: Option<NodeId>| h.and_then(|n| self.interactive(n));
         if target(hovered) != target(self.hovered) {
-            self.dirty = true;
+            self.restate();
         }
         self.hovered = hovered;
         self.lead_by_pointer((x, y));
@@ -968,7 +1141,7 @@ impl Ui {
                 self.nodes[child].spec.fraction = Some(permille);
             }
         }
-        self.dirty = true;
+        self.restate();
     }
 
     fn slide_to(&mut self, id: NodeId, x: i32) -> Option<Response> {
@@ -1010,13 +1183,13 @@ impl Ui {
                 }
             }
         }
-        self.dirty = true;
+        self.restate();
         Response::Toggled(id, true)
     }
 
     pub fn leave(&mut self) {
         if self.hovered.take().and_then(|n| self.interactive(n)).is_some() {
-            self.dirty = true;
+            self.restate();
         }
     }
 
@@ -1028,7 +1201,7 @@ impl Ui {
         self.hover(x, y);
         let under = self.hovered?;
         self.pressed = self.interactive(under);
-        self.dirty = true;
+        self.restate();
         let focus_target = self.nearest(under, |n| Self::focusable(n) || n.spec.role == Role::Item);
         let target = focus_target.and_then(|t| self.nearest(t, Self::focusable))?;
         self.focus = Some(target);
@@ -1050,7 +1223,7 @@ impl Ui {
     pub fn release(&mut self) -> Option<Response> {
         self.dragging = None;
         let pressed = self.pressed.take()?;
-        self.dirty = true;
+        self.restate();
         let inside = self.hovered.is_some_and(|h| self.contains(pressed, h));
         match (inside, self.nodes[pressed].spec.role) {
             (true, Role::Button) => Some(Response::Clicked(pressed)),
@@ -1072,7 +1245,7 @@ impl Ui {
         if node.spec.role == Role::Editor {
             node.caret.follow = false;
         }
-        self.dirty = true;
+        self.restate();
     }
 
     pub fn select(&mut self, item: NodeId) -> Option<Response> {
@@ -1081,7 +1254,7 @@ impl Ui {
             self.nodes[sibling].spec.checked = sibling == item;
         }
         self.reveal(item);
-        self.dirty = true;
+        self.restate();
         Some(Response::Selected(item))
     }
 

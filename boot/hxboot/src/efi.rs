@@ -329,6 +329,8 @@ pub struct RiscvBoot {
 }
 
 pub mod memory {
+    #[cfg(feature = "orangepi-zero2w")]
+    pub const RESERVED: u32 = 0;
     pub const LOADER_CODE: u32 = 1;
     pub const LOADER_DATA: u32 = 2;
     pub const BOOT_SERVICES_CODE: u32 = 3;

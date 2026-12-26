@@ -1,5 +1,7 @@
 pub mod about;
+pub mod clock;
 pub mod desktop;
+pub mod login;
 pub mod network;
 mod rows;
 pub mod sound;
@@ -15,6 +17,8 @@ pub enum Page {
     Desktop,
     Sound,
     Network,
+    Clock,
+    Login,
     About,
 }
 
@@ -25,7 +29,7 @@ pub struct PageInfo {
     pub icon: &'static Icon,
 }
 
-pub const PAGES: [PageInfo; 6] = [
+pub const PAGES: [PageInfo; 8] = [
     PageInfo {
         page: Page::Theme,
         id: "theme",
@@ -55,6 +59,18 @@ pub const PAGES: [PageInfo; 6] = [
         id: "network",
         title: "Network",
         icon: &icons::NETWORK,
+    },
+    PageInfo {
+        page: Page::Clock,
+        id: "clock",
+        title: "Date & Time",
+        icon: &icons::CLOCK,
+    },
+    PageInfo {
+        page: Page::Login,
+        id: "login",
+        title: "Login",
+        icon: &icons::LEAVE,
     },
     PageInfo {
         page: Page::About,

@@ -1,8 +1,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-use microhx_sys::abi::bootinfo::SLOT_CNODE;
+use microhx_sys::abi::bootinfo::{SLOT_CNODE, SLOT_TCB};
 use microhx_sys::abi::object::console;
-use microhx_sys::abi::{Error, ObjectType};
+use microhx_sys::abi::{Error, ObjectType, Syscall};
 use microhx_sys::invoke::*;
 use microhx_sys::println;
 
@@ -110,6 +110,35 @@ fn attach(env: &mut Env, slot: usize, d: ConsoleDevice) {
     }
     KIND.store(d.kind, Ordering::Relaxed);
     microhx_sys::debug::set_output(put);
+}
+
+const FORGED: &str = "  debug string with \x1b[2J inside\n";
+const FORGED_FILTERED: &str = "  debug string with ?[2J inside\n";
+
+pub fn test_debug_control(env: &mut Env) {
+    let guarded = (0..=u8::MAX as usize)
+        .filter_map(Syscall::from_word)
+        .filter(|s| s.needs_debug_control());
+    let mut refused = 0;
+    for call in guarded {
+        for control in [0, SLOT_TCB, env.bi.platform_control] {
+            let r = microhx_sys::raw_syscall(call as usize, 0, 0, [0; 4], control);
+            check!(
+                r.label() == Error::IllegalOperation as usize,
+                "{call:?} with capability {control} was not refused: {:#x}",
+                r.label()
+            );
+            refused += 1;
+        }
+    }
+    microhx_sys::debug::set_control(0);
+    microhx_sys::debug_echo(FORGED.as_bytes());
+    microhx_sys::debug::set_control(env.bi.debug_control);
+    check!(
+        log_tail_contains(FORGED_FILTERED.as_bytes()),
+        "a string without debug control reached the console unfiltered or unlogged"
+    );
+    println!("  {refused} debug calls refused without debug control, control bytes filtered");
 }
 
 pub fn test_screen_handoff(env: &mut Env) {

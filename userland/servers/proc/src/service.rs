@@ -17,7 +17,9 @@ use hxrt::ipc::{Endpoint, Msg};
 use hxrt::space;
 use hxrt::sync::Mutex;
 use hxrt::sys;
+use hxrt::sys::abi::object::CapKind;
 use hxrt::sys::abi::{CPtr, Rights};
+use hxrt::sys::invoke::cnode_describe;
 
 use hxrt::hxabi::start::{FillError, Inheritance, Limit, Limits};
 
@@ -91,7 +93,7 @@ impl Processes {
             return Err(Error::BadArguments);
         }
         let mut table = self.shared.table.lock();
-        if let Err(e) = table.may_start(&table.credentials_for(owner)) {
+        if let Err(e) = table.credentials_for(owner).and_then(|c| table.may_start(&c)) {
             discard_given(given);
             return Err(e);
         }
@@ -159,12 +161,12 @@ impl Processes {
     ) -> Result<(Child, Started), Error> {
         let pid = identity.pid;
         let shared = &*self.shared;
+        let pledge = table.pledge_of(source)?.for_program();
+        let inherited = table.credentials_for(source)?;
         let (image, script) = self.executable(table, source, job)?;
         let job = script.as_ref().unwrap_or(job);
         let argv: Vec<&[u8]> = job.argv.iter().map(Vec::as_slice).collect();
         let environment: Vec<&[u8]> = job.environment.iter().map(Vec::as_slice).collect();
-        let pledge = table.pledge_of(source).for_program();
-        let inherited = table.credentials_for(source);
         let credentials = image.credentials(inherited);
         if pledge.own.is_limited() && credentials != inherited {
             image.close();
@@ -284,7 +286,12 @@ impl Processes {
             true => *name,
             false => NameGrant { badge, ..*name },
         };
-        self.inherited.iter().filter(allowed).map(signed).collect()
+        self.inherited
+            .iter()
+            .filter(allowed)
+            .filter(|name| is_served(name.cap))
+            .map(signed)
+            .collect()
     }
 
     fn change_identity(
@@ -295,13 +302,13 @@ impl Processes {
         let own = pid_of(caller.badge).ok_or(Error::NotAProcess)?;
         let mut table = self.shared.table.lock();
         let role = |table: &Table| {
-            let credentials = table.get(own).map(|p| p.credentials).unwrap_or_default();
-            let promises = table.pledge_of(badge_of(own)).own;
-            ((credentials, promises), (role::badge_of(&credentials, own), promises))
+            let credentials = table.credentials_for(badge_of(own))?;
+            let promises = table.pledge_of(badge_of(own))?.own;
+            Ok::<_, Error>(((credentials, promises), (role::badge_of(&credentials, own), promises)))
         };
-        let (_, before) = role(&table);
+        let (_, before) = role(&table)?;
         change(&mut table, own)?;
-        let ((credentials, promises), after) = role(&table);
+        let ((credentials, promises), after) = role(&table)?;
         match before == after {
             true => Ok(()),
             false => table.renew_names(own, &self.inherited, &self.names_for(own, &credentials, promises)),
@@ -495,7 +502,7 @@ impl Dispatch for Gate {
         let admitted = {
             let table = self.0.0.shared.table.lock();
             let known = table.admit(caller.badge);
-            known.map(|badge| (badge, table.pledge_of(badge).own))
+            known.and_then(|badge| Some((badge, table.pledge_of(badge).ok()?.own)))
         };
         match admitted {
             Some((_, promises)) if !promises.permit(RULES, ordinal, Promises::NONE) => {
@@ -611,6 +618,10 @@ fn grant(name: &'static str, cap: CPtr) -> NameGrant<'static> {
     }
 }
 
+fn is_served(service: CPtr) -> bool {
+    cnode_describe(space::cnode(), service, usize::BITS as usize).is_ok_and(|found| found.kind == CapKind::Endpoint)
+}
+
 fn stdio_grants(stdio: &[Option<Cap>; 3], directory: Option<CPtr>) -> Result<Vec<NameGrant<'static>>, Error> {
     let streams = STDIO
         .iter()
@@ -719,6 +730,21 @@ impl Server for Processes {
         self.shared.table.lock().grant_memory(own, size_bits).map(Cap::Slot)
     }
 
+    fn lend_memory(&mut self, caller: &Caller, size_bits: u8, id: u64, urgent: bool) -> Result<Cap, Error> {
+        let own = pid_of(caller.badge).ok_or(Error::NotAProcess)?;
+        let mut table = self.shared.table.lock();
+        table.lend_memory(own, size_bits, id, urgent).map(Cap::Slot)
+    }
+
+    fn reclaim_memory(&mut self, caller: &Caller, id: u64) -> Result<(), Error> {
+        let own = pid_of(caller.badge).ok_or(Error::NotAProcess)?;
+        self.shared.table.lock().reclaim_memory(own, id)
+    }
+
+    fn memory_state(&mut self, _: &Caller) -> Result<u8, Error> {
+        Ok(self.shared.table.lock().memory_state())
+    }
+
     fn program_path(&mut self, caller: &Caller, pid: u64) -> Result<Bytes<STAGE_BYTES>, Error> {
         let table = self.shared.table.lock();
         let command = table.visible_command(caller.badge, pid)?;
@@ -746,7 +772,7 @@ impl Server for Processes {
 
     fn pledge(&mut self, caller: &Caller, own: Option<u32>, programs: Option<u32>) -> Result<(), Error> {
         self.change_identity(caller, |table, pid| {
-            let now = table.pledge_of(badge_of(pid));
+            let now = table.pledge_of(badge_of(pid))?;
             let chosen = |bits: Option<u32>, known: Promises| match bits {
                 Some(bits) => Promises::from_bits(bits).ok_or(Error::BadArguments),
                 None => Ok(known),

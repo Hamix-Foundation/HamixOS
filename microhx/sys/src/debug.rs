@@ -1,9 +1,19 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use microhx_abi::CPtr;
 use microhx_abi::syscall::DEBUG_STRING_BYTES;
 
 static OUTPUT: AtomicUsize = AtomicUsize::new(0);
+static CONTROL: AtomicUsize = AtomicUsize::new(microhx_abi::bootinfo::SLOT_NULL);
+
+pub fn set_control(control: CPtr) {
+    CONTROL.store(control, Ordering::Release);
+}
+
+pub(crate) fn control() -> CPtr {
+    CONTROL.load(Ordering::Acquire)
+}
 
 pub fn set_output(put: fn(u8)) {
     OUTPUT.store(put as usize, Ordering::Release);

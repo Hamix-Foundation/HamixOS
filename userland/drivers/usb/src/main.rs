@@ -3,10 +3,11 @@
 
 extern crate alloc;
 
+mod companion;
 mod device;
-mod ehci;
 mod hid;
 mod inputs;
+mod older;
 mod ring;
 mod xhci;
 
@@ -22,18 +23,25 @@ use hxrt::sys::abi::{CPtr, ObjectType};
 use hxrt::sys::invoke::timer_set_notification;
 use hxrt::{println, space, thread};
 
+use hxusbhost::ehci::Ehci;
+use hxusbhost::ohci::Ohci;
+use hxusbhost::request::UsbError;
+use hxusbhost::tree::{self, Engine};
+
 use inputs::Inputs;
+use older::Machine;
 use xhci::{Controller, Wake};
 
 hxrt::main!(main);
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
 const EHCI_CLASS: u32 = 0x0c_03_20;
+const OHCI_CLASS: u32 = 0x0c_03_10;
 const POLLS_PER_SECOND: u64 = 100;
-const EHCI_POLLS_PER_SECOND: u64 = 200;
+const OLDER_POLLS_PER_SECOND: u64 = 200;
 
 fn is_supported(function: &Function) -> bool {
-    [XHCI_CLASS, EHCI_CLASS].contains(&function.class())
+    [XHCI_CLASS, EHCI_CLASS, OHCI_CLASS].contains(&function.class())
 }
 
 fn wake_for(devices: &Client, function: &Function) -> Result<Wake, DeviceError> {
@@ -51,12 +59,11 @@ fn wake_for(devices: &Client, function: &Function) -> Result<Wake, DeviceError> 
     })
 }
 
-fn poll_ehci(devices: &Client, function: &Function, name: &str) -> Result<(), DeviceError> {
-    function.enable(devices)?;
+fn poll<E: Engine>(kind: &str, name: &str, engine: Result<E, UsbError>) -> Result<(), DeviceError> {
+    let mut controller = tree::Controller::new(engine.map_err(older::refusal)?);
     let signal = Notification::new()?;
-    let mut controller = ehci::start(devices, function, name)?;
-    Timer::periodic(signal, EHCI_POLLS_PER_SECOND)?;
-    println!("hxusb: {name}: EHCI with {} ports, polled", controller.ports);
+    Timer::periodic(signal, OLDER_POLLS_PER_SECOND)?;
+    println!("hxusb: {name}: {kind} with {} ports, polled", controller.ports());
     while controller.is_alive() {
         controller.collect();
         controller.service_ports();
@@ -65,14 +72,23 @@ fn poll_ehci(devices: &Client, function: &Function, name: &str) -> Result<(), De
     Err(DeviceError::Unresponsive)
 }
 
+fn poll_older(devices: &Client, function: &Function, name: &str) -> Result<(), DeviceError> {
+    function.enable(devices)?;
+    let machine = |offset| Machine::new(devices, function, name, offset);
+    match function.class() {
+        EHCI_CLASS => poll("EHCI", name, Ehci::start(machine(0)?)),
+        _ => poll("OHCI", name, Ohci::start(machine(companion::offset(function))?)),
+    }
+}
+
 fn run(devices: CPtr, function: Function, name: String) {
     let Ok(devices) = Client::connect(Endpoint(devices)) else {
         println!("hxusb: {name}: cannot reach {USB}");
         return;
     };
-    if function.class() == EHCI_CLASS {
-        if let Err(e) = poll_ehci(&devices, &function, &name) {
-            println!("hxusb: {name}: EHCI: {e:?}");
+    if function.class() != XHCI_CLASS {
+        if let Err(e) = poll_older(&devices, &function, &name) {
+            println!("hxusb: {name}: {e:?}");
         }
         return;
     }
@@ -117,7 +133,7 @@ fn main() -> i32 {
     let controllers = match pci::find_all(&client, is_supported) {
         Ok(c) if !c.is_empty() => c,
         Ok(_) => {
-            println!("hxusb: no xHCI or EHCI controller");
+            println!("hxusb: no xHCI, EHCI or OHCI controller");
             return 0;
         }
         Err(e) => {

@@ -125,7 +125,7 @@ pub fn yield_now() {
 }
 
 pub fn debug_putchar(c: u8) {
-    sys(Syscall::DebugPutChar, c as usize, &Msg::default(), 0);
+    sys(Syscall::DebugPutChar, c as usize, &Msg::default(), debug::control());
 }
 
 pub fn debug_put_string(bytes: &[u8]) {
@@ -156,7 +156,7 @@ fn put_string(bytes: &[u8], flags: usize) {
             info: MessageInfo(flags),
             ..Msg::default()
         },
-        0,
+        debug::control(),
     );
     area.copy_from_slice(&saved[..words]);
 }
@@ -172,9 +172,12 @@ pub struct LogChunk {
 }
 
 pub fn debug_log_read(pos: usize) -> LogChunk {
-    let r = sys(Syscall::DebugLogRead, pos, &Msg::default(), 0);
+    let r = sys(Syscall::DebugLogRead, pos, &Msg::default(), debug::control());
     let words = &ipc_buffer().msg[microhx_abi::syscall::LOG_BYTES_OFFSET..];
-    let len = r.mr[1].min(words.len() * 8);
+    let len = match r.label() {
+        0 => r.mr[1].min(words.len() * 8),
+        _ => 0,
+    };
     LogChunk {
         start: r.mr[0],
         head: r.mr[2],
@@ -197,7 +200,11 @@ pub struct Coverage {
 }
 
 pub fn debug_coverage() -> Coverage {
-    let r = sys(Syscall::DebugCoverage, 0, &Msg::default(), 0);
+    debug_coverage_with(debug::control())
+}
+
+pub fn debug_coverage_with(control: CPtr) -> Coverage {
+    let r = sys(Syscall::DebugCoverage, 0, &Msg::default(), control);
     Coverage {
         new: r.mr[0],
         total: r.mr[1],
@@ -206,7 +213,7 @@ pub fn debug_coverage() -> Coverage {
 }
 
 pub fn debug_clock() -> Clock {
-    let r = sys(Syscall::DebugClock, 0, &Msg::default(), 0);
+    let r = sys(Syscall::DebugClock, 0, &Msg::default(), debug::control());
     Clock {
         timer_irqs: r.mr[0],
         now: r.mr[1] as u64,
@@ -216,14 +223,19 @@ pub fn debug_clock() -> Clock {
     }
 }
 
+pub fn debug_console_read() -> Option<([u8; size_of::<usize>()], usize)> {
+    let r = sys(Syscall::DebugConsoleRead, 0, &Msg::default(), debug::control());
+    (r.label() == 0).then(|| (r.mr[1].to_le_bytes(), r.mr[0].min(size_of::<usize>())))
+}
+
 pub fn debug_idle(cpu: usize) -> Option<[usize; microhx_abi::trace::IDLE_WORDS]> {
-    let r = sys(Syscall::DebugIdle, cpu, &Msg::default(), 0);
+    let r = sys(Syscall::DebugIdle, cpu, &Msg::default(), debug::control());
     (r.label() == 0 && r.info.length() == microhx_abi::trace::IDLE_WORDS).then_some(r.mr)
 }
 
 pub fn debug_counters(cpu: usize) -> Option<[usize; microhx_abi::trace::COUNTERS]> {
     use microhx_abi::trace::COUNTERS;
-    let r = sys(Syscall::DebugCounters, cpu, &Msg::default(), 0);
+    let r = sys(Syscall::DebugCounters, cpu, &Msg::default(), debug::control());
     if r.label() != 0 || r.info.length() != COUNTERS {
         return None;
     }
@@ -241,7 +253,7 @@ pub struct TraceState {
 }
 
 pub fn debug_trace_control(mask: usize) -> TraceState {
-    let r = sys(Syscall::DebugTraceControl, mask, &Msg::default(), 0);
+    let r = sys(Syscall::DebugTraceControl, mask, &Msg::default(), debug::control());
     TraceState {
         old_mask: r.mr[0],
         head: r.mr[1],
@@ -258,7 +270,7 @@ pub struct TraceChunk {
 
 pub fn debug_trace_read(pos: usize) -> TraceChunk {
     use microhx_abi::trace::{EVENTS_OFFSET, EVENTS_PER_READ, Event};
-    let r = sys(Syscall::DebugTraceRead, pos, &Msg::default(), 0);
+    let r = sys(Syscall::DebugTraceRead, pos, &Msg::default(), debug::control());
     let words = &ipc_buffer().msg[EVENTS_OFFSET..];
     let n = r.mr[1].min(EVENTS_PER_READ);
     TraceChunk {
@@ -269,7 +281,7 @@ pub fn debug_trace_read(pos: usize) -> TraceChunk {
 }
 
 pub fn debug_halt() -> ! {
-    sys(Syscall::DebugHalt, 0, &Msg::default(), 0);
+    sys(Syscall::DebugHalt, 0, &Msg::default(), debug::control());
     loop {
         core::hint::spin_loop();
     }

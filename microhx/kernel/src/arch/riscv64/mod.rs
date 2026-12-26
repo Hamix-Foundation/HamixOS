@@ -16,6 +16,10 @@ pub fn adopt_instructions() {
     unsafe { core::arch::asm!("fence.i", options(nostack)) };
 }
 
+pub fn publish_code(_start: usize, _bytes: usize) {
+    adopt_instructions();
+}
+
 use core::arch::{asm, global_asm};
 
 use crate::boot::fdt::Fdt;
@@ -465,10 +469,6 @@ pub mod gdb {
 
     pub fn set_step(_f: &mut Frame, _on: bool) -> bool {
         false
-    }
-
-    pub fn sync_icache(_addr: usize, _len: usize) {
-        unsafe { asm!("fence.i", options(nostack)) };
     }
 }
 

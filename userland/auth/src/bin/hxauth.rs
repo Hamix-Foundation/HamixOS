@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use hxauth::accounts::Standing;
 use hxauth::doas::{self, Caller, Request, Rule};
+use hxauth::mode::Mode;
 use hxauth::ticket::Ticket;
-use hxauth::{accounts, password, session, tty};
+use hxauth::{accounts, attempt, password, session, tty};
 use hxposix::system::{Severity, log_authentication};
 use hxposix::user::User;
 use hxposix::{process, user};
@@ -16,6 +17,7 @@ const DOAS_CONFIG: &str = "/etc/doas.conf";
 const SAFE_PATH: &str = "/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin";
 const DOAS_KEPT: [&str; 2] = ["DISPLAY", "TERM"];
 const SHARED_WRITE: u32 = 0o022;
+const LOGIN_MODE_USAGE: &str = "usage: loginmode [graphical | console | text]";
 const DOAS_USAGE: &str = "usage: doas [-Lns] [-C config] [-u user] command [args]";
 
 fn su(args: &[String]) -> ! {
@@ -40,7 +42,7 @@ fn su(args: &[String]) -> ! {
             true => tty::ask_secret("Password:").unwrap_or_default(),
             false => String::new(),
         };
-        if !accounts::authenticate(&target, &password) {
+        if !attempt::authenticate(&target, &password) {
             log_authentication(Severity::Warning, &format!("BAD SU {me} to {name}"));
             std::thread::sleep(FAILURE_DELAY);
             hxauth::fail("su", "Sorry");
@@ -78,7 +80,7 @@ fn passwd(args: &[String]) -> ! {
             true => tty::ask_secret("Old Password:").unwrap_or_default(),
             false => String::new(),
         };
-        if !accounts::authenticate(&target, &old) {
+        if !attempt::authenticate(&target, &old) {
             std::thread::sleep(FAILURE_DELAY);
             hxauth::fail("passwd", "password incorrect");
         }
@@ -237,7 +239,7 @@ fn ask_password(caller: &User, non_interactive: bool) {
         hxauth::fail("doas", "Authentication required");
     }
     let password = tty::ask_secret(&format!("doas ({}) password:", caller.name)).unwrap_or_default();
-    if !accounts::authenticate(caller, &password) {
+    if !attempt::authenticate(caller, &password) {
         log_authentication(Severity::Notice, &format!("failed auth for {}", caller.name));
         std::thread::sleep(FAILURE_DELAY);
         hxauth::fail("doas", "Authentication failed");
@@ -341,10 +343,42 @@ fn doas_main(args: &[String]) -> ! {
     hxauth::fail("doas", &format!("{program}: {}", e.describe()))
 }
 
+fn login_mode(args: &[String]) -> ! {
+    let [wanted] = args else {
+        println!("{}", Mode::current().name());
+        process::exit_now(0);
+    };
+    let Some(mode) = Mode::parse(wanted) else {
+        hxauth::fail("loginmode", LOGIN_MODE_USAGE);
+    };
+    if user::uid() != 0 {
+        let me = caller_of("loginmode");
+        if !accounts::in_wheel(&me.name) {
+            hxauth::fail("loginmode", "only administrators may change this");
+        }
+        let password = tty::ask_secret("Password:").unwrap_or_default();
+        if !attempt::authenticate(&me, &password) || accounts::standing(&me) != Standing::Valid {
+            log_authentication(Severity::Warning, &format!("BAD LOGINMODE {}", me.name));
+            std::thread::sleep(FAILURE_DELAY);
+            hxauth::fail("loginmode", "wrong password");
+        }
+    }
+    match mode.save() {
+        Ok(()) => println!("The login mode is {} from the next start.", mode.name()),
+        Err(e) => hxauth::fail("loginmode", &format!("cannot save: {e}")),
+    }
+    process::exit_now(0)
+}
+
+fn caller_of(program: &str) -> User {
+    user::by_uid(user::uid()).unwrap_or_else(|| hxauth::fail(program, "you have no account"))
+}
+
 fn main() {
     let args: Vec<String> = hxposix::process::arguments();
     match args.first().map_or("su", |a| hxauth::program_name(a)) {
         "passwd" => passwd(&args[1..]),
+        "loginmode" => login_mode(&args[1..]),
         "doas" => doas_main(&args[1..]),
         _ => su(&args[1..]),
     }

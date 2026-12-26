@@ -38,19 +38,23 @@ pub fn jump(entry: u64, block: u64, _boot_cpu: usize, _ranges: &[(u64, usize)]) 
 }
 
 #[cfg(target_arch = "aarch64")]
-pub fn jump(entry: u64, block: u64, _boot_cpu: usize, ranges: &[(u64, usize)]) -> ! {
-    unsafe { asm!("msr daifset, #0xf", options(nostack, nomem)) };
+pub fn write_back(base: u64, len: usize) {
     let ctr: u64;
     unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nostack, nomem)) };
     let line = 4u64 << ((ctr >> 16) & 0xf);
-    for &(base, len) in ranges {
-        let mut addr = base & !(line - 1);
-        let end = base + len as u64;
-        while addr < end {
-            unsafe { asm!("dc civac, {}", in(reg) addr, options(nostack)) };
-            addr += line;
-        }
+    let mut addr = base & !(line - 1);
+    let end = base + len as u64;
+    while addr < end {
+        unsafe { asm!("dc civac, {}", in(reg) addr, options(nostack)) };
+        addr += line;
     }
+    unsafe { asm!("dsb sy", options(nostack)) };
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn jump(entry: u64, block: u64, _boot_cpu: usize, ranges: &[(u64, usize)]) -> ! {
+    unsafe { asm!("msr daifset, #0xf", options(nostack, nomem)) };
+    ranges.iter().for_each(|&(base, len)| write_back(base, len));
     unsafe {
         asm!(
             "dsb sy",

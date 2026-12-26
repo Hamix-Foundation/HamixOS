@@ -942,6 +942,7 @@ fn install(arch: Arch, port: &Port, src: &Path, build: &Path, objects: &[PathBuf
             run(
                 Command::new("ld.lld")
                     .args(userland::LINK_FLAGS)
+                    .args(userland::processor_link_flags(arch))
                     .arg("-o")
                     .arg(&elf)
                     .args(objects)
@@ -982,7 +983,7 @@ fn build_one(arch: Arch, port: &Port) -> Result<(), String> {
 }
 
 pub fn build(arch: Arch, name: &str) -> Result<(), String> {
-    userland::build(arch, false)?;
+    userland::build(arch, crate::board::Board::Generic, &[], false)?;
     let mut order: Vec<&Port> = Vec::new();
     let mut pending = vec![find(name)?];
     while let Some(port) = pending.pop() {
@@ -1010,6 +1011,22 @@ pub fn build(arch: Arch, name: &str) -> Result<(), String> {
 
 pub fn installed(arch: Arch) -> Vec<(String, PathBuf)> {
     files_under(&install_root(arch))
+}
+
+pub fn programs() -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
+    PORTS.iter().filter_map(|port| match port.output {
+        Output::Program { install } => {
+            let extras = port.extras.iter().map(|&(_, target)| target);
+            Some((port.name, core::iter::once(install).chain(extras).collect()))
+        }
+        _ => None,
+    })
+}
+
+pub fn uses_wayland(name: &str) -> bool {
+    PORTS
+        .iter()
+        .any(|port| port.name == name && port.depends.contains(&"wayland"))
 }
 
 pub fn packaged() -> impl Iterator<Item = &'static Port> {

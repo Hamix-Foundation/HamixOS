@@ -31,6 +31,31 @@ int pidfile_fileno(const struct pidfh *file);
 int humanize_number(char *out, size_t size, int64_t number, const char *unit, int scale, int flags);
 int expand_number(const char *text, uint64_t *out);
 
+int hxseat_give(uid_t user);
+
+#define HXSLOT_MENU 0
+#define HXSLOT_KERNEL 1
+#define HXSLOT_INITRD 2
+
+int hxslot_active(void);
+int hxslot_switch(void);
+int64_t hxslot_capacity(int part);
+ssize_t hxslot_read(int part, void *out, size_t size, off_t offset);
+ssize_t hxslot_write(int part, const void *data, size_t size, off_t offset);
+int hxslot_finish(int part, off_t length);
+
+struct hxswap_usage {
+	uint64_t held;
+	uint64_t memory_used;
+	uint64_t memory_limit;
+	uint64_t disk_used;
+	uint64_t disk_limit;
+};
+
+int hxswap_usage(struct hxswap_usage *out);
+int hxswap_create(uint64_t mebibytes);
+int64_t hxswap_room(void);
+
 pid_t forkpty(int *master, char *name, const struct termios *attributes, const struct winsize *size);
 
 #define FPARSELN_UNESCESC 0x01

@@ -1,3 +1,7 @@
+use std::fs::DirBuilder;
+use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt;
+
 use hxposix::sessions::{self, Session};
 use hxposix::user::{self, User};
 use hxposix::{fd, process, terminal};
@@ -6,6 +10,9 @@ const ROOT_PATH: &str = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin";
 const USER_PATH: &str = "/bin:/usr/bin:/usr/local/bin";
 const DEFAULT_SHELL: &str = "/bin/sh";
 const KEPT: [&str; 1] = ["TERM"];
+const RUNTIME_BASE: &str = "/var/run/user";
+const RUNTIME_BASE_MODE: u32 = 0o755;
+const RUNTIME_MODE: u32 = 0o700;
 
 pub fn shell_of(u: &User) -> &str {
     match u.shell.is_empty() {
@@ -77,6 +84,39 @@ pub fn enter_home(u: &User) {
         println!("No home directory {}, logging in with HOME=/", u.home);
         let _ = std::env::set_current_dir("/");
     }
+}
+
+fn runtime_directory(u: &User) -> std::io::Result<String> {
+    let private = |mode: u32, path: &str| match DirBuilder::new().mode(mode).create(path) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    };
+    let path = format!("{RUNTIME_BASE}/{}", u.uid);
+    private(RUNTIME_BASE_MODE, RUNTIME_BASE)?;
+    private(RUNTIME_MODE, &path)?;
+    std::os::unix::fs::lchown(&path, Some(u.uid), Some(u.gid))?;
+    Ok(path)
+}
+
+pub fn open_seat(u: &User) -> Option<String> {
+    if let Err(e) = hxposix::system::give_seat(u.uid) {
+        eprintln!("login: no seat at the display: {}", e.describe());
+    }
+    match runtime_directory(u) {
+        Ok(path) => Some(format!("XDG_RUNTIME_DIR={path}")),
+        Err(e) => {
+            eprintln!("login: no runtime directory: {e}");
+            None
+        }
+    }
+}
+
+pub fn start_command(program: &str, u: &User, env: &[String], argv: &[String]) -> ! {
+    if let Err(e) = user::become_user(u) {
+        crate::fail(program, &format!("cannot become {}: {}", u.name, e.describe()));
+    }
+    let e = process::execute(&argv[0], argv, env);
+    crate::fail(program, &format!("{}: {}", argv[0], e.describe()))
 }
 
 pub fn start_shell(program: &str, u: &User, login: bool, env: Vec<String>, args: &[String]) -> ! {

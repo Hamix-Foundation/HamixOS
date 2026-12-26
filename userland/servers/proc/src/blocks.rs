@@ -6,8 +6,8 @@ use hxrt::sys::abi::{CPtr, Error, ObjectType};
 use hxrt::sys::invoke::cnode_revoke;
 
 const CPTR_DEPTH: usize = usize::BITS as usize;
-const CHUNK_BITS: u8 = 23;
-const KEPT_CHUNKS: usize = 1;
+const CHUNK_BITS: u8 = 21;
+const KEPT_CHUNKS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block(usize);

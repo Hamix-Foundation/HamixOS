@@ -955,6 +955,77 @@ pub fn fault_endpoint() -> CPtr {
     SPACE.lock().fault_endpoint
 }
 
+pub fn map_leased_page(untyped: CPtr, frame: CPtr, va: usize) -> Result<(), Error> {
+    let mut s = SPACE.lock();
+    s.retype(untyped, ObjectType::LargeFrame, 0, frame)?;
+    s.slots.mark_made(frame);
+    s.map(frame, va, Rights::RW, 0)
+}
+
+pub fn receive_lease(endpoint: CPtr, cnode: CPtr, slot: CPtr, ordinal: usize, words: [usize; 3]) -> Option<usize> {
+    let mut label = None;
+    crate::ipc::keeping_message(|| {
+        let buffer = microhx_sys::ipc_buffer();
+        buffer.receive_cnode = cnode;
+        buffer.receive_index = slot;
+        buffer.receive_depth = receive_window(CPTR_DEPTH, 1);
+        let request = microhx_sys::Msg {
+            info: MessageInfo::new(ordinal, 0, 0, words.len()),
+            badge: 0,
+            mr: [words[0], words[1], words[2], 0],
+        };
+        let reply = microhx_sys::call(endpoint, &request);
+        buffer.receive_cnode = 0;
+        buffer.receive_index = 0;
+        buffer.receive_depth = 0;
+        if reply.info.extra_caps() == 1 && reply.info.caps_unwrapped() == 0 {
+            label = Some(reply.label());
+        }
+    });
+    label
+}
+
+#[derive(Clone, Copy)]
+pub struct Unlocked {
+    pub cnode: CPtr,
+    pub vspace: CPtr,
+    tiers: Tiers,
+}
+
+impl Unlocked {
+    pub fn new() -> Option<Self> {
+        let s = SPACE.lock();
+        Some(Self {
+            cnode: s.cnode,
+            vspace: s.vspace,
+            tiers: s.slots.tiers?,
+        })
+    }
+
+    pub fn retype_large_frame(&self, untyped: CPtr, frame: CPtr) -> Result<(), Error> {
+        let (cnode, index) = self.tiers.split(frame);
+        let depth = self.tiers.top_depth();
+        untyped_retype(
+            untyped,
+            ObjectType::LargeFrame,
+            0,
+            self.tiers.top,
+            cnode,
+            depth,
+            index,
+            1,
+        )
+    }
+
+    pub fn map(&self, frame: CPtr, va: usize) -> Result<(), Error> {
+        frame_map(frame, self.vspace, va, Rights::RW, 0)
+    }
+
+    pub fn route_faults(&self, tcb: CPtr, endpoint: CPtr) -> Result<(), Error> {
+        tcb_set_space(tcb, endpoint, self.cnode, self.vspace)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SlotAddress {
     pub cnode: usize,

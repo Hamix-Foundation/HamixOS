@@ -11,12 +11,18 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+radio-model = []
+orangepi-zero2w = ["dep:hxsunxi", "hxdriver/noncoherent"]
+
 [dependencies]
 hxdriver = { path = "../../drivers/lib" }
 hxip = { path = "../../net/ip" }
 hxnic = { path = "../../drivers/nic" }
 hxproto = { path = "../../proto" }
+hxsunxi = { path = "../../drivers/sunxi", optional = true }
 hxrt = { path = "../../rt" }
+hxwlan = { path = "../../wlan" }
 
 [lints]
 workspace = true

@@ -1,3 +1,4 @@
+use nook_ui::session::processor_name;
 use nook_ui::{NodeId, Spec, Ui, icons};
 
 const ARCHITECTURE: &str = match (cfg!(target_arch = "x86_64"), cfg!(target_arch = "aarch64")) {
@@ -5,6 +6,8 @@ const ARCHITECTURE: &str = match (cfg!(target_arch = "x86_64"), cfg!(target_arch
     (_, true) => "aarch64",
     _ => "riscv64",
 };
+
+const UNKNOWN: &str = "Unknown";
 
 pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
     let head = ui.add(page, Spec::new("box").class("about-head"));
@@ -15,12 +18,14 @@ pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
         Spec::label(concat!("Version ", env!("CARGO_PKG_VERSION"))).class("hint"),
     );
     let rows = ui.add(page, Spec::new("box").class("rows"));
-    let processors = alloc::format!("{}", hxrt::space::cpus());
+    let processor = processor_name().unwrap_or_else(|| UNKNOWN.into());
+    let cores = alloc::format!("{}", hxrt::space::cpus());
     let display = alloc::format!("{} × {}", screen.0, screen.1);
     for (name, value) in [
         ("Kernel", "MicroHX"),
         ("Architecture", ARCHITECTURE),
-        ("Processors", processors.as_str()),
+        ("Processor", processor.as_str()),
+        ("Processor cores", cores.as_str()),
         ("Display", display.as_str()),
         ("Desktop", "Nook"),
     ] {

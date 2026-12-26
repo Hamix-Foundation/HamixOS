@@ -28,6 +28,7 @@ pub struct Entry<'a> {
     pub path: &'a str,
     pub cmdline: &'a str,
     pub module: Option<&'a str>,
+    pub module_bytes: Option<usize>,
     pub volume: Option<&'a str>,
 }
 
@@ -165,6 +166,11 @@ impl<'a> Config<'a> {
                         "module" => {
                             if path.is_empty() {
                                 return Err(Error::Config(line_no, "missing path"));
+                            }
+                            if !args.is_empty() {
+                                let bytes = args.parse().ok().filter(|&n: &usize| n > 0);
+                                entry.module_bytes =
+                                    Some(bytes.ok_or(Error::Config(line_no, "a module takes a path and its bytes"))?);
                             }
                             if entry.module.replace(path).is_some() {
                                 return Err(Error::Config(line_no, "only one module per entry is supported"));

@@ -1,3 +1,5 @@
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -8,11 +10,12 @@ use hxip::wire::{
     DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, IpVersion,
     Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
 };
+use hxnic::wireless::Wireless;
 use hxproto::drafts::Drafts;
 use hxproto::holder::Holder;
 use hxproto::net::{
-    Address, Conversation, DATAGRAM, ECHO, Error, FAMILY_V4, FAMILY_V6, HOST_BYTES, LINK_ETHERNET, LINK_LOOPBACK, Link,
-    NET_DEVICE, OPTION_BROADCAST, OPTION_HOP_LIMIT, OPTION_KEEP_ALIVE, OPTION_KEEP_ALIVE_COUNT,
+    Address, Conversation, DATAGRAM, ECHO, Error, FAMILY_V4, FAMILY_V6, HOST_BYTES, LINK_ETHERNET, LINK_LOOPBACK,
+    LINK_WIRELESS, Link, NET_DEVICE, OPTION_BROADCAST, OPTION_HOP_LIMIT, OPTION_KEEP_ALIVE, OPTION_KEEP_ALIVE_COUNT,
     OPTION_KEEP_ALIVE_INTERVAL, OPTION_LINGER, OPTION_LISTENING, OPTION_NO_DELAY, OPTION_RECEIVE_BUFFER,
     OPTION_REUSE_ADDRESS, OPTION_SEND_BUFFER, Resolved, STATE_CLOSE_WAIT, STATE_CLOSED, STATE_CLOSING,
     STATE_ESTABLISHED, STATE_FIN_WAIT_1, STATE_FIN_WAIT_2, STATE_LAST_ACK, STATE_LISTEN, STATE_NONE,
@@ -30,6 +33,7 @@ use hxrt::sys::abi::{CPtr, Rights};
 
 use crate::messages::{BUFFER_BYTES, Messages, datagram_socket, echo_socket};
 use crate::switch::Switch;
+use crate::wire::Wire;
 
 pub const HANDLE_BADGE: usize = 1 << 62;
 const RESERVED_PORTS: core::ops::Range<u16> = 1..1024;
@@ -38,6 +42,7 @@ const INDEX_MASK: usize = (1 << INDEX_BITS) - 1;
 const CLIENT_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::GRANT_REPLY);
 const MAX_SOCKETS: usize = 256;
 const PRIVILEGED_SOCKETS: usize = 32;
+const USER_SOCKETS: usize = 96;
 const STREAM_RECEIVE_BYTES: usize = 32 * 1024;
 const STREAM_SEND_BYTES: usize = 16 * 1024;
 const UDP_HEADER_BYTES: usize = 8;
@@ -53,7 +58,7 @@ const DEFAULT_HOP_LIMIT: u32 = 64;
 const EPHEMERAL_FIRST: u16 = 49152;
 const TIDY_PERIOD: Duration = Duration::from_secs(1);
 const DNS_QUERIES: usize = 4;
-const LINK_NAME: &[u8] = b"net0";
+const LINK_PREFIX: &str = "net";
 const LOOPBACK_NAME: &[u8] = b"lo0";
 const LOOPBACK_PREFIX: u8 = 8;
 const LOCAL_ROUNDS: usize = 64;
@@ -202,6 +207,7 @@ struct Socket {
     read_shut: bool,
     reuse_address: bool,
     may_bind_reserved: bool,
+    user: Option<u32>,
     broadcast: bool,
     linger: u32,
 }
@@ -228,6 +234,7 @@ impl Socket {
             read_shut: false,
             reuse_address: false,
             may_bind_reserved: false,
+            user: None,
             broadcast: false,
             linger: 0,
         }
@@ -287,7 +294,6 @@ pub struct Net {
     drafts: Drafts,
     lease: Option<Lease>,
     link_watchers: Watchers,
-    next_port: u16,
     next_tidy: Instant,
     had_carrier: bool,
     is_lease_stale: bool,
@@ -316,6 +322,10 @@ fn listening_socket(family: u8) -> tcp::Socket<'static> {
     socket
 }
 
+fn link_name(index: usize) -> String {
+    format!("{LINK_PREFIX}{index}")
+}
+
 fn link_local(mac: [u8; 6]) -> Ipv6Cidr {
     let mut octets = [0u8; 16];
     octets[0] = 0xfe;
@@ -332,10 +342,15 @@ fn link_local(mac: [u8; 6]) -> Ipv6Cidr {
 }
 
 impl Net {
-    pub fn new(mut device: Switch, endpoint: Endpoint, seed: u64) -> Self {
+    pub fn new(mut device: Switch, endpoint: Endpoint) -> Self {
+        if let Some(radio) = device
+            .active()
+            .and_then(|active| device.wire_mut(active)?.wireless_mut())
+        {
+            radio.resume();
+        }
         let mac = device.mac();
-        let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
-        config.random_seed = seed;
+        let config = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)), hxrt::random::u64);
         let mut iface = Interface::new(config, &mut device, now());
         iface.update_ip_addrs(|addrs| {
             let _ = addrs.push(IpCidr::Ipv6(link_local(mac)));
@@ -361,7 +376,6 @@ impl Net {
             next_tidy: now(),
             had_carrier: false,
             is_lease_stale: false,
-            next_port: EPHEMERAL_FIRST + (seed % 1024) as u16,
             endpoint,
         }
     }
@@ -382,10 +396,24 @@ impl Net {
         }
         self.reap_closing();
         self.tidy();
+        let radio = self.follow_radio();
         match self.device.has_local() {
             true => Some(Duration::ZERO),
-            false => self.iface.poll_delay(now(), &self.set),
+            false => [radio, self.iface.poll_delay(now(), &self.set)]
+                .into_iter()
+                .flatten()
+                .min(),
         }
+    }
+
+    fn follow_radio(&mut self) -> Option<Duration> {
+        let now_ms = now().total_millis() as u64;
+        let (next, has_changed) = self.device.tick(now_ms);
+        if has_changed {
+            self.follow_carrier();
+            self.link_changed();
+        }
+        next.map(|next| Duration::from_millis(next.saturating_sub(now_ms)))
     }
 
     fn tidy(&mut self) {
@@ -458,26 +486,27 @@ impl Net {
         self.set.get_mut::<dns::Socket>(self.dns).update_servers(&servers);
         match lease {
             Some(l) => hxrt::println!(
-                "hxnet: net0 {} gateway {} dns {}",
+                "hxnet: {} {} gateway {} dns {}",
+                self.active_name(),
                 l.address,
                 l.router.unwrap_or(Ipv4Address::UNSPECIFIED),
                 l.dns.unwrap_or(Ipv4Address::UNSPECIFIED)
             ),
-            None => hxrt::println!("hxnet: net0 lost its address"),
+            None => hxrt::println!("hxnet: {} lost its address", self.active_name()),
         }
         self.lease = lease;
         self.link_changed();
     }
 
     fn follow_carrier(&mut self) {
-        let has_carrier = self.device.wire().is_some_and(|wire| wire.carrier());
+        let has_carrier = self.device.active_wire().is_some_and(Wire::carrier);
         if has_carrier == self.had_carrier {
             return;
         }
         self.had_carrier = has_carrier;
         if !has_carrier {
             self.is_lease_stale = self.lease.is_some();
-        } else if self.device.enabled() && (self.lease.is_none() || core::mem::take(&mut self.is_lease_stale)) {
+        } else if self.lease.is_none() || core::mem::take(&mut self.is_lease_stale) {
             self.set.get_mut::<dhcpv4::Socket>(self.dhcp).reset();
         }
         self.link_changed();
@@ -495,19 +524,20 @@ impl Net {
         Ok(())
     }
 
-    pub fn no_radio(&self, index: u32) -> Error {
-        match self.link(index) {
-            Some(_) => Error::Unsupported,
-            None => Error::NotFound,
-        }
+    fn active_name(&self) -> String {
+        link_name(self.device.active().unwrap_or_default())
+    }
+
+    pub fn radio(&mut self, index: u32) -> Result<&mut dyn Wireless, Error> {
+        let wire = self.device.wire_mut(index as usize).ok_or(Error::NotFound)?;
+        wire.wireless_mut().ok_or(Error::Unsupported)
     }
 
     pub fn link(&self, index: u32) -> Option<Link> {
-        let has_wire = self.device.wire().is_some();
-        match (index, has_wire) {
-            (0, true) => Some(self.wire_link()),
-            (0, false) | (1, true) => Some(self.loopback_link()),
-            _ => None,
+        let index = index as usize;
+        match self.device.wires().get(index) {
+            Some(wire) => Some(self.wire_link(index, wire)),
+            None => (index == self.device.wires().len()).then(|| self.loopback_link()),
         }
     }
 
@@ -529,50 +559,77 @@ impl Net {
         }
     }
 
-    fn wire_link(&self) -> Link {
-        let mac = self.device.mac();
+    fn wire_link(&self, index: usize, wire: &Wire) -> Link {
         let mut hardware = [0u8; 8];
-        hardware[2..].copy_from_slice(&mac);
+        hardware[2..].copy_from_slice(&wire.station());
         let unknown = Address::v4([0; 4], 0);
+        let is_active = self.device.active() == Some(index);
+        let lease = self.lease.filter(|_| is_active);
+        let shown = |address: Option<Ipv4Address>| address.map_or(unknown, |a| Address::v4(a.octets(), 0));
         Link {
-            name: Bytes::from_slice(LINK_NAME).unwrap_or_default(),
-            kind: LINK_ETHERNET,
-            enabled: self.device.enabled(),
-            carrier: self.device.wire().is_some_and(|wire| wire.carrier()),
-            configured: self.lease.is_some(),
+            name: Bytes::from_slice(link_name(index).as_bytes()).unwrap_or_default(),
+            kind: match wire.wireless() {
+                Some(_) => LINK_WIRELESS,
+                None => LINK_ETHERNET,
+            },
+            enabled: is_active,
+            carrier: wire.carrier(),
+            configured: lease.is_some(),
             hardware: u64::from_be_bytes(hardware),
-            address: self
-                .lease
-                .map_or(unknown, |l| Address::v4(l.address.address().octets(), 0)),
-            prefix: self.lease.map_or(0, |l| l.address.prefix_len()),
-            gateway: self
-                .lease
-                .and_then(|l| l.router)
-                .map_or(unknown, |r| Address::v4(r.octets(), 0)),
-            dns: self
-                .lease
-                .and_then(|l| l.dns)
-                .map_or(unknown, |d| Address::v4(d.octets(), 0)),
-            received: self.device.wire().map_or(0, |wire| wire.received),
-            sent: self.device.wire().map_or(0, |wire| wire.sent),
+            address: shown(lease.map(|l| l.address.address())),
+            prefix: lease.map_or(0, |l| l.address.prefix_len()),
+            gateway: shown(lease.and_then(|l| l.router)),
+            dns: shown(lease.and_then(|l| l.dns)),
+            received: wire.received,
+            sent: wire.sent,
         }
     }
 
+    fn take_wire(&mut self, index: usize) {
+        self.device.activate(Some(index));
+        let mac = self.device.mac();
+        self.iface
+            .set_hardware_addr(HardwareAddress::Ethernet(EthernetAddress(mac)));
+        self.iface.update_ip_addrs(|addrs| {
+            addrs.retain(|cidr| !matches!(cidr, IpCidr::Ipv6(v6) if v6.address().is_unicast_link_local()));
+            let _ = addrs.push(IpCidr::Ipv6(link_local(mac)));
+        });
+        self.set.get_mut::<dhcpv4::Socket>(self.dhcp).reset();
+        self.had_carrier = self.device.active_wire().is_some_and(Wire::carrier);
+        self.is_lease_stale = false;
+    }
+
     pub fn set_enabled(&mut self, index: u32, enabled: bool) -> Result<(), Error> {
-        match self.link(index).ok_or(Error::NotFound)?.kind {
-            LINK_ETHERNET => {}
-            _ => return Err(Error::Unsupported),
+        let index = index as usize;
+        if index >= self.device.wires().len() {
+            return Err(self.link(index as u32).map_or(Error::NotFound, |_| Error::Unsupported));
         }
-        if self.device.enabled() == enabled {
+        if (self.device.active() == Some(index)) == enabled {
             return Ok(());
         }
-        self.device.enable(enabled);
-        hxrt::println!("hxnet: net0 {}", if enabled { "enabled" } else { "disabled" });
+        hxrt::println!(
+            "hxnet: {} {}",
+            link_name(index),
+            if enabled { "enabled" } else { "disabled" }
+        );
+        if let Some(active) = self.device.active() {
+            self.disconnect_all();
+            self.device.activate(None);
+            if let Ok(radio) = self.radio(active as u32) {
+                radio.leave();
+            }
+        }
         if enabled {
-            self.set.get_mut::<dhcpv4::Socket>(self.dhcp).reset();
-            self.link_changed();
-            return Ok(());
+            if let Ok(radio) = self.radio(index as u32) {
+                radio.resume();
+            }
+            self.take_wire(index);
         }
+        self.link_changed();
+        Ok(())
+    }
+
+    fn disconnect_all(&mut self) {
         for index in 0..self.sockets.len() {
             if let Some(socket) = self.sockets[index].as_mut() {
                 let stream = (socket.kind == Kind::Stream).then(|| self.set.get::<tcp::Socket>(socket.handle));
@@ -587,7 +644,6 @@ impl Net {
             }
         }
         self.apply(None);
-        Ok(())
     }
 
     fn socket_of(&mut self, badge: usize) -> Result<usize, Error> {
@@ -627,8 +683,9 @@ impl Net {
     }
 
     fn has_room_for(&self, socket: &Socket) -> bool {
-        let live = self.sockets.iter().flatten().count();
-        socket.may_bind_reserved || live < MAX_SOCKETS - PRIVILEGED_SOCKETS
+        let live = self.sockets.iter().flatten();
+        let owned = live.clone().filter(|s| s.user == socket.user).count();
+        socket.may_bind_reserved || (owned < USER_SOCKETS && live.count() < MAX_SOCKETS - PRIVILEGED_SOCKETS)
     }
 
     fn insert(&mut self, socket: Socket) -> Result<usize, Error> {
@@ -656,7 +713,7 @@ impl Net {
         Ok(self.sockets.len() - 1)
     }
 
-    pub fn open(&mut self, kind: u8, family: u8, may_bind_reserved: bool) -> Result<Cap, Error> {
+    pub fn open(&mut self, kind: u8, family: u8, may_bind_reserved: bool, user: Option<u32>) -> Result<Cap, Error> {
         if family != FAMILY_V4 && family != FAMILY_V6 {
             return Err(Error::Unsupported);
         }
@@ -668,6 +725,7 @@ impl Net {
         };
         let socket = Socket {
             may_bind_reserved,
+            user,
             ..Socket::new(kind, family, handle)
         };
         let id = self.insert(socket)?;
@@ -777,7 +835,7 @@ impl Net {
     }
 
     fn reaches(&self, address: IpAddress) -> bool {
-        self.device.enabled() || self.iface.has_ip_addr(address)
+        self.device.active().is_some() || self.iface.has_ip_addr(address)
     }
 
     fn taken(&self, id: usize, wanted: IpListenEndpoint) -> bool {
@@ -799,11 +857,11 @@ impl Net {
         self.taken(id, wanted)
     }
 
-    fn ephemeral(&mut self, id: usize) -> Result<u16, Error> {
+    fn ephemeral(&self, id: usize) -> Result<u16, Error> {
         let span = u16::MAX - EPHEMERAL_FIRST;
-        for _ in 0..=span {
-            let port = self.next_port;
-            self.next_port = if port == u16::MAX { EPHEMERAL_FIRST } else { port + 1 };
+        let first = hxrt::random::below(u64::from(span) + 1) as u16;
+        for step in 0..=span {
+            let port = EPHEMERAL_FIRST + (first + step) % (span + 1);
             if !self.taken(id, IpListenEndpoint { addr: None, port }) {
                 return Ok(port);
             }
@@ -976,6 +1034,7 @@ impl Net {
         let mut connection = Socket::new(Kind::Stream, family, accepted);
         connection.connected = true;
         connection.may_bind_reserved = self.socket(id).may_bind_reserved;
+        connection.user = self.socket(id).user;
         let child = self.insert(connection)?;
         let cap = self.mint(child).inspect_err(|_| self.release(child))?;
         let peer = remote.map_or(Address::v4([0; 4], 0), address_of);

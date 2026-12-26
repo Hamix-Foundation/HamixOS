@@ -1,6 +1,7 @@
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 pub const STATE: &str = "/var/lib/pantry";
@@ -19,7 +20,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Io(path, e) => write!(f, "{}: {e}", path.display()),
             Self::Corrupt(path) => write!(f, "{}: damaged record", path.display()),
-            Self::Locked => write!(f, "another pantry is running (remove {LOCK} if it is not)"),
+            Self::Locked => write!(f, "another pantry is running"),
         }
     }
 }
@@ -122,24 +123,23 @@ pub fn forget(name: &str) -> Result<(), StoreError> {
     fs::remove_file(&path).map_err(io_error(&path))
 }
 
-pub struct Lock;
+pub struct Lock {
+    _file: File,
+}
 
 impl Lock {
     pub fn take() -> Result<Self, StoreError> {
         let state = Path::new(STATE);
         fs::create_dir_all(state).map_err(io_error(state))?;
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(LOCK) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(StoreError::Locked),
-            Err(e) => return Err(StoreError::Io(PathBuf::from(LOCK), e)),
-        };
-        let _ = writeln!(file, "{}", std::process::id());
-        Ok(Self)
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(LOCK);
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(LOCK)
+            .map_err(io_error(Path::new(LOCK)))?;
+        match hxposix::fd::try_lock_exclusive(file.as_raw_fd()) {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(_) => Err(StoreError::Locked),
+        }
     }
 }

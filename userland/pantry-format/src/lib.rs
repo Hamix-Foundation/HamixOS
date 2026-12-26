@@ -2,7 +2,9 @@
 
 extern crate alloc;
 
+pub mod cpio;
 pub mod index;
+pub mod release;
 pub mod tar;
 pub mod version;
 
@@ -12,6 +14,10 @@ pub use version::compare_versions;
 pub const INSTALL_PREFIX: &str = "usr/local/";
 pub const INDEX_FILE: &str = "INDEX";
 pub const SIGNATURE_FILE: &str = "INDEX.sig";
+pub const SYSTEM_INDEX_FILE: &str = "SYSTEM";
+pub const SYSTEM_SIGNATURE_FILE: &str = "SYSTEM.sig";
+const SYSTEM_PACKAGE: &str = "hamixos";
+const PATH_MAX: usize = 256;
 
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -31,17 +37,29 @@ pub fn valid_version(version: &str) -> bool {
 }
 
 pub fn archive_name(name: &str, version: &str, arch: &str) -> alloc::string::String {
-    alloc::format!("{name}-{version}-{arch}.tar")
+    let kind = if is_system(name) { "cpio" } else { "tar" };
+    alloc::format!("{name}-{version}-{arch}.{kind}")
+}
+
+pub fn is_system(name: &str) -> bool {
+    valid_name(name)
+        && name
+            .strip_prefix(SYSTEM_PACKAGE)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+pub(crate) fn is_clean(path: &str) -> bool {
+    path.len() < PATH_MAX
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != ".." && part.bytes().all(|b| b >= 0x20 && b != 0x7f))
 }
 
 pub fn install_path(path: &str) -> Option<&str> {
     let path = path.strip_prefix("./").unwrap_or(path);
     let trimmed = path.strip_suffix('/').unwrap_or(path);
     let inside = trimmed.starts_with(INSTALL_PREFIX) || trimmed == INSTALL_PREFIX.trim_end_matches('/');
-    let clean = trimmed
-        .split('/')
-        .all(|part| !part.is_empty() && part != "." && part != ".." && part.bytes().all(|b| b >= 0x20 && b != 0x7f));
-    (inside && clean && trimmed.len() < 256).then_some(trimmed)
+    (inside && is_clean(trimmed)).then_some(trimmed)
 }
 
 #[cfg(test)]

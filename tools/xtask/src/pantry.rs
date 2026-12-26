@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxpantry::index::render_public_key;
-use hxpantry::{INDEX_FILE, Index, Package, SIGNATURE_FILE, Signature, tar};
+use hxpantry::{INDEX_FILE, Index, Package, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature, tar};
 
-use crate::{Arch, ports, root, userland};
+use crate::board::Board;
+use crate::{Arch, Options, builder, ports, release, root, userland};
 
 pub const REPOSITORY: &str = "main";
 pub const DEFAULT_URL: &str = "http://hamixfoundation.org/hamixos/pantry";
+pub const REPOSITORIES_PATH: &str = "etc/pantry/repositories";
 const KEY_VARIABLE: &str = "HAMIXOS_PANTRY_KEY";
 const SEED_BYTES: usize = 32;
 const EXECUTABLE: u32 = 0o755;
@@ -31,7 +33,7 @@ struct Recipe {
     files: Vec<(String, PathBuf)>,
 }
 
-fn key_path() -> PathBuf {
+pub fn key_path() -> PathBuf {
     match std::env::var_os(KEY_VARIABLE) {
         Some(path) => PathBuf::from(path),
         None => {
@@ -77,16 +79,34 @@ fn signing_seed() -> Result<[u8; SEED_BYTES], String> {
     }
 }
 
+pub fn repository_list(url: &str) -> String {
+    format!(
+        "# <name> <url>, one repository on a line; the address holds <arch>/INDEX\n\
+         # change it with: pantry repos set {REPOSITORY} http://192.168.1.10:5000/hamixos/pantry\n\
+         {REPOSITORY} {url}\n"
+    )
+}
+
+pub fn check_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("the repository address starts with http://")?;
+    match rest.is_empty() || rest.starts_with('/') || rest.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        true => Err(format!("{url:?} is not a repository address")),
+        false => Ok(()),
+    }
+}
+
+pub fn public_key_text() -> Result<String, String> {
+    Ok(render_public_key(&hxsign::public_key(&signing_seed()?)))
+}
+
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>, String> {
-    let public = hxsign::public_key(&signing_seed()?);
     Ok(vec![
-        (
-            "etc/pantry/repositories".to_string(),
-            format!("{REPOSITORY} {DEFAULT_URL}\n").into_bytes(),
-        ),
+        (REPOSITORIES_PATH.to_string(), repository_list(DEFAULT_URL).into_bytes()),
         (
             format!("etc/pantry/keys/{REPOSITORY}.pub"),
-            render_public_key(&public).into_bytes(),
+            public_key_text()?.into_bytes(),
         ),
     ])
 }
@@ -172,7 +192,7 @@ fn archive(recipe: &Recipe) -> Result<(Vec<u8>, u64), String> {
 }
 
 fn stripped_programs(arch: Arch) -> Result<PathBuf, String> {
-    userland::build(arch, false)?;
+    userland::build(arch, crate::board::Board::Generic, &[], false)?;
     let built = userland::output_dir(arch, false);
     let out = built.join("packages");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -186,7 +206,8 @@ pub fn default_output() -> PathBuf {
     root().join("target/pantry/repo")
 }
 
-pub fn build(arch: Arch, with_ports: bool, out: &Path) -> Result<PathBuf, String> {
+pub fn build(base: &Options, version: &str, out: &Path) -> Result<PathBuf, String> {
+    let (arch, with_ports) = (base.arch, base.ports);
     let seed = signing_seed()?;
     let programs = stripped_programs(arch)?;
     let mut recipes = vec![clicker(&programs)];
@@ -203,20 +224,56 @@ pub fn build(arch: Arch, with_ports: bool, out: &Path) -> Result<PathBuf, String
     let mut packages = Vec::new();
     for recipe in &recipes {
         let (bytes, installed_size) = archive(recipe)?;
-        let file = hxpantry::archive_name(&recipe.name, &recipe.version, arch.name());
-        std::fs::write(dir.join(&file), &bytes).map_err(|e| format!("{file}: {e}"))?;
-        packages.push(Package {
-            name: recipe.name.clone(),
-            version: recipe.version.clone(),
-            summary: recipe.summary.clone(),
-            license: recipe.license.clone(),
-            depends: Vec::new(),
-            archive: file,
-            size: bytes.len() as u64,
-            installed_size,
-            sha256: hxsign::sha256(&bytes),
-        });
+        packages.push(publish(&dir, recipe, arch, &bytes, installed_size)?);
     }
+    write_index(&dir, arch, &seed, (INDEX_FILE, SIGNATURE_FILE), packages)?;
+    let mut systems = Vec::new();
+    for &board in Board::on(arch) {
+        let bytes = builder::update(version, board, base)?;
+        let recipe = Recipe {
+            name: release::package_name(board),
+            version: version.into(),
+            summary: format!("HamixOS for {}", board.key()),
+            license: "GPL-3.0-or-later".into(),
+            files: Vec::new(),
+        };
+        systems.push(publish(&dir, &recipe, arch, &bytes, bytes.len() as u64)?);
+    }
+    write_index(&dir, arch, &seed, (SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE), systems)?;
+    println!("pantry: signed lists in {}", dir.display());
+    Ok(dir)
+}
+
+fn publish(dir: &Path, recipe: &Recipe, arch: Arch, bytes: &[u8], installed_size: u64) -> Result<Package, String> {
+    let file = hxpantry::archive_name(&recipe.name, &recipe.version, arch.name());
+    std::fs::write(dir.join(&file), bytes).map_err(|e| format!("{file}: {e}"))?;
+    println!(
+        "pantry: {} {} for {} ({} bytes)",
+        recipe.name,
+        recipe.version,
+        arch.name(),
+        bytes.len()
+    );
+    Ok(Package {
+        name: recipe.name.clone(),
+        version: recipe.version.clone(),
+        summary: recipe.summary.clone(),
+        license: recipe.license.clone(),
+        depends: Vec::new(),
+        archive: file,
+        size: bytes.len() as u64,
+        installed_size,
+        sha256: hxsign::sha256(bytes),
+    })
+}
+
+fn write_index(
+    dir: &Path,
+    arch: Arch,
+    seed: &[u8; SEED_BYTES],
+    (index_file, signature_file): (&str, &str),
+    packages: Vec<Package>,
+) -> Result<(), String> {
     let serial = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -229,18 +286,7 @@ pub fn build(arch: Arch, with_ports: bool, out: &Path) -> Result<PathBuf, String
     };
     let text = index.render();
     Index::parse(&text).map_err(|e| format!("generated index does not parse: {e:?}"))?;
-    let signature = Signature::create(REPOSITORY, &seed, text.as_bytes());
-    std::fs::write(dir.join(INDEX_FILE), &text).map_err(|e| format!("{INDEX_FILE}: {e}"))?;
-    std::fs::write(dir.join(SIGNATURE_FILE), signature.render()).map_err(|e| format!("{SIGNATURE_FILE}: {e}"))?;
-    for p in &index.packages {
-        println!(
-            "pantry: {} {} for {} ({} bytes)",
-            p.name,
-            p.version,
-            arch.name(),
-            p.size
-        );
-    }
-    println!("pantry: signed index in {}", dir.display());
-    Ok(dir)
+    let signature = Signature::create(REPOSITORY, seed, text.as_bytes());
+    std::fs::write(dir.join(index_file), &text).map_err(|e| format!("{index_file}: {e}"))?;
+    std::fs::write(dir.join(signature_file), signature.render()).map_err(|e| format!("{signature_file}: {e}"))
 }

@@ -271,6 +271,7 @@ fn fail() -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn rust_start(bi: &'static BootInfo) -> ! {
     microhx_sys::set_ipc_buffer(bi.ipc_buffer);
+    microhx_sys::debug::set_control(bi.debug_control);
     println!("selftest: hello from user space");
     check!(bi.magic == BOOTINFO_MAGIC, "boot info magic {:#x}", bi.magic);
     check!(
@@ -318,6 +319,7 @@ extern "C" fn rust_start(bi: &'static BootInfo) -> ! {
     };
 
     run("kernel log", &mut env, test_kernel_log);
+    run("debug control", &mut env, console::test_debug_control);
     run("boot records", &mut env, handoff::test_records);
     run("initrd archive", &mut env, handoff::test_initrd);
     run("initrd memory returned", &mut env, handoff::test_initrd_memory);
@@ -2581,6 +2583,7 @@ fn test_preempt(env: &mut Env) {
 }
 
 const FUZZ_BITS: usize = 6;
+const FUZZ_DEBUG_SLOT: usize = (1 << FUZZ_BITS) - 1;
 const FUZZ_TARGET: usize = parse_env(option_env!("MICROHX_FUZZ"), 40_000);
 const FUZZ_SEED: usize = parse_env(option_env!("MICROHX_FUZZ_SEED"), 1);
 const FUZZ_GUIDED: bool = parse_env(option_env!("MICROHX_FUZZ_GUIDED"), 1) != 0;
@@ -2816,7 +2819,7 @@ extern "C" fn fuzzer(arg: usize) -> ! {
     let mut rng = Rng((seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let buf = unsafe { &mut *(FUZZ_BUF[me].load(Ordering::Relaxed) as *mut microhx_sys::abi::IpcBuffer) };
     let corpus = unsafe { &mut (*CORPORA.0.get())[me] };
-    let guided = FUZZ_GUIDED && microhx_sys::debug_coverage().edges != 0;
+    let guided = FUZZ_GUIDED && microhx_sys::debug_coverage_with(FUZZ_DEBUG_SLOT).edges != 0;
     loop {
         let call = if guided && corpus.len != 0 && rng.below(2) == 0 {
             let mut c = corpus.calls[rng.below(corpus.len)];
@@ -2828,7 +2831,7 @@ extern "C" fn fuzzer(arg: usize) -> ! {
         if call.run(buf).label() == 0 {
             FUZZ_OK.fetch_add(1, Ordering::Relaxed);
         }
-        if guided && microhx_sys::debug_coverage().new != 0 && !call.blocking() {
+        if guided && microhx_sys::debug_coverage_with(FUZZ_DEBUG_SLOT).new != 0 && !call.blocking() {
             corpus.calls[corpus.next] = call;
             corpus.next = (corpus.next + 1) % CORPUS_LEN;
             corpus.len = (corpus.len + 1).min(CORPUS_LEN);
@@ -2864,6 +2867,16 @@ fn fuzz_populate(env: &mut Env, f: &FuzzObjects) {
         cnode_copy(f.cnode, 2 + i, 64, SLOT_CNODE, o, 64, Rights::ALL).expect("fuzz object");
     }
     cnode_copy(f.cnode, 11, 64, SLOT_CNODE, f.control, 64, Rights::ALL).expect("fuzz sched control");
+    cnode_copy(
+        f.cnode,
+        FUZZ_DEBUG_SLOT,
+        64,
+        SLOT_CNODE,
+        env.bi.debug_control,
+        64,
+        Rights::ALL,
+    )
+    .expect("fuzz debug control");
     untyped_retype(env.ut, ObjectType::Untyped, 16, f.cnode, 0, 0, 12, 1).expect("fuzz untyped");
 }
 

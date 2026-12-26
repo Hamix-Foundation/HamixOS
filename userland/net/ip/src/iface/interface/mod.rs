@@ -82,17 +82,14 @@ pub struct InterfaceInner {
 
 #[non_exhaustive]
 pub struct Config {
-    pub random_seed: u64,
+    pub random: crate::rand::Source,
 
     pub hardware_addr: HardwareAddress,
 }
 
 impl Config {
-    pub fn new(hardware_addr: HardwareAddress) -> Self {
-        Config {
-            random_seed: 0,
-            hardware_addr,
-        }
+    pub fn new(hardware_addr: HardwareAddress, random: crate::rand::Source) -> Self {
+        Config { random, hardware_addr }
     }
 }
 
@@ -105,7 +102,7 @@ impl Interface {
             "The hardware address does not match the medium of the interface."
         );
 
-        let mut rand = Rand::new(config.random_seed);
+        let mut rand = Rand::new(config.random);
 
         let mut ipv4_id;
 

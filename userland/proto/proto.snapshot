@@ -115,7 +115,7 @@ protocol hxinitrd 3.0
   error 1 NotFound
   error 2 BadOffset
   error 3 NoWindow
-protocol hxproc 2.15
+protocol hxproc 2.16
   struct Exit { pid: u64, how: u8, code: i64 }
   struct Credentials { uid: u32, euid: u32, suid: u32, gid: u32, egid: u32, sgid: u32, groups_len: u8, groups: [u32; 16] }
   struct Inherited { fd: u32, status: u32 }
@@ -190,6 +190,9 @@ protocol hxproc 2.15
   message 78 session_terminal() -> option<u32>
   message 79 set_session_terminal(number: u32) -> ()
   message 80 stage_program(program: cap) -> ()
+  message 81 lend_memory(size_bits: u8, id: u64, urgent: bool) -> cap
+  message 82 reclaim_memory(id: u64) -> ()
+  message 83 memory_state() -> u8
   message 66 watch_exit(pid: u64, waiter: u64, signal: option<cap>) -> option<Exit>
   error 1 NotFound
   error 2 BadImage
@@ -203,7 +206,7 @@ protocol hxproc 2.15
   error 10 NoAccess
   error 11 TooLong
   error 12 TooManyProcesses
-protocol hxplatform 1.5
+protocol hxplatform 1.6
   struct Framebuffer { base: u64, size: u64, width: u32, height: u32, stride: u32, format: u32 }
   struct PciHost { ecam: u64, first_bus: u8, last_bus: u8 }
   struct Msi { address: u64, data: u32 }
@@ -219,6 +222,7 @@ protocol hxplatform 1.5
   message 23 splash() -> u8
   message 24 isa_interrupt(line: u8) -> cap
   message 25 io_device(requester: u16) -> cap
+  message 26 board() -> bytes<64>
   error 1 Absent
   error 2 NotDevice
   error 3 NoMemory
@@ -495,7 +499,42 @@ protocol hxproto.selftest 2.3
   message 31 abandon() -> u32
   error 1 Overflow
   error 2 Denied
-protocol hxwin 1.9
+protocol hxslot 1.0
+  message 16 active() -> bytes<1>
+  message 17 window_page(index: u8) -> cap
+  message 18 capacity(part: u8) -> u64
+  message 19 read_active(part: u8, offset: u64, count: u32) -> ()
+  message 20 write_spare(part: u8, offset: u64, count: u32) -> ()
+  message 21 finish_spare(part: u8, length: u64) -> ()
+  message 22 switch() -> bytes<1>
+  error 1 Absent
+  error 2 TooLarge
+  error 3 NotWritten
+  error 11 Invalid
+  error 15 Io
+  error 20 NotPermitted
+protocol hxswap 1.0
+  struct Usage { held_bytes: u64, memory_bytes: u64, memory_limit: u64, disk_used: u64, disk_limit: u64 }
+  message 16 session() -> cap
+  message 17 window_page(index: u8) -> cap
+  message 18 put(segment: u64) -> ()
+  message 19 take(segment: u64) -> ()
+  message 20 discard(first: u64, count: u32) -> ()
+  message 21 usage() -> Usage
+  message 22 create(mebibytes: u64) -> ()
+  message 23 room() -> u64
+  error 1 Full
+  error 2 Absent
+  error 3 Lost
+  error 4 TooManySessions
+  error 5 NoRoom
+  error 6 Exists
+  error 7 NoDisk
+  error 11 Invalid
+  error 13 NoMemory
+  error 15 Io
+  error 20 NotPermitted
+protocol hxwin 1.10
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
@@ -528,6 +567,8 @@ protocol hxwin 1.9
   message 40 confine(surface: u32, mode: u8) -> ()
   message 41 identify(surface: u32, app: bytes<64>) -> ()
   message 42 identity(surface: u32) -> bytes<64>
+  message 43 seat(user: u32) -> ()
+  message 44 invite(process: u64) -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions
@@ -544,7 +585,8 @@ protocol hxwin 1.9
   error 14 Taken
   error 15 NotManager
   error 16 BadConfinement
-protocol hxnet 1.9
+  error 17 NotPermitted
+protocol hxnet 1.10
   struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
   struct Time { seconds: i64, nanos: u32 }
   struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
@@ -553,6 +595,8 @@ protocol hxnet 1.9
   struct Resolved { count: u8, first: Address, second: Address, third: Address, fourth: Address }
   struct Station { ssid: bytes<32>, quality: u8, security: u8, channel: u8, connected: bool }
   struct Conversation { next: u32, kind: u8, family: u8, state: u8, received: u32, unsent: u32, local: Address, peer: Address }
+  struct RadioState { state: u8, failure: u8, ssid: bytes<32> }
+  struct KnownNetwork { ssid: bytes<32>, secured: bool, master: bytes<32> }
   message 18 duplicate() -> cap
   message 19 close() -> ()
   message 20 read(count: u32) -> bytes<768>
@@ -589,6 +633,12 @@ protocol hxnet 1.9
   message 120 send_message(last: bytes<768>, staged: bool, to: option<Address>, wait: bool) -> u32
   message 121 receive_message(count: u32, keep: bool) -> (bytes<768>, u32, Address)
   message 122 conversation(position: u32) -> option<Conversation>
+  message 123 stations(index: u32) -> u32
+  message 124 radio(index: u32) -> RadioState
+  message 125 leave(index: u32) -> ()
+  message 126 known(index: u32, position: u32) -> option<KnownNetwork>
+  message 127 remember(index: u32, network: KnownNetwork) -> ()
+  message 128 forget(index: u32, ssid: bytes<32>) -> ()
   message 142 waiting() -> (u32, u32)
   error 1 NotFound
   error 7 BadHandle

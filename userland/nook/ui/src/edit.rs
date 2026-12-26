@@ -193,7 +193,7 @@ impl Ui {
             .map_or(1, |(inner, step, _)| (inner.height / step).max(1) as usize);
         let node = &mut self.nodes[id];
         let changed = apply(&mut node.spec.text, &mut node.caret, key, page, extend);
-        self.dirty = true;
+        self.touch(id);
         changed.then_some(Response::Changed(id))
     }
 
@@ -214,13 +214,15 @@ impl Ui {
             false => inserted.chars().filter(|&c| c != '\r').collect(),
         };
         insert(&mut node.spec.text, &mut node.caret, &cleaned);
-        self.dirty = true;
+        self.touch(id);
     }
 
     pub fn delete_selection(&mut self, id: NodeId) -> bool {
         let node = &mut self.nodes[id];
         let removed = take_selection(&mut node.spec.text, &mut node.caret);
-        self.dirty |= removed;
+        if removed {
+            self.touch(id);
+        }
         removed
     }
 
@@ -228,7 +230,7 @@ impl Ui {
         let node = &mut self.nodes[id];
         node.caret.anchor = Some(0);
         node.caret.index = node.spec.text.chars().count();
-        self.dirty = true;
+        self.touch(id);
     }
 
     pub(crate) fn place_caret(&mut self, id: NodeId, x: i32, y: i32, extend: bool) {
@@ -251,7 +253,7 @@ impl Ui {
         caret.index = index;
         caret.goal = None;
         caret.follow = true;
-        self.dirty = true;
+        self.touch(id);
     }
 
     pub(crate) fn fit_editor(&mut self, id: NodeId, inner: Rect) {

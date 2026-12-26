@@ -4,6 +4,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 const MAX_REDIRECTS: usize = 5;
+const MAX_CHUNK_LINE_BYTES: usize = 256;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_PORT: u16 = 80;
@@ -45,6 +46,15 @@ pub struct Url {
     pub host: String,
     pub port: u16,
     pub path: String,
+}
+
+impl fmt::Display for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.port {
+            DEFAULT_PORT => write!(f, "http://{}{}", self.host, self.path),
+            port => write!(f, "http://{}:{port}{}", self.host, self.path),
+        }
+    }
 }
 
 impl Url {
@@ -107,16 +117,27 @@ struct Head {
     location: Option<String>,
 }
 
+fn read_line(reader: &mut impl BufRead, line: &mut String, limit: usize) -> Result<usize, HttpError> {
+    line.clear();
+    let read = reader.take(limit as u64).read_line(line)?;
+    match read == limit && !line.ends_with('\n') {
+        true => Err(HttpError::Malformed("line too long")),
+        false => Ok(read),
+    }
+}
+
 fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
     let mut line = String::new();
     let mut total = 0;
     let mut next_line = |line: &mut String| -> Result<(), HttpError> {
-        line.clear();
-        let n = reader.read_line(line)?;
+        let left = MAX_HEADER_BYTES
+            .checked_sub(total)
+            .filter(|&left| left > 0)
+            .ok_or(HttpError::Malformed("header too long"))?;
+        let n = read_line(reader, line, left)?;
         total += n;
-        match (n, total > MAX_HEADER_BYTES) {
-            (0, _) => Err(HttpError::Malformed("connection closed in the header")),
-            (_, true) => Err(HttpError::Malformed("header too long")),
+        match n {
+            0 => Err(HttpError::Malformed("connection closed in the header")),
             _ => Ok(()),
         }
     };
@@ -152,7 +173,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
 }
 
 fn read_limited(reader: &mut impl Read, length: u64, limit: u64, out: &mut Vec<u8>) -> Result<(), HttpError> {
-    if out.len() as u64 + length > limit {
+    if (out.len() as u64).saturating_add(length) > limit {
         return Err(HttpError::TooLarge(limit));
     }
     let before = out.len();
@@ -167,16 +188,14 @@ fn read_chunked(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>, HttpEr
     let mut body = Vec::new();
     let mut line = String::new();
     loop {
-        line.clear();
-        reader.read_line(&mut line)?;
+        read_line(reader, &mut line, MAX_CHUNK_LINE_BYTES)?;
         let size = line.trim().split(';').next().unwrap_or("");
         let size = u64::from_str_radix(size, 16).map_err(|_| HttpError::Malformed("chunk size"))?;
         if size == 0 {
             return Ok(body);
         }
         read_limited(reader, size, limit, &mut body)?;
-        line.clear();
-        reader.read_line(&mut line)?;
+        read_line(reader, &mut line, MAX_CHUNK_LINE_BYTES)?;
     }
 }
 

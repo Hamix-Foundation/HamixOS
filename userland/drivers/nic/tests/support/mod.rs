@@ -6,6 +6,7 @@ use std::rc::Rc;
 use hxnic::{Board, Fault, Memory};
 
 const FIRST_ADDRESS: u64 = 0x1_0000_0000;
+const FIRST_LOW_ADDRESS: u64 = 0x4000_0000;
 const GUARD: u64 = 0x1_0000;
 
 pub struct Host {
@@ -23,10 +24,18 @@ struct Block {
 
 impl Host {
     pub fn new(registers: usize) -> Rc<Self> {
+        Self::starting_at(registers, FIRST_ADDRESS)
+    }
+
+    pub fn low(registers: usize) -> Rc<Self> {
+        Self::starting_at(registers, FIRST_LOW_ADDRESS)
+    }
+
+    fn starting_at(registers: usize, first: u64) -> Rc<Self> {
         Rc::new(Self {
             registers: RefCell::new(vec![0; registers]),
             blocks: RefCell::default(),
-            next: Cell::new(FIRST_ADDRESS),
+            next: Cell::new(first),
             writes: RefCell::default(),
             violations: Cell::new(0),
         })

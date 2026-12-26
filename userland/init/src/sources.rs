@@ -9,6 +9,7 @@ use hxrt::ipc::Endpoint;
 use hxrt::println;
 
 const MAIN: &str = "etc/hxinit.conf";
+const MAIN_ON_ROOT: &str = "/etc/hxinit.conf";
 const INITRD: &str = "/svc/initrd";
 const DIRECTORY: &str = "/etc/hx/services";
 const SUFFIX: &str = ".svc";
@@ -73,7 +74,8 @@ fn parse(path: &str, data: Option<Vec<u8>>) -> Option<Config> {
 }
 
 pub fn load(root: Option<&vfs::Client>) -> Option<Config> {
-    let mut config = parse(MAIN, from_initrd(MAIN))?;
+    let own = root.and_then(|root| parse(MAIN_ON_ROOT, from_files(root, MAIN_ON_ROOT)));
+    let mut config = own.or_else(|| parse(MAIN, from_initrd(MAIN)))?;
     if let Some(root) = root {
         for path in additions(root) {
             if let Some(more) = parse(&path, from_files(root, &path)) {

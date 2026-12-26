@@ -1,5 +1,5 @@
 use hxdraw::{ImageMut, Rect};
-use nook_ui::{Face, Fonts, Spec, Theme, Ui};
+use nook_ui::{DEFAULT_THEME, Face, Fonts, Spec, Theme, Ui};
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 60;
@@ -68,4 +68,71 @@ fn only_shrinking_children_give_way() {
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
     assert_eq!(shrinking.map(|id| ui.frame(id).width), [50, 50]);
     assert_eq!(ui.frame(fixed), Rect::new(100, 0, 100, ui.frame(fixed).height));
+}
+
+#[test]
+fn changes_repaint_only_their_place_and_look_like_a_whole_redraw() {
+    let sans: &'static [u8] = include_bytes!("../../../font/fonts/noto/NotoSans-Regular.ttf");
+    let mono: &'static [u8] = include_bytes!("../../../font/fonts/noto/NotoSansMono-Regular.ttf");
+    let area = Rect::sized(400, 300);
+    let build = || {
+        let fonts = Fonts::new(Face::parse(sans), None, Face::parse(mono)).unwrap();
+        let mut ui = Ui::new(Theme::parse(DEFAULT_THEME), fonts, Spec::new("window"));
+        let list = ui.add(0, Spec::new("box").class("rows"));
+        ui.add_radio_row(list, "One", "First", true);
+        ui.add_radio_row(list, "Two", "Second", false);
+        ui.add(0, Spec::button("Save"));
+        ui.add_entry(0, "", "Name");
+        let slider = ui.add_slider(0, 10, 100);
+        ui.add(0, Spec::label("Status").wrap());
+        let hidden = ui.add(0, Spec::label("Later"));
+        ui.set_hidden(hidden, true);
+        (ui, list, slider)
+    };
+    let (mut ui, list, slider) = build();
+    let radio = ui.children(list)[1];
+    let [button, entry, _, status, hidden] = [2, 3, 4, 5, 6].map(|i| ui.children(0)[i - 1]);
+    let mut pixels = vec![0u32; 400 * 300];
+    ui.render(&mut ImageMut::new(&mut pixels, 400, 300, 400).unwrap(), area);
+    let centre = |ui: &Ui, id: usize| {
+        let f = ui.frame(id);
+        (f.x + f.width as i32 / 2, f.y + f.height as i32 / 2)
+    };
+    let steps: [&dyn Fn(&mut Ui); 9] = [
+        &|ui| _ = ui.pointer(centre(ui, button).0, centre(ui, button).1),
+        &|ui| _ = ui.press(centre(ui, button).0, centre(ui, button).1),
+        &|ui| _ = ui.release(),
+        &|ui| _ = ui.press(centre(ui, radio).0, centre(ui, radio).1),
+        &|ui| _ = ui.release(),
+        &|ui| {
+            ui.focus(entry);
+            ui.insert_text(entry, "abc");
+        },
+        &|ui| {
+            ui.set_text(
+                status,
+                "A much longer status that has to take more than one line of the window to be read",
+            )
+        },
+        &|ui| ui.set_hidden(hidden, false),
+        &|ui| ui.set_level(slider, 80),
+    ];
+    for (index, step) in steps.iter().enumerate() {
+        step(&mut ui);
+        let changed = ui.update(area).expect("a small change");
+        let covered: u64 = changed.rects().iter().map(Rect::area).sum();
+        assert!(covered > 0 || index == 2, "step {index} changed nothing");
+        assert!(covered < area.area(), "step {index} repainted everything");
+        for &rect in changed.rects() {
+            let mut image = ImageMut::new(&mut pixels, 400, 300, 400).unwrap();
+            let rect = rect.intersect(&area);
+            for y in rect.y..rect.y + rect.height as i32 {
+                image.row_mut(y as u32)[rect.x as usize..][..rect.width as usize].fill(0);
+            }
+            ui.repaint(&mut image, rect);
+        }
+        let mut whole = vec![0u32; 400 * 300];
+        ui.repaint(&mut ImageMut::new(&mut whole, 400, 300, 400).unwrap(), area);
+        assert!(pixels == whole, "step {index} left something behind");
+    }
 }

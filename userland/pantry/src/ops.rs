@@ -94,7 +94,7 @@ pub fn plan<'a>(
     Ok(order)
 }
 
-fn download(loaded: &Loaded, package: &Package) -> Result<Vec<u8>, OpError> {
+pub fn download(loaded: &Loaded, package: &Package) -> Result<Vec<u8>, OpError> {
     let url = loaded.repository.archive_url(package);
     let limit = package.size.min(ARCHIVE_LIMIT);
     let data = http::get(&url, limit).map_err(|e| OpError::Download(package.name.clone(), e))?;

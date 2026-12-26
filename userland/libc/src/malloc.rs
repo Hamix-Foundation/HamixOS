@@ -9,6 +9,7 @@ use crate::errno::{self, EINVAL, ENOMEM, Errno};
 const MIN_ALIGN: usize = 16;
 
 fn allocate(size: usize, align: usize, zeroed: bool) -> Result<*mut c_void, Errno> {
+    crate::swapping::before_allocation(size);
     let layout = Layout::from_size_align(size, align.max(MIN_ALIGN)).map_err(|_| Errno(ENOMEM))?;
     let block = match zeroed {
         true => heap::allocate_zeroed(layout),

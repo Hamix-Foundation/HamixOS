@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use hxdisplay::{Connection, Window, WindowError};
-use hxdraw::{Color, ImageMut, Rect};
+use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::{Key, Keymap};
 use hxproto::window::{
     BUTTONS, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event, FOCUS_IN,
@@ -65,16 +65,20 @@ fn publish_rows(window: &mut Window, pixels: &[u32], width: u32, rows: Range<u32
     }
 }
 
-fn veil(source: &[u32], width: usize, weight: u32, veiled: &mut Vec<u32>) {
-    let drop = (APPEAR_RISE * (FULL_WEIGHT - weight) / FULL_WEIGHT) as usize * width;
+fn veil(source: &[u32], front: &mut ImageMut, width: usize, weight: u32) {
+    let drop = (APPEAR_RISE * (FULL_WEIGHT - weight) / FULL_WEIGHT) as usize;
     let alpha = weight * OPAQUE / FULL_WEIGHT;
-    let kept = source.len().saturating_sub(drop);
-    veiled.clear();
-    veiled.resize(source.len() - kept, Color::TRANSPARENT.0);
-    veiled.extend(source[..kept].iter().map(|&p| match p {
-        0 => 0,
-        p => Color(p).fade(alpha).0,
-    }));
+    let rows = source.len() / width.max(1);
+    for y in 0..drop.min(rows) {
+        front.row_mut(y as u32).fill(Color::TRANSPARENT.0);
+    }
+    for (row, y) in source.chunks_exact(width.max(1)).zip(drop..rows) {
+        let target = front.row_mut(y as u32);
+        target
+            .iter_mut()
+            .zip(row)
+            .for_each(|(t, &p)| *t = Color(p).fade(alpha).0);
+    }
 }
 
 fn publish(back: &[u32], front: &mut ImageMut, width: u32, rows: Range<u32>) -> Option<Rect> {
@@ -96,6 +100,11 @@ fn publish(back: &[u32], front: &mut ImageMut, width: u32, rows: Range<u32>) -> 
         changed = Some(changed.map_or(line, |c| c.union(&line)));
     }
     changed
+}
+
+fn rows_of(area: &Rect) -> Range<u32> {
+    let first = area.y.max(0) as u32;
+    first..first + area.height
 }
 
 fn now() -> u64 {
@@ -200,7 +209,18 @@ struct Dialog<'c> {
     id: u32,
     window: AppWindow<'c>,
     buttons: Vec<NodeId>,
+    entry: Option<NodeId>,
 }
+
+pub struct Prompt<'a> {
+    pub title: &'a str,
+    pub text: &'a str,
+    pub placeholder: &'a str,
+    pub accept: &'a str,
+    pub masked: bool,
+}
+
+pub const ACCEPTED: usize = 1;
 
 pub struct AppWindow<'c> {
     connection: &'c Connection,
@@ -221,7 +241,6 @@ pub struct AppWindow<'c> {
     back: Vec<u32>,
     base: Vec<u32>,
     underlay: Option<Vec<u32>>,
-    veiled: Vec<u32>,
     appears: bool,
     appeared: Option<u64>,
     animated: bool,
@@ -238,6 +257,7 @@ pub struct AppWindow<'c> {
     dialog: Option<Box<Dialog<'c>>>,
     file_dialog: Option<(u32, Box<FileDialog<'c>>)>,
     chosen_file: Option<String>,
+    typed: Option<String>,
     timer: Option<Timer>,
     cursor: Cursor,
     cursor_override: Option<Cursor>,
@@ -401,7 +421,6 @@ impl<'c> AppWindow<'c> {
             back: Vec::new(),
             base: Vec::new(),
             underlay: None,
-            veiled: Vec::new(),
             appears: titled,
             appeared: None,
             animated: true,
@@ -418,6 +437,7 @@ impl<'c> AppWindow<'c> {
             dialog: None,
             file_dialog: None,
             chosen_file: None,
+            typed: None,
             timer: None,
             cursor: Cursor::Default,
             cursor_override: None,
@@ -648,6 +668,41 @@ impl<'c> AppWindow<'c> {
     }
 
     pub fn message(&mut self, id: u32, title: &str, text: &str, buttons: &[&str]) -> Result<(), WindowError> {
+        self.open_dialog(id, title, text, None, buttons)
+    }
+
+    pub fn prompt(&mut self, id: u32, prompt: &Prompt) -> Result<(), WindowError> {
+        let entry = Spec::entry("").placeholder(prompt.placeholder);
+        let entry = match prompt.masked {
+            true => entry.masked(),
+            false => entry,
+        };
+        self.typed = None;
+        self.open_dialog(id, prompt.title, prompt.text, Some(entry), &["Cancel", prompt.accept])
+    }
+
+    pub fn dialog_spots(&self) -> Vec<Rect> {
+        let Some(dialog) = &self.dialog else {
+            return Vec::new();
+        };
+        let nodes = dialog.entry.iter().chain(&dialog.buttons);
+        nodes
+            .map(|&node| dialog.window.on_screen(dialog.window.frame_of(node)))
+            .collect()
+    }
+
+    pub fn take_typed(&mut self) -> Option<String> {
+        self.typed.take()
+    }
+
+    fn open_dialog(
+        &mut self,
+        id: u32,
+        title: &str,
+        text: &str,
+        entry: Option<Spec>,
+        buttons: &[&str],
+    ) -> Result<(), WindowError> {
         let frame = Frame {
             class: "dialog",
             title: Some(title),
@@ -661,11 +716,15 @@ impl<'c> AppWindow<'c> {
         let content = window.content();
         let ui = window.ui();
         ui.add(content, Spec::label(text).wrap().grow(1).class("dialog-text"));
+        let entry = entry.map(|entry| ui.add(content, entry));
         let row = ui.add(content, Spec::new("box").row().class("dialog-buttons"));
         ui.add(row, Spec::new("box").grow(1));
         let ids: Vec<NodeId> = buttons.iter().map(|b| ui.add(row, Spec::button(b))).collect();
-        if let Some(&last) = ids.last() {
-            ui.focus(last);
+        if let Some(target) = entry.or(ids.last().copied()) {
+            ui.focus(target);
+        }
+        if let Some(&accept) = ids.last().filter(|_| entry.is_some()) {
+            ui.set_class(accept, "primary", true);
         }
         let parent = self.outer();
         let size = window.outer();
@@ -677,6 +736,7 @@ impl<'c> AppWindow<'c> {
             id,
             window,
             buttons: ids,
+            entry,
         }));
         Ok(())
     }
@@ -740,10 +800,15 @@ impl<'c> AppWindow<'c> {
         let _ = dialog.window.redraw_if_dirty();
         let answer = match response {
             Some(Response::Clicked(id)) => Some(dialog.buttons.iter().position(|&b| b == id)),
+            Some(Response::Activated(id)) if dialog.entry == Some(id) => Some(Some(ACCEPTED)),
             Some(Response::Close) => Some(None),
             _ => None,
         };
         let id = dialog.id;
+        let typed = dialog.entry.filter(|_| answer == Some(Some(ACCEPTED)));
+        if let Some(entry) = typed {
+            self.typed = Some(String::from(dialog.window.ui().text(entry)));
+        }
         Some(answer.map(|chosen| {
             self.dialog = None;
             Response::Dialog(id, chosen.unwrap_or(usize::MAX))
@@ -836,7 +901,7 @@ impl<'c> AppWindow<'c> {
         Ok(())
     }
 
-    fn repaint(&mut self, area: Rect) -> Result<(), WindowError> {
+    fn repaint_base(&mut self, area: Rect) -> Result<Rect, WindowError> {
         let (width, height) = self.window.size();
         let area = area.intersect(&Rect::sized(width, height));
         let stride = width as usize;
@@ -852,7 +917,12 @@ impl<'c> AppWindow<'c> {
         }
         let mut base = ImageMut::new(&mut self.base, width, height, stride).map_err(|_| WindowError::NoMemory)?;
         self.ui.repaint(&mut base, area);
-        self.present(area.y as u32..area.y as u32 + area.height).map(drop)
+        Ok(area)
+    }
+
+    fn repaint(&mut self, area: Rect) -> Result<(), WindowError> {
+        let area = self.repaint_base(area)?;
+        self.present(rows_of(&area)).map(drop)
     }
 
     fn present(&mut self, rows: Range<u32>) -> Result<Published, WindowError> {
@@ -864,13 +934,11 @@ impl<'c> AppWindow<'c> {
         let elapsed = self.appeared.map(|at| now().saturating_sub(at));
         let published = match elapsed.filter(|&e| e < APPEAR_NS) {
             Some(elapsed) => {
-                veil(source, width as usize, ease_out(elapsed, APPEAR_NS), &mut self.veiled);
-                publish_to(&mut self.window, &self.veiled, width)
+                let weight = ease_out(elapsed, APPEAR_NS);
+                veil(source, &mut self.window.pixels()?, width as usize, weight);
+                self.window.commit_all().map(|()| Published::Committed)
             }
-            None if self.appeared.take().is_some() => {
-                self.veiled = Vec::new();
-                publish_to(&mut self.window, source, width)
-            }
+            None if self.appeared.take().is_some() => publish_to(&mut self.window, source, width),
             None => publish_rows(&mut self.window, source, width, rows),
         };
         if self.appeared.is_some() || self.ui.is_animating() {
@@ -885,7 +953,7 @@ impl<'c> AppWindow<'c> {
         }
         if self.ui.is_animating() {
             if !self.back.is_empty() {
-                self.ui.mark_dirty();
+                self.ui.restate();
                 return Ok(());
             }
             let area = self.ui.animate(now());
@@ -931,27 +999,53 @@ impl<'c> AppWindow<'c> {
         }
     }
 
-    fn render_base(&mut self) -> Result<(u32, u32), WindowError> {
+    fn render_base(&mut self) -> Result<Damage, WindowError> {
         let (width, height) = self.window.size();
         let pixels = width as usize * height as usize;
         self.ui.set_time(now());
-        if self.ui.is_dirty() || self.base.len() != pixels {
-            self.base.clear();
-            match &self.underlay {
-                Some(under) if under.len() == pixels => self.base.extend_from_slice(under),
-                _ => self.base.resize(pixels, Color::TRANSPARENT.0),
-            }
-            let mut base =
-                ImageMut::new(&mut self.base, width, height, width as usize).map_err(|_| WindowError::NoMemory)?;
-            self.ui.render(&mut base, self.area);
+        if self.base.len() != pixels {
+            self.ui.mark_dirty();
         }
-        Ok((width, height))
+        if !self.ui.is_dirty() {
+            return Ok(Damage::new());
+        }
+        if let Some(changed) = self.ui.update(self.area) {
+            for &area in changed.rects() {
+                self.repaint_base(area)?;
+            }
+            return Ok(changed);
+        }
+        self.base.clear();
+        match &self.underlay {
+            Some(under) if under.len() == pixels => self.base.extend_from_slice(under),
+            _ => self.base.resize(pixels, Color::TRANSPARENT.0),
+        }
+        let mut base =
+            ImageMut::new(&mut self.base, width, height, width as usize).map_err(|_| WindowError::NoMemory)?;
+        self.ui.render(&mut base, self.area);
+        let mut whole = Damage::new();
+        whole.add(Rect::sized(width, height));
+        Ok(whole)
+    }
+
+    fn present_all(&mut self, changed: &Damage) -> Result<Published, WindowError> {
+        let (width, height) = self.window.size();
+        let bounds = Rect::sized(width, height);
+        let areas = changed.rects().iter().map(|area| area.intersect(&bounds));
+        let changed = areas
+            .filter(|area| !area.is_empty())
+            .reduce(|all, area| all.union(&area));
+        self.present(changed.as_ref().map_or(0..0, rows_of))
     }
 
     pub fn redraw(&mut self) -> Result<(), WindowError> {
-        self.render_base()?;
-        self.back.clear();
-        self.present(0..u32::MAX).map(drop)
+        let mut changed = self.render_base()?;
+        if !self.back.is_empty() {
+            self.back.clear();
+            let (width, height) = self.window.size();
+            changed.add(Rect::sized(width, height));
+        }
+        self.present_all(&changed).map(drop)
     }
 
     pub fn redraw_if_dirty(&mut self) -> Result<(), WindowError> {
@@ -961,16 +1055,33 @@ impl<'c> AppWindow<'c> {
         }
     }
 
-    pub fn redraw_with(&mut self, overlay: impl FnOnce(&mut ImageMut, &Ui)) -> Result<Published, WindowError> {
-        let (width, height) = self.render_base()?;
-        self.back.clear();
-        self.back.extend_from_slice(&self.base);
-        {
+    pub fn redraw_with(&mut self, overlay: impl FnMut(&mut ImageMut, &Ui)) -> Result<Published, WindowError> {
+        let changed = self.render_base()?;
+        self.lay_over(changed, overlay)
+    }
+
+    fn lay_over(
+        &mut self,
+        mut changed: Damage,
+        mut overlay: impl FnMut(&mut ImageMut, &Ui),
+    ) -> Result<Published, WindowError> {
+        let (width, height) = self.window.size();
+        let bounds = Rect::sized(width, height);
+        if self.back.len() != self.base.len() {
+            self.back.clear();
+            self.back.extend_from_slice(&self.base);
+            changed.add(bounds);
+        }
+        for area in changed.rects().iter().map(|area| area.intersect(&bounds)) {
+            let rows = rows_of(&area);
+            let span = rows.start as usize * width as usize..rows.end as usize * width as usize;
+            self.back[span.clone()].copy_from_slice(&self.base[span]);
             let mut back =
                 ImageMut::new(&mut self.back, width, height, width as usize).map_err(|_| WindowError::NoMemory)?;
+            back.set_clip(Rect::new(0, area.y, width, area.height));
             overlay(&mut back, &self.ui);
         }
-        self.present(0..u32::MAX)
+        self.present_all(&changed)
     }
 
     pub fn needs_redraw(&self) -> bool {
@@ -994,21 +1105,12 @@ impl<'c> AppWindow<'c> {
     pub fn redraw_rows(
         &mut self,
         rows: Range<u32>,
-        overlay: impl FnOnce(&mut ImageMut, &Ui),
+        overlay: impl FnMut(&mut ImageMut, &Ui),
     ) -> Result<Published, WindowError> {
-        let (width, height) = self.window.size();
-        if self.ui.is_dirty() || self.back.len() != self.base.len() || self.base.len() != (width * height) as usize {
-            return self.redraw_with(overlay);
-        }
-        let rows = rows.start.min(height)..rows.end.min(height);
-        let span = rows.start as usize * width as usize..rows.end as usize * width as usize;
-        self.back[span.clone()].copy_from_slice(&self.base[span]);
-        {
-            let mut back =
-                ImageMut::new(&mut self.back, width, height, width as usize).map_err(|_| WindowError::NoMemory)?;
-            overlay(&mut back, &self.ui);
-        }
-        self.present(rows)
+        let mut changed = self.render_base()?;
+        let height = rows.end.saturating_sub(rows.start);
+        changed.add(Rect::new(0, rows.start as i32, self.window.size().0, height));
+        self.lay_over(changed, overlay)
     }
 
     pub fn show(&mut self) -> Result<(), WindowError> {
@@ -1091,9 +1193,9 @@ impl<'c> AppWindow<'c> {
         Edges(edges)
     }
 
-    fn drag(&mut self, x: i32, y: i32) {
-        if let Some((gx, gy)) = self.grab {
-            let at = (self.at.0 + x - gx, self.at.1 + y - gy);
+    fn drag(&mut self) {
+        if let (Some((gx, gy)), Ok(pointer)) = (self.grab, self.connection.pointer()) {
+            let at = (pointer.x - gx, pointer.y - gy);
             if at != self.at && self.window.place(at.0, at.1).is_ok() {
                 self.at = at;
             }
@@ -1319,7 +1421,7 @@ impl<'c> AppWindow<'c> {
             return None;
         }
         if self.grab.is_some() {
-            self.drag(x, y);
+            self.drag();
             return None;
         }
         let response = self.ui.pointer(x, y);

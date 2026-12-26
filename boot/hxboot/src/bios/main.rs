@@ -160,7 +160,8 @@ fn boot_kernel(fs: &fat::Fat, entry: &Entry) -> Result<Never, Error> {
     );
     let initrd = match entry.module {
         Some(path) => {
-            let m = fs.read(path)?;
+            let mut m = fs.read(path)?;
+            m.len = entry.module_bytes.map_or(m.len, |bytes| bytes.min(m.len));
             println!("hxboot: module {path} at {:#x} (+{:#x})", m.base, m.len);
             Some(PhysRange {
                 base: m.base,

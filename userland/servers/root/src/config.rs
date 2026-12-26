@@ -21,11 +21,12 @@ pub enum Role {
 }
 
 pub const ASID_POOL_NAME: &str = "/cap/asid";
+pub const DEBUG_CONTROL_NAME: &str = "/cap/debug";
 pub const INITRD_SERVICE: &str = "/svc/initrd";
 pub const PLATFORM_SERVICE: &str = "/svc/platform";
 pub const POWER_SERVICE: &str = "/svc/power";
 const ROOT_SERVICES: [&str; 3] = [INITRD_SERVICE, PLATFORM_SERVICE, POWER_SERVICE];
-const PRIVILEGED: [&str; 2] = [ASID_POOL_NAME, PLATFORM_SERVICE];
+const PRIVILEGED: [&str; 3] = [ASID_POOL_NAME, DEBUG_CONTROL_NAME, PLATFORM_SERVICE];
 const NAME_MARKERS: [char; 3] = ['<', '>', '!'];
 
 pub struct NameSpec {

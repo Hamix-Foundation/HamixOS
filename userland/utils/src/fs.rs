@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use hxposix::mode;
 
-use crate::util::{Flags, MONTHS, Status, Tool, civil, describe, finish, group_name, output, user_name};
+use crate::util::{Flags, MONTHS, Output, Status, Tool, civil, describe, finish, group_name, output, user_name};
 
 const DEFAULT_COLUMNS: usize = 80;
 const HALF_YEAR_SECONDS: i64 = 365 * 86_400 / 2;
@@ -63,7 +63,7 @@ impl Entry {
 
 struct Listing<'a> {
     flags: &'a Flags,
-    out: io::BufWriter<io::Stdout>,
+    out: Output,
     columns: Option<usize>,
 }
 

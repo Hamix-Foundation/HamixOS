@@ -3,7 +3,6 @@
 
 extern crate alloc;
 
-mod device;
 mod service;
 
 use alloc::sync::Arc;
@@ -18,7 +17,7 @@ use hxrt::ipc::Endpoint;
 use hxrt::sync::Mutex;
 use hxrt::{println, thread};
 
-use device::{Device, Port};
+use hxblk_disk::{Device, Port};
 use service::{Files, Mounted, now};
 
 hxrt::main!(main);
@@ -26,8 +25,33 @@ hxrt::main!(main);
 const COMMIT_INTERVAL_NS: u64 = 5_000_000_000;
 const MIB: u64 = 1 << 20;
 
-fn mount(device: Device, disk: u32) -> Option<Volume<Device>> {
-    probe(&mut device.clone()).ok()?;
+type Uuid = [u8; 16];
+
+const UUID_DIGITS: usize = 2 * size_of::<Uuid>();
+const VOLUME_ARGUMENT: &[u8] = b"volume=";
+
+fn parse_uuid(digits: &[u8]) -> Option<Uuid> {
+    let digits = core::str::from_utf8(digits).ok()?;
+    (digits.len() == UUID_DIGITS).then_some(())?;
+    let whole = u128::from_str_radix(digits, 16).ok()?;
+    Some(whole.to_be_bytes())
+}
+
+fn wanted_volume() -> Result<Option<Uuid>, &'static str> {
+    hxrt::args().skip(1).try_fold(None, |_, argument| {
+        argument
+            .strip_prefix(VOLUME_ARGUMENT)
+            .and_then(parse_uuid)
+            .map(Some)
+            .ok_or("bad arguments, expected volume=<32 hexadecimal digits>")
+    })
+}
+
+fn mount(device: Device, disk: u32, wanted: Option<Uuid>) -> Option<Volume<Device>> {
+    let identity = probe(&mut device.clone()).ok()?;
+    if wanted.is_some_and(|uuid| uuid != identity.uuid) {
+        return None;
+    }
     let mebibytes = device.blocks() * BLOCK as u64 / MIB;
     match Volume::mount(device) {
         Ok(mut volume) => {
@@ -46,7 +70,7 @@ fn mount(device: Device, disk: u32) -> Option<Volume<Device>> {
     }
 }
 
-fn find() -> Option<Volume<Device>> {
+fn find(wanted: Option<Uuid>) -> Option<Volume<Device>> {
     let client = blk::Client::connect(Endpoint(hxrt::lookup(blk::SERVICE)?)).ok()?;
     let window = Bulk::receive_shared(|index| client.window_page(index)).ok()?;
     let disks = client.disks().ok()?;
@@ -57,7 +81,7 @@ fn find() -> Option<Volume<Device>> {
         let parts = partitions(&mut whole).unwrap_or_default();
         core::iter::once(whole.clone())
             .chain(parts.into_iter().map(|range| whole.part(range)))
-            .find_map(|device| mount(device, disk))
+            .find_map(|device| mount(device, disk, wanted))
     })
 }
 
@@ -86,7 +110,14 @@ fn main() -> i32 {
         "hxfs: checksums by {}",
         if is_accelerated() { "cpu instructions" } else { "tables" }
     );
-    let volume = find();
+    let wanted = match wanted_volume() {
+        Ok(wanted) => wanted,
+        Err(e) => {
+            println!("hxfs: {e}");
+            return 1;
+        }
+    };
+    let volume = find(wanted);
     let mounted = volume.is_some();
     if !mounted {
         println!("hxfs: no volume");

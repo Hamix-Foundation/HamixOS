@@ -4,6 +4,7 @@ extern crate alloc;
 
 #[cfg(target_os = "hamixos")]
 pub mod app;
+mod arc;
 pub mod css;
 pub mod cursor;
 pub mod desktop;
@@ -25,6 +26,7 @@ pub mod value;
 pub mod wallpaper;
 pub mod wav;
 pub mod widgets;
+pub mod zones;
 
 pub use cursor::Cursor;
 pub use fonts::{Face, Fonts};

@@ -98,15 +98,20 @@ impl Volume {
     }
 
     pub fn read(&self, path: &str) -> Result<Loaded, Error> {
-        self.read_with(path, |_, _| {})
+        self.read_with(path, None, |_, _| {})
     }
 
-    pub fn read_with(&self, path: &str, progress: impl FnMut(usize, usize)) -> Result<Loaded, Error> {
+    pub fn read_with(
+        &self,
+        path: &str,
+        limit: Option<usize>,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Loaded, Error> {
         let Some(file) = self.open_file(path) else {
             crate::println!("hxboot: cannot open {path}");
             return Err(Error::Missing("the file"));
         };
-        let result = read_open(file, progress);
+        let result = read_open(file, limit, progress);
         unsafe { ((*file).close)(file) };
         result
     }
@@ -307,7 +312,7 @@ pub fn wide_path(path: &str) -> Result<([u16; PATH_MAX], usize), Error> {
     Ok((wide, n))
 }
 
-fn read_open(file: *mut File, mut progress: impl FnMut(usize, usize)) -> Result<Loaded, Error> {
+fn read_open(file: *mut File, limit: Option<usize>, mut progress: impl FnMut(usize, usize)) -> Result<Loaded, Error> {
     let mut info = [0u64; 64];
     let mut size = core::mem::size_of_val(&info);
     check(
@@ -321,7 +326,7 @@ fn read_open(file: *mut File, mut progress: impl FnMut(usize, usize)) -> Result<
     if info.file_size > FILE_MAX {
         return Err(Error::Kernel("file larger than 1 GiB"));
     }
-    let len = info.file_size as usize;
+    let len = limit.map_or(info.file_size as usize, |limit| limit.min(info.file_size as usize));
     let base = uefi::allocate(LOADER_DATA, ALLOCATE_ANY_PAGES, 0, len.max(1))?;
     let mut done = 0;
     while done < len {

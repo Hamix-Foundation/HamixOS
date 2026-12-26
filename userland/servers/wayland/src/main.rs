@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::Connection;
-use hxproto::proc::STDIN;
+use hxproto::proc::{self, STDIN};
 use hxproto::vfs::{self, CREATE, READ, READY_READ, TRUNCATE, WRITE};
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::{Endpoint, Notification};
@@ -31,7 +31,6 @@ use watch::{FIRST_CLIENT_BIT, FRAME_BIT, LISTENER_BIT, TRANSFER_BIT, Watch};
 hxrt::main!(main);
 
 const VFS: &str = "/svc/vfs";
-const DEFAULT_RUNTIME: &str = "/tmp";
 const DEFAULT_DISPLAY: &str = "wayland-0";
 const SOCKET_MODE: u16 = 0o600;
 const BACKLOG: u32 = 16;
@@ -52,6 +51,12 @@ fn vfs_root() -> Option<vfs::Client> {
         Some(given) => Some(vfs::Client::adopt(Endpoint(given))),
         None => vfs::attach(Endpoint(hxrt::lookup(VFS)?)).ok(),
     }
+}
+
+fn runtime_directory(root: &vfs::Client) -> Option<String> {
+    let process = proc::Client::connect(Endpoint(hxrt::start_info()?.parent)).ok()?;
+    let owner = process.credentials().ok()?.uid;
+    variable("XDG_RUNTIME_DIR").filter(|path| root.is_private_directory(path, owner))
 }
 
 fn wire_path(path: &str) -> Option<Bytes<{ vfs::PATH_BYTES }>> {
@@ -209,13 +214,16 @@ fn keymap(root: &vfs::Client, runtime: &str) -> Option<Keymap> {
 
 fn main() -> i32 {
     hxproto::proc::grow_from_parent();
-    let runtime = variable("XDG_RUNTIME_DIR").unwrap_or_else(|| String::from(DEFAULT_RUNTIME));
     let display = variable("WAYLAND_DISPLAY").unwrap_or_else(|| String::from(DEFAULT_DISPLAY));
-    let path = format!("{runtime}/{display}");
     let Some(root) = vfs_root() else {
         println!("hxwayland: no file system");
         return 1;
     };
+    let Some(runtime) = runtime_directory(&root) else {
+        println!("hxwayland: XDG_RUNTIME_DIR must be a directory only this user can open");
+        return 1;
+    };
+    let path = format!("{runtime}/{display}");
     let connection = match Connection::open() {
         Ok(c) => c,
         Err(e) => {

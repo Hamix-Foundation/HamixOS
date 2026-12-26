@@ -1,32 +1,23 @@
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 use hxposix::{fd, process, system, terminal};
 
+use crate::private::trusted_directory;
+
 const DIRECTORY: &str = "/var/run/doas";
-const DIRECTORY_MODE: u32 = 0o700;
 const TICKET_MODE: u32 = 0o600;
-const PERMISSIONS: u32 = 0o777;
 const LIFETIME_MS: u64 = 5 * 60 * 1000;
 
 pub struct Ticket {
     path: PathBuf,
 }
 
-fn trusted_directory() -> bool {
-    match std::fs::DirBuilder::new().mode(DIRECTORY_MODE).create(DIRECTORY) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => return false,
-        _ => {}
-    }
-    std::fs::symlink_metadata(DIRECTORY)
-        .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & PERMISSIONS == DIRECTORY_MODE)
-}
-
 impl Ticket {
     pub fn of_session(uid: u32) -> Option<Self> {
-        if !terminal::is_terminal(fd::STDIN) || !trusted_directory() {
+        if !terminal::is_terminal(fd::STDIN) || !trusted_directory(DIRECTORY) {
             return None;
         }
         let session = process::session().ok()?;
