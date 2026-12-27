@@ -2,19 +2,20 @@ use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
-use hxgl::{Act, Area, Blend, Code, Look, Picture, Stream};
+use hxgl::{Act, Area, Blend, Code, Look, Mips, Picture, Stream};
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
     CommandEncoder, CompareFunction, DepthBiasState, DepthStencilState, Extent3d, Face, FilterMode, FragmentState,
-    FrontFace, IndexFormat, LoadOp, MapMode, MultisampleState, Operations, PipelineCompilationOptions,
-    PipelineLayoutDescriptor, PollType, PrimitiveState, PrimitiveTopology, RenderPass, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    StencilState, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    FrontFace, IndexFormat, LoadOp, MapMode, MipmapFilterMode, MultisampleState, Operations,
+    PipelineCompilationOptions, PipelineLayoutDescriptor, PollType, PrimitiveState, PrimitiveTopology, RenderPass,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, StencilState, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout,
+    TexelCopyTextureInfo, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat,
+    VertexState, VertexStepMode,
 };
 
 use crate::painter::Painter;
@@ -23,6 +24,7 @@ const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
 const SAMPLES: u32 = 4;
 const SLOT: usize = 16;
+const CUBE_FACES: u32 = 6;
 const ALIGNMENT: usize = 256;
 const MAX_WAIT: Duration = Duration::from_secs(5);
 const WIPE: &str = "
@@ -49,6 +51,7 @@ struct Program {
     module: ShaderModule,
     layout: BindGroupLayout,
     samplers: u32,
+    cubes: u32,
     slots: u32,
     pipelines: HashMap<Shape, RenderPipeline>,
 }
@@ -64,8 +67,16 @@ struct Canvas {
 }
 
 struct Picked {
+    is_cube: bool,
     view: TextureView,
     sampler: wgpu::Sampler,
+}
+
+struct Surface {
+    wraps: (u8, u8),
+    smooth: (bool, bool),
+    mips: Mips,
+    is_cube: bool,
 }
 
 #[derive(Default)]
@@ -162,6 +173,36 @@ const fn address(wrap: u8) -> AddressMode {
     }
 }
 
+const fn shape_of(is_cube: bool) -> TextureViewDimension {
+    if is_cube {
+        TextureViewDimension::Cube
+    } else {
+        TextureViewDimension::D2
+    }
+}
+
+fn mixed(texels: [u32; 4]) -> u32 {
+    let low = texels.iter().map(|t| t & 0x00ff_00ff).sum::<u32>() + 0x0002_0002;
+    let high = texels.iter().map(|t| t >> 8 & 0x00ff_00ff).sum::<u32>() + 0x0002_0002;
+    low >> 2 & 0x00ff_00ff | (high >> 2 & 0x00ff_00ff) << 8
+}
+
+fn halved(pixels: &[u32], (width, height): (usize, usize)) -> Vec<u32> {
+    let (wide, tall) = ((width / 2).max(1), (height / 2).max(1));
+    let mut out = Vec::with_capacity(pixels.len() / 4 + 1);
+    for face in pixels.chunks_exact(width * height) {
+        for y in 0..tall {
+            let upper = &face[2 * y * width..][..width];
+            let lower = &face[(2 * y + 1).min(height - 1) * width..][..width];
+            out.extend((0..wide).map(|x| {
+                let (left, right) = (2 * x, (2 * x + 1).min(width - 1));
+                mixed([upper[left], upper[right], lower[left], lower[right]])
+            }));
+        }
+    }
+    out
+}
+
 const fn filter(is_smooth: bool) -> FilterMode {
     if is_smooth {
         FilterMode::Linear
@@ -194,7 +235,7 @@ impl Program {
         for i in 0..samplers {
             let texture = BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D2,
+                view_dimension: shape_of(code.cubes >> i & 1 == 1),
                 multisampled: false,
             };
             entries.push(entry(1 + 2 * i, texture));
@@ -208,6 +249,7 @@ impl Program {
             module,
             layout,
             samplers,
+            cubes: code.cubes,
             slots: code.slots,
             pipelines: HashMap::new(),
         }
@@ -438,23 +480,26 @@ impl Stage {
         }
     }
 
-    fn add_texture(
-        &mut self,
-        painter: &Painter,
-        id: u32,
-        size: (u32, u32),
-        pixels: &[u32],
-        look: ((u8, u8), (bool, bool)),
-    ) {
+    fn add_texture(&mut self, painter: &Painter, id: u32, size: (u32, u32), mut pixels: Vec<u32>, look: &Surface) {
         let (width, height) = size;
+        let layers = if look.is_cube { CUBE_FACES } else { 1 };
         let most = painter.device.limits().max_texture_dimension_2d;
-        if width == 0 || height == 0 || width.max(height) > most || pixels.len() != width as usize * height as usize {
+        let is_wrong = width == 0 || height == 0 || width.max(height) > most || look.is_cube && width != height;
+        if is_wrong || pixels.len() != width as usize * height as usize * layers as usize {
             return;
         }
+        let levels = match look.mips {
+            Mips::Off => 1,
+            _ => width.max(height).ilog2() + 1,
+        };
         let texture = painter.device.create_texture(&TextureDescriptor {
             label: None,
-            size: size_of(width, height),
-            mip_level_count: 1,
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: levels,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: COLOR,
@@ -462,25 +507,45 @@ impl Stage {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let lines = TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: None,
-        };
-        let bytes = bytes_of(pixels);
-        painter
-            .queue
-            .write_texture(texture.as_image_copy(), &bytes, lines, size_of(width, height));
-        let ((across, along), (shrinks, grows)) = look;
+        let (mut wide, mut tall) = size;
+        for level in 0..levels {
+            if level > 0 {
+                pixels = halved(&pixels, (wide as usize, tall as usize));
+                (wide, tall) = ((wide / 2).max(1), (tall / 2).max(1));
+            }
+            let lines = TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(wide * 4),
+                rows_per_image: Some(tall),
+            };
+            let target = TexelCopyTextureInfo {
+                mip_level: level,
+                ..texture.as_image_copy()
+            };
+            let part = Extent3d {
+                width: wide,
+                height: tall,
+                depth_or_array_layers: layers,
+            };
+            painter.queue.write_texture(target, &bytes_of(&pixels), lines, part);
+        }
         let sampler = painter.device.create_sampler(&SamplerDescriptor {
-            address_mode_u: address(across),
-            address_mode_v: address(along),
-            mag_filter: filter(grows),
-            min_filter: filter(shrinks),
+            address_mode_u: address(look.wraps.0),
+            address_mode_v: address(look.wraps.1),
+            mag_filter: filter(look.smooth.0),
+            min_filter: filter(look.smooth.1),
+            mipmap_filter: match look.mips {
+                Mips::Smooth => MipmapFilterMode::Linear,
+                _ => MipmapFilterMode::Nearest,
+            },
             ..SamplerDescriptor::default()
         });
-        let view = texture.create_view(&TextureViewDescriptor::default());
-        self.textures.insert(id, Picked { view, sampler });
+        let view = texture.create_view(&TextureViewDescriptor {
+            dimension: Some(shape_of(look.is_cube)),
+            ..TextureViewDescriptor::default()
+        });
+        let is_cube = look.is_cube;
+        self.textures.insert(id, Picked { is_cube, view, sampler });
     }
 
     fn wipe(
@@ -497,6 +562,7 @@ impl Stage {
                 text: WIPE.into(),
                 slots: 2,
                 samplers: 0,
+                cubes: 0,
             };
             Program::new(painter, &code)
         });
@@ -585,7 +651,8 @@ impl Stage {
             return None;
         }
         for (i, id) in textures.iter().take(program.samplers as usize).enumerate() {
-            let picked = self.textures.get(id)?;
+            let is_cube = program.cubes >> i & 1 == 1;
+            let picked = self.textures.get(id).filter(|p| p.is_cube == is_cube)?;
             entries.push(BindGroupEntry {
                 binding: 1 + 2 * i as u32,
                 resource: BindingResource::TextureView(&picked.view),
@@ -647,7 +714,17 @@ impl Stage {
                     pixels,
                     wraps,
                     smooth,
-                } => self.add_texture(painter, id, (width, height), &pixels, (wraps, smooth)),
+                    mips,
+                    is_cube,
+                } => {
+                    let look = Surface {
+                        wraps,
+                        smooth,
+                        mips,
+                        is_cube,
+                    };
+                    self.add_texture(painter, id, (width, height), pixels, &look);
+                }
                 Act::Program { id, code } => {
                     self.programs.insert(id, Program::new(painter, &code));
                 }

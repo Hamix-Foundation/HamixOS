@@ -1,5 +1,3 @@
-#[path = "../../media/src/confine.rs"]
-mod confine;
 mod painter;
 mod stage;
 
@@ -10,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 
 use hxgl::decode;
 use hxweb_wire::{MAX_MESSAGE, Notice, Order};
+use nook_confine::{Calls, Files};
 
 use crate::painter::Painter;
 use crate::stage::Stage;
@@ -52,27 +51,30 @@ fn listen() -> Receiver<Order> {
     orders
 }
 
+fn render(painter: &Painter, stage: &mut Stage, film: u32, acts: &[u8]) -> io::Result<()> {
+    stage.run(painter, decode(acts).ok_or(io::ErrorKind::InvalidData)?);
+    let Some(picture) = stage.picture(painter)? else {
+        return Ok(());
+    };
+    tell(&Notice::Frame {
+        film,
+        width: picture.width,
+        height: picture.height,
+        opaque: picture.is_opaque,
+        pixels: picture.pixels,
+    })
+}
+
 fn serve(painter: &Painter, orders: &Receiver<Order>) -> io::Result<()> {
     let mut stages: HashMap<u32, Stage> = HashMap::new();
-    let mut next = orders.recv().ok();
-    while let Some(order) = next.take() {
-        let mut waiting = orders.try_recv().ok();
+    while let Ok(order) = orders.recv() {
         match order {
-            Order::Render { acts, .. } if acts.is_empty() => {}
-            Order::Render { film, acts } if stages.len() < MAX_STAGES || stages.contains_key(&film) => {
-                let acts = decode(&acts).ok_or(io::ErrorKind::InvalidData)?;
-                let stage = stages.entry(film).or_default();
-                stage.run(painter, acts);
-                let is_stale = matches!(&waiting, Some(Order::Render { film: other, .. }) if *other == film);
-                if !is_stale && let Some(picture) = stage.picture(painter)? {
-                    tell(&Notice::Frame {
-                        film,
-                        width: picture.width,
-                        height: picture.height,
-                        opaque: picture.is_opaque,
-                        pixels: picture.pixels,
-                    })?;
+            Order::Render { film, acts } => {
+                let has_room = stages.len() < MAX_STAGES || stages.contains_key(&film);
+                if has_room && !acts.is_empty() {
+                    render(painter, stages.entry(film).or_default(), film, &acts)?;
                 }
+                tell(&Notice::Painted { film })?;
             }
             Order::Close { film } => drop(stages.remove(&film)),
             _ => {}
@@ -80,18 +82,17 @@ fn serve(painter: &Painter, orders: &Receiver<Order>) -> io::Result<()> {
         if painter.is_lost() {
             return Err(io::Error::other("the device is lost"));
         }
-        next = waiting.take().or_else(|| orders.recv().ok());
     }
     Ok(())
 }
 
 fn run() -> io::Result<()> {
-    confine::hide_files()?;
+    nook_confine::hide_files(Files::Drivers)?;
     let Some(painter) = Painter::new() else {
         return tell(&Notice::Painter { works: false });
     };
     let orders = listen();
-    confine::confine()?;
+    nook_confine::confine(Calls::Helper)?;
     tell(&Notice::Painter { works: true })?;
     serve(&painter, &orders)
 }

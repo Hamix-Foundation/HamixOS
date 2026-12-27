@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
@@ -8,7 +7,7 @@ use std::ops::Deref;
 pub struct Atom(&'static str);
 
 thread_local! {
-    static KNOWN: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+    static KNOWN: RefCell<QuickSet<&'static str>> = RefCell::default();
 }
 
 impl Atom {
@@ -94,7 +93,11 @@ impl Hasher for QuickHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+        let (words, rest) = bytes.as_chunks::<8>();
+        words.iter().for_each(|w| self.write_u64(u64::from_le_bytes(*w)));
+        if !rest.is_empty() {
+            self.write_u64(rest.iter().fold(0, |word, b| word << 8 | u64::from(*b)));
+        }
     }
 
     fn write_u32(&mut self, value: u32) {
@@ -112,6 +115,7 @@ impl Hasher for QuickHasher {
 
 pub type QuickBuild = std::hash::BuildHasherDefault<QuickHasher>;
 pub type QuickMap<K, V> = std::collections::HashMap<K, V, QuickBuild>;
+pub type QuickSet<T> = std::collections::HashSet<T, QuickBuild>;
 
 impl Atom {
     pub fn digest(&self) -> u32 {

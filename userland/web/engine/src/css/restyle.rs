@@ -1,11 +1,10 @@
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::cascade::{Cascade, Scopes};
 use super::property::Declaration;
-use super::selector::{Combinator, ElementState, Reach, Selector, Simple};
+use super::selector::{Combinator, ElementState, PseudoElement, Reach, Selector, Simple, fits};
 use super::style::Style;
-use crate::atom::{Atom, QuickMap};
+use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::dom::{Change, Content, Document, Element, NodeId, ROOT};
 
 const MAX_SHARED: usize = 20_000;
@@ -13,10 +12,10 @@ const MAX_DIRTY: usize = 4_000;
 
 #[derive(Default)]
 pub struct Names {
-    ids: HashSet<Atom>,
-    classes: HashSet<Atom>,
-    tags: HashSet<Atom>,
-    attributes: HashSet<Atom>,
+    ids: QuickSet<Atom>,
+    classes: QuickSet<Atom>,
+    tags: QuickSet<Atom>,
+    attributes: QuickSet<Atom>,
 }
 
 impl Names {
@@ -54,13 +53,66 @@ impl Names {
     }
 }
 
+struct Anchor {
+    compound: Vec<Simple>,
+    within: Names,
+    subjects: Names,
+    is_loose: bool,
+    looks_beside: bool,
+    is_host: bool,
+}
+
+impl Anchor {
+    fn new(compound: &[Simple]) -> Self {
+        let mut anchor = Self {
+            compound: compound.to_vec(),
+            within: Names::default(),
+            subjects: Names::default(),
+            is_loose: false,
+            looks_beside: false,
+            is_host: compound
+                .iter()
+                .any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_))),
+        };
+        for simple in compound {
+            let Simple::Has(list) = simple else {
+                continue;
+            };
+            for (combinator, selector) in list {
+                anchor.looks_beside |= matches!(combinator, Combinator::Next | Combinator::Later);
+                for (_, simples) in &selector.compounds {
+                    anchor.is_loose |= !anchor.within.note_all(simples);
+                }
+                anchor.note_subject(selector);
+            }
+        }
+        anchor
+    }
+
+    fn note_subject(&mut self, selector: &Selector) {
+        let is_beside =
+            |(combinator, _): &(Combinator, Vec<Simple>)| matches!(combinator, Combinator::Next | Combinator::Later);
+        let is_positional = selector.uses(&|s| matches!(s, Simple::Nth { .. } | Simple::Empty));
+        let is_downward = !is_positional && !selector.compounds.iter().any(is_beside);
+        let has_name = is_downward && selector.compounds[0].1.iter().any(|s| self.subjects.note(s));
+        if !has_name {
+            for (_, simples) in &selector.compounds {
+                self.subjects.note_all(simples);
+            }
+        }
+    }
+
+    fn is_cheaply_ruled_out(&self, document: &Document, node: NodeId, state: &ElementState) -> bool {
+        let mut plain = self.compound.iter().filter(|s| !matches!(s, Simple::Has(_)));
+        !plain.all(|s| fits(document, node, std::slice::from_ref(s), state))
+    }
+}
+
 #[derive(Default)]
 pub struct Traces {
     all: Names,
-    within: Names,
     before: Names,
-    looks_within: bool,
-    within_is_loose: bool,
+    anchors: Vec<Anchor>,
     within_has_state: bool,
     sees_empty: bool,
 }
@@ -73,6 +125,9 @@ impl Traces {
         for (combinator, simples) in &selector.compounds {
             if matches!(combinator, Combinator::Next | Combinator::Later) {
                 self.before.note_all(simples);
+            }
+            if simples.iter().any(|s| matches!(s, Simple::Has(_))) {
+                self.anchors.push(Anchor::new(simples));
             }
             for simple in simples {
                 self.note_simple(simple);
@@ -87,7 +142,6 @@ impl Traces {
                 list.iter().for_each(|s| self.note(s));
             }
             Simple::Has(list) => {
-                self.looks_within = true;
                 for (_, selector) in list {
                     self.note(selector);
                     let sees_state = |s: &Simple| {
@@ -97,9 +151,6 @@ impl Traces {
                         )
                     };
                     self.within_has_state |= selector.uses(&sees_state);
-                    for (_, simples) in &selector.compounds {
-                        self.within_is_loose |= !self.within.note_all(simples);
-                    }
                 }
             }
             Simple::Empty => self.sees_empty = true,
@@ -120,19 +171,26 @@ struct Known {
     style: Rc<Style>,
 }
 
+struct KnownPseudo {
+    own: Rc<Style>,
+    style: Option<Rc<Style>>,
+}
+
 #[derive(Default)]
 pub struct StyleStore {
     cascade: Option<Rc<Scopes>>,
     state: ElementState,
     known: QuickMap<NodeId, Known>,
+    pseudos: QuickMap<(NodeId, PseudoElement), KnownPseudo>,
     shared: QuickMap<Key, Known>,
-    branches: HashSet<NodeId>,
-    singles: HashSet<NodeId>,
+    branches: QuickSet<NodeId>,
+    singles: QuickSet<NodeId>,
     is_whole: bool,
+    anchored: QuickMap<(NodeId, u32, u32), bool>,
     pub(super) containers: QuickMap<NodeId, (f32, f32)>,
 }
 
-fn words(text: Option<&str>) -> HashSet<&str> {
+fn words(text: Option<&str>) -> QuickSet<&str> {
     text.unwrap_or("").split_ascii_whitespace().collect()
 }
 
@@ -147,22 +205,65 @@ impl StyleStore {
         }
         if !is_same {
             self.known.clear();
+            self.pseudos.clear();
+            self.anchored.clear();
             self.cascade = Some(scopes.clone());
         }
         let before = std::mem::replace(&mut self.state, state);
-        if self.is_whole {
-            return;
+        if !self.is_whole {
+            self.note_changes(scopes, document, changes, &before);
         }
+    }
+
+    fn note_changes(&mut self, scopes: &Scopes, document: &Document, changes: &[Change], before: &ElementState) {
         let cascades = scopes.each();
         for change in changes {
             self.note(document, &cascades, change);
-            if self.is_whole || self.branches.len() > MAX_DIRTY {
-                self.is_whole = true;
-                return;
+        }
+        self.is_whole |= self.branches.len() > MAX_DIRTY;
+        let state = self.state;
+        if *before != state {
+            self.note_state(document, &cascades, before, &state);
+        }
+    }
+
+    fn note_anchors(
+        &mut self,
+        document: &Document,
+        cascades: &[&Cascade],
+        node: NodeId,
+        concerns: &dyn Fn(&Anchor) -> bool,
+    ) {
+        for (sheet, cascade) in cascades.iter().enumerate() {
+            for (index, anchor) in cascade.traces.anchors.iter().enumerate() {
+                if !anchor.is_loose && !concerns(anchor) {
+                    continue;
+                }
+                if anchor.is_host {
+                    self.is_whole = true;
+                    return;
+                }
+                for above in document.ancestors(node) {
+                    self.check_anchor(document, anchor, (above, sheet as u32, index as u32));
+                    if anchor.looks_beside {
+                        for child in document.child_elements(above) {
+                            self.check_anchor(document, anchor, (child, sheet as u32, index as u32));
+                        }
+                    }
+                }
             }
         }
-        if before != state {
-            self.note_state(document, &cascades, &before, &state);
+    }
+
+    fn check_anchor(&mut self, document: &Document, anchor: &Anchor, place: (NodeId, u32, u32)) {
+        let node = place.0;
+        if anchor.is_cheaply_ruled_out(document, node, &self.state) {
+            self.anchored.remove(&place);
+            return;
+        }
+        let is_match = fits(document, node, &anchor.compound, &self.state);
+        if self.anchored.insert(place, is_match) != Some(is_match) {
+            self.mark_around(document, node);
         }
     }
 
@@ -181,18 +282,13 @@ impl StyleStore {
     }
 
     fn note(&mut self, document: &Document, cascades: &[&Cascade], change: &Change) {
-        let looks_within = |test: &dyn Fn(&Names) -> bool| {
-            cascades
-                .iter()
-                .any(|c| c.traces.looks_within && (c.traces.within_is_loose || test(&c.traces.within)))
-        };
         match change {
             Change::All => self.is_whole = true,
             Change::Container(node) => self.mark(document, *node),
-            Change::Control(node) => match looks_within(&|_| true) {
-                true => self.is_whole = true,
-                false => self.mark_around(document, *node),
-            },
+            Change::Control(node) => {
+                self.note_anchors(document, cascades, *node, &|_| true);
+                self.mark_around(document, *node);
+            }
             Change::Text(parent) => {
                 if cascades.iter().any(|c| c.traces.sees_empty) {
                     self.mark_around(document, *parent);
@@ -208,9 +304,8 @@ impl StyleStore {
                 if matches!(document.node(*child).content, Content::Comment(_)) {
                     return;
                 }
-                if document.element(*child).is_some() && looks_within(&describes) {
-                    self.is_whole = true;
-                    return;
+                if document.element(*child).is_some() {
+                    self.note_anchors(document, cascades, *parent, &|anchor| describes(&anchor.subjects));
                 }
                 self.mark(document, *parent);
                 if cascades.iter().any(|c| c.traces.sees_empty) && document.element(*parent).is_some() {
@@ -231,11 +326,7 @@ impl StyleStore {
             self.singles.insert(node);
             return;
         }
-        let looks_within = cascades.iter().any(|c| c.traces.looks_within);
-        if looks_within && is_seen(|t| &t.within) {
-            self.is_whole = true;
-            return;
-        }
+        self.note_anchors(document, cascades, node, &|a| a.within.attributes.contains(&name));
         let is_name = name == "class" || name == "id";
         if !is_name || is_seen(|t| &t.all) {
             let is_quiet = name.as_str().starts_with("data-") || name.as_str().starts_with("aria-");
@@ -250,13 +341,8 @@ impl StyleStore {
             let list = if name == "id" { &names.ids } else { &names.classes };
             changed.iter().any(|c| list.contains(c))
         };
-        if cascades
-            .iter()
-            .any(|c| c.traces.looks_within && known(&c.traces.within))
-        {
-            self.is_whole = true;
-        } else if cascades.iter().any(|c| known(&c.traces.before)) || document.host(document.tree_root(node)).is_some()
-        {
+        self.note_anchors(document, cascades, node, &|a| known(&a.within));
+        if cascades.iter().any(|c| known(&c.traces.before)) || document.host(document.tree_root(node)).is_some() {
             self.mark_around(document, node);
         } else if cascades.iter().any(|c| known(&c.traces.all)) {
             self.mark(document, node);
@@ -265,6 +351,7 @@ impl StyleStore {
 
     fn note_state(&mut self, document: &Document, cascades: &[&Cascade], before: &ElementState, after: &ElementState) {
         if cascades.iter().any(|c| c.traces.within_has_state) || before.scope != after.scope {
+            self.anchored.clear();
             self.is_whole = true;
             return;
         }
@@ -300,6 +387,30 @@ impl StyleStore {
         Rc::ptr_eq(&known.parent, parent).then(|| known.style.clone())
     }
 
+    pub(super) fn reuse_pseudo(
+        &self,
+        node: NodeId,
+        pseudo: PseudoElement,
+        own: &Rc<Style>,
+    ) -> Option<Option<Rc<Style>>> {
+        let known = self.pseudos.get(&(node, pseudo))?;
+        Rc::ptr_eq(&known.own, own).then(|| known.style.clone())
+    }
+
+    pub(super) fn keep_pseudo(
+        &mut self,
+        node: NodeId,
+        pseudo: PseudoElement,
+        own: &Rc<Style>,
+        style: &Option<Rc<Style>>,
+    ) {
+        let known = KnownPseudo {
+            own: own.clone(),
+            style: style.clone(),
+        };
+        self.pseudos.insert((node, pseudo), known);
+    }
+
     pub(super) fn shared(&self, key: &Key) -> Option<Rc<Style>> {
         self.shared.get(key).map(|k| k.style.clone())
     }
@@ -327,5 +438,6 @@ impl StyleStore {
 
     pub fn forget_hidden(&mut self, shown: &QuickMap<NodeId, Rc<Style>>) {
         self.known.retain(|node, _| shown.contains_key(node));
+        self.pseudos.retain(|(node, _), _| shown.contains_key(node));
     }
 }

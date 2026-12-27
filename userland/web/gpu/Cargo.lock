@@ -466,11 +466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-confine"
+version = "0.1.0"
+
+[[package]]
 name = "nook-gpu"
 version = "0.1.0"
 dependencies = [
  "hxgl",
  "hxweb-wire",
+ "nook-confine",
  "wgpu",
 ]
 

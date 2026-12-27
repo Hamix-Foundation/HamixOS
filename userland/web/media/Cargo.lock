@@ -32,12 +32,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-confine"
+version = "0.1.0"
+
+[[package]]
 name = "nook-media"
 version = "0.1.0"
 dependencies = [
  "hxlibc-link",
  "hxposix",
  "hxweb-wire",
+ "nook-confine",
 ]
 
 [[package]]

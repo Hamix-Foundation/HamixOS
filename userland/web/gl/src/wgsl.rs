@@ -89,10 +89,13 @@ const fn plain_name(own: Known) -> Option<&'static str> {
     })
 }
 
+const VERTEX: char = 'a';
+const FRAGMENT: char = 'b';
+
 impl Writer<'_> {
     fn ty(&self, ty: &Ty) -> String {
         match ty {
-            Ty::Void | Ty::Sampler => String::new(),
+            Ty::Void | Ty::Sampler | Ty::Cube => String::new(),
             Ty::Bool => "bool".into(),
             Ty::Int => "i32".into(),
             Ty::Float => "f32".into(),
@@ -181,7 +184,7 @@ impl Writer<'_> {
                     .collect();
                 format!("{}({})", self.ty(ty), parts?.join(", "))
             }
-            Ty::Void | Ty::Sampler => return Err("a texture is not a value".into()),
+            Ty::Void | Ty::Sampler | Ty::Cube => return Err("a texture is not a value".into()),
         })
     }
 
@@ -204,10 +207,15 @@ impl Writer<'_> {
             let values = self.args(args, ty)?;
             return Ok(format!("({name}({}))", values.join(", ")));
         }
-        if own == Known::Sample {
+        if matches!(own, Known::Sample | Known::SampleLevel) {
             let unit = self.unit(first)?;
             let place = self.value(&args[1])?;
-            return Ok(format!("textureSampleLevel(tx{unit}, sm{unit}, {place}, 0f)"));
+            let level = match args.get(2) {
+                Some(level) => self.value(level)?,
+                None if self.prefix == FRAGMENT => return Ok(format!("textureSample(tx{unit}, sm{unit}, {place})")),
+                None => "0f".into(),
+            };
+            return Ok(format!("textureSampleLevel(tx{unit}, sm{unit}, {place}, {level})"));
         }
         if own == Known::Mod {
             let values = self.args(args, ty)?;
@@ -651,8 +659,13 @@ pub fn write(linked: &Linked) -> Result<String, String> {
     };
     add(format!("struct U {{ d: array<vec4f, {}> }}", linked.slots));
     add("@group(0) @binding(0) var<uniform> u: U;".into());
+    let cubes = linked.cubes();
     for i in 0..linked.sampler_count {
-        add(format!("@group(0) @binding({}) var tx{i}: texture_2d<f32>;", 1 + 2 * i));
+        let shape = if cubes >> i & 1 == 1 { "cube" } else { "2d" };
+        add(format!(
+            "@group(0) @binding({}) var tx{i}: texture_{shape}<f32>;",
+            1 + 2 * i
+        ));
         add(format!("@group(0) @binding({}) var sm{i}: sampler;", 2 + 2 * i));
     }
     let pieces = pieces(linked);
@@ -673,7 +686,7 @@ pub fn write(linked: &Linked) -> Result<String, String> {
         Some(column) => format!("{name}[{column}]"),
         None => name,
     };
-    let mut own = side(&linked.vertex, 'a');
+    let mut own = side(&linked.vertex, VERTEX);
     own.module()?;
     let mut params = Vec::new();
     let mut loads = Vec::new();
@@ -709,7 +722,7 @@ pub fn write(linked: &Linked) -> Result<String, String> {
     }
     own.line("return o;\n}");
     add(own.out);
-    let mut own = side(&linked.fragment, 'b');
+    let mut own = side(&linked.fragment, FRAGMENT);
     own.module()?;
     own.line("@fragment fn fs(v: V, @builtin(front_facing) facing: bool) -> @location(0) vec4f {");
     for (i, (name, which, _)) in pieces.iter().enumerate() {

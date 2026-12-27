@@ -50,6 +50,7 @@ struct Texture {
     pixels: Vec<u32>,
     wraps: (u8, u8),
     smooth: bool,
+    is_cube: bool,
 }
 
 pub struct Picture {
@@ -84,32 +85,55 @@ fn wrapped(at: i32, size: i32, wrap: u8) -> i32 {
 }
 
 impl Texture {
-    fn texel(&self, x: i32, y: i32) -> [f32; 4] {
+    fn texel(&self, face: usize, x: i32, y: i32) -> [f32; 4] {
         let (x, y) = (
             wrapped(x, self.width, self.wraps.0),
             wrapped(y, self.height, self.wraps.1),
         );
-        let pixel = self.pixels.get((y * self.width + x) as usize).copied().unwrap_or(0);
+        let pixel = self
+            .pixels
+            .get(self.face_size() * face + (y * self.width + x) as usize)
+            .copied()
+            .unwrap_or(0);
         pixel.to_le_bytes().map(|b| f32::from(b) / 255.0)
     }
 
-    fn at(&self, x: f32, y: f32) -> [f32; 4] {
+    const fn face_size(&self) -> usize {
+        self.width as usize * self.height as usize
+    }
+
+    fn toward(&self, x: f32, y: f32, z: f32) -> [f32; 4] {
+        let (wide, tall, deep) = (x.abs(), y.abs(), z.abs());
+        let (face, across, along, most) = if wide >= tall && wide >= deep {
+            let is_back = x < 0.0;
+            (usize::from(is_back), if is_back { z } else { -z }, -y, wide)
+        } else if tall >= deep {
+            let is_back = y < 0.0;
+            (2 + usize::from(is_back), x, if is_back { -z } else { z }, tall)
+        } else {
+            let is_back = z < 0.0;
+            (4 + usize::from(is_back), if is_back { -x } else { x }, -y, deep)
+        };
+        self.at(face, (across / most + 1.0) / 2.0, (along / most + 1.0) / 2.0)
+    }
+
+    fn at(&self, face: usize, x: f32, y: f32) -> [f32; 4] {
         let (x, y) = (x * self.width as f32, y * self.height as f32);
         if !x.is_finite() || !y.is_finite() {
             return [0.0; 4];
         }
         if !self.smooth {
-            return self.texel(x.floor() as i32, y.floor() as i32);
+            return self.texel(face, x.floor() as i32, y.floor() as i32);
         }
         let (x, y) = (x - 0.5, y - 0.5);
         let (left, top) = (x.floor(), y.floor());
         let (a, b) = (x - left, y - top);
         let (left, top) = (left as i32, top as i32);
         let near = [
-            self.texel(left, top),
-            self.texel(left.wrapping_add(1), top),
-            self.texel(left, top.wrapping_add(1)),
-            self.texel(left.wrapping_add(1), top.wrapping_add(1)),
+            self.texel(face, left, top),
+            self.texel(face, left.wrapping_add(1), top),
+            self.texel(face, left, top.wrapping_add(1)),
+            self.texel(face, left.wrapping_add(1), top.wrapping_add(1)),
         ];
         std::array::from_fn(|c| {
             let upper = near[0][c] + (near[1][c] - near[0][c]) * a;
@@ -120,11 +144,19 @@ impl Texture {
 }
 
 impl Textures for Units {
-    fn sample(&self, unit: usize, x: &Lane, y: &Lane) -> [Lane; 4] {
+    fn sample(&self, unit: usize, [x, y]: [&Lane; 2], depth: Option<&Lane>) -> [Lane; 4] {
         let mut out = [[0.0; LANES], [0.0; LANES], [0.0; LANES], [1.0; LANES]];
-        if let Some(texture) = self.0.get(unit).and_then(Option::as_ref) {
+        if let Some(texture) = self
+            .0
+            .get(unit)
+            .and_then(Option::as_ref)
+            .filter(|t| t.is_cube == depth.is_some())
+        {
             for i in 0..LANES {
-                let color = texture.at(x[i], y[i]);
+                let color = match depth {
+                    Some(z) => texture.toward(x[i], y[i], z[i]),
+                    None => texture.at(0, x[i], y[i]),
+                };
                 (0..4).for_each(|c| out[c][i] = color[c]);
             }
         }
@@ -305,6 +337,8 @@ impl Stage {
                     pixels,
                     wraps,
                     smooth,
+                    is_cube,
+                    ..
                 } => {
                     let texture = Texture {
                         width: width.max(1) as i32,
@@ -312,6 +346,7 @@ impl Stage {
                         pixels,
                         wraps,
                         smooth: smooth.0,
+                        is_cube,
                     };
                     self.textures.insert(id, Rc::new(texture));
                 }

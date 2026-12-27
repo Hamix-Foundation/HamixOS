@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -6,7 +5,7 @@ use nook_scene::Matrix;
 
 use super::color::Rgba;
 use super::token::Token;
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickMap};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Extent {
@@ -506,10 +505,10 @@ pub enum ContentPart {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Variables(HashMap<Atom, Rc<[Token]>>);
+pub struct Variables(QuickMap<Atom, Rc<[Token]>>);
 
 impl Deref for Variables {
-    type Target = HashMap<Atom, Rc<[Token]>>;
+    type Target = QuickMap<Atom, Rc<[Token]>>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

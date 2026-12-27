@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use hximage::Bitmap;
 
+use crate::atom::{QuickMap, QuickSet};
 use crate::css::{Rgba, Style, transform_matrix};
 use crate::dom::{Document, NodeId, ROOT};
 use crate::layout::Fonts;
@@ -29,10 +29,10 @@ pub struct PictureKey {
 
 #[derive(Default)]
 pub struct Pictures {
-    known: HashMap<PictureKey, u32>,
-    used: HashSet<u32>,
+    known: QuickMap<PictureKey, u32>,
+    used: QuickSet<u32>,
     fresh: Vec<(u32, PictureKey)>,
-    stamps: HashMap<NodeId, u64>,
+    stamps: QuickMap<NodeId, u64>,
 }
 
 fn note_style(style: &Style, hasher: &mut DefaultHasher) {
@@ -138,6 +138,12 @@ fn tinted(mut bitmap: Bitmap, tint: Rgba) -> Bitmap {
     bitmap
 }
 
+pub fn drawn(document: &Document, size: (u32, u32), fonts: &Fonts) -> Option<Bitmap> {
+    let root = document.find(ROOT, "svg")?;
+    let looks = svg::dressed(document, root, fonts);
+    svg::render(document, root, size, (&looks.styles, &looks.clones), fonts)
+}
+
 pub fn render(
     key: &PictureKey,
     document: &Document,
@@ -156,11 +162,7 @@ pub fn render(
                     false => full.resized(key.width, key.height).ok(),
                 }
             }
-            Artwork::Vector(document) => {
-                let root = document.find(ROOT, "svg")?;
-                let looks = svg::dressed(document, root, fonts);
-                svg::render(document, root, size, (&looks.styles, &looks.clones), fonts)
-            }
+            Artwork::Vector(document) => drawn(document, size, fonts),
         },
     }?;
     Some(match key.tint {

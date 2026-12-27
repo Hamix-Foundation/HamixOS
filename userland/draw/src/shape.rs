@@ -253,7 +253,7 @@ impl ImageMut<'_> {
             let inner = hole.and_then(|h| h.solid_span(y).map(|span| (h, span)));
             let skipped = match inner {
                 Some((_, span)) if span.solid_from < span.solid_to => {
-                    span.solid_from.max(first)..span.solid_to.min(end)
+                    span.solid_from.clamp(first, end)..span.solid_to.clamp(first, end)
                 }
                 _ => end..end,
             };

@@ -1,10 +1,10 @@
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hxjs::Value;
 use hxweb_wire::{Command, Destination, Failure, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
 use nook_scene::{Scene, Typefaces};
 
+use crate::atom::QuickMap;
 use crate::controls::{self, ControlKind};
 use crate::css::{ElementState, Medium};
 use crate::dom::{NodeId, ROOT};
@@ -21,7 +21,7 @@ use crate::script::policy::Policy;
 const STYLE_PATIENCE: Duration = Duration::from_secs(4);
 const FIRST_PAUSE: Duration = Duration::from_millis(12);
 const SLOWEST: Duration = Duration::from_millis(250);
-const FRAME: Duration = Duration::from_millis(16);
+pub const FRAME: Duration = Duration::from_micros(16_667);
 const LOADING_PAUSE: Duration = Duration::from_millis(120);
 const USED_TIME: Duration = Duration::from_secs(5);
 const MAX_REFRESH: f32 = 3600.0;
@@ -70,8 +70,9 @@ pub struct Tab {
     pub(crate) reports: Vec<Report>,
     requests: Vec<Request>,
     pub(crate) top: i32,
-    offsets: HashMap<u32, i32>,
+    offsets: QuickMap<u32, i32>,
     pub(crate) pointer: Option<(i32, i32)>,
+    is_held: bool,
     work: Work,
     due: Instant,
     committed: Instant,
@@ -156,8 +157,9 @@ impl Tab {
             reports: Vec::new(),
             requests: Vec::new(),
             top: 0,
-            offsets: HashMap::new(),
+            offsets: QuickMap::default(),
             pointer: None,
+            is_held: false,
             work: Work::Nothing,
             due: now,
             committed: now,
@@ -202,7 +204,7 @@ impl Tab {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        let work = (self.work != Work::Nothing).then_some(self.due);
+        let work = (self.work != Work::Nothing && !self.is_resting()).then_some(self.due);
         let refresh = self.refresh.as_ref().map(|r| r.0);
         let script = self.page.as_ref().and_then(Page::script_deadline);
         let embeds = self.embeds.iter().filter_map(|e| e.tab.deadline());
@@ -211,7 +213,14 @@ impl Tab {
         all.chain(motion).chain(embeds).min()
     }
 
+    fn is_resting(&self) -> bool {
+        self.shown && !self.loading && self.home.is_hidden.get()
+    }
+
     fn motion_deadline(&self) -> Option<Instant> {
+        if self.home.is_hidden.get() {
+            return None;
+        }
         let page = self.page.as_ref().filter(|_| self.shown && !self.role.is_worker)?;
         page.motion_deadline().map(|d| d.max(self.pace))
     }
@@ -271,6 +280,12 @@ impl Tab {
         {
             self.open(url, false);
         }
+        if self.page.as_mut().is_some_and(|p| p.run_frame(now)) {
+            if self.page.as_ref().is_some_and(Page::is_stale) {
+                self.need(Work::Layout, self.rest);
+            }
+            self.absorb();
+        }
         if let Some(page) = self
             .page
             .as_mut()
@@ -283,7 +298,7 @@ impl Tab {
         if self.motion_deadline().is_some_and(|d| d <= now) {
             self.beat(now);
         }
-        if self.work != Work::Nothing && self.due <= now {
+        if self.work != Work::Nothing && !self.is_resting() && self.due <= now {
             self.present(now);
         }
     }
@@ -329,6 +344,7 @@ impl Tab {
                 same_document: true,
             }),
             Effect::Address(url, false) => self.reports.push(Report::Renamed(url.to_string())),
+            Effect::Scroll(top) if self.top == top as i32 => {}
             Effect::Scroll(top) => {
                 self.top = top as i32;
                 self.reports.push(Report::ScrollTo(self.top));
@@ -386,7 +402,7 @@ impl Tab {
         !is_heard || self.fire(node, kind, details)
     }
 
-    fn mouse(&self, (x, y): (i32, i32), modifiers: Modifiers) -> [(&'static str, Value); 8] {
+    fn mouse(&self, (x, y): (i32, i32), modifiers: Modifiers) -> [(&'static str, Value); 11] {
         let (x, y, top) = (f64::from(x), f64::from(y), f64::from(self.top));
         [
             ("clientX", x.into()),
@@ -396,6 +412,9 @@ impl Tab {
             ("ctrlKey", modifiers.control.into()),
             ("shiftKey", modifiers.shift.into()),
             ("altKey", modifiers.alt.into()),
+            ("screenX", x.into()),
+            ("screenY", y.into()),
+            ("buttons", f64::from(u8::from(self.is_held)).into()),
             ("detail", 1.0.into()),
         ]
     }
@@ -446,8 +465,8 @@ impl Tab {
         }
         self.settle_loading();
         let cost = now.elapsed();
-        self.rest = Instant::now() + cost;
-        self.pace = now + (cost * 2).clamp(FRAME, SLOWEST);
+        self.rest = Instant::now() + if cost > FRAME { cost / 2 } else { Duration::ZERO };
+        self.pace = now + (cost * 5 / 4).clamp(FRAME, SLOWEST);
         self.due = self.rest;
     }
 
@@ -744,6 +763,7 @@ impl Tab {
                 self.fire_heard(Some(ROOT), "scroll", &[("bubbles", true.into())]);
             }
             Command::Film(notice) => self.notice(notice),
+            Command::Visible(is_visible) => self.set_visible(is_visible),
             Command::Stop => {
                 self.navigation = None;
                 self.refresh = None;
@@ -832,15 +852,19 @@ impl Tab {
         };
         let (old, new) = (lineage(self, before), lineage(self, node));
         if before.is_some() {
+            self.fire_heard(before, "pointerout", &details);
             self.fire_heard(before, "mouseout", &details);
         }
         for left in old.iter().filter(|n| !new.contains(n)) {
+            self.fire_heard(Some(*left), "pointerleave", &details);
             self.fire_heard(Some(*left), "mouseleave", &details);
         }
         if node.is_some() {
+            self.fire_heard(node, "pointerover", &details);
             self.fire_heard(node, "mouseover", &details);
         }
         for entered in new.iter().rev().filter(|n| !old.contains(n)) {
+            self.fire_heard(Some(*entered), "pointerenter", &details);
             self.fire_heard(Some(*entered), "mouseenter", &details);
         }
     }
@@ -858,6 +882,7 @@ impl Tab {
                 }
             }
             Pointer::Press => {
+                self.is_held = true;
                 let details = self.mouse(place, modifiers);
                 let node = found.map(|f| f.0);
                 self.fire_heard(node, "pointerdown", &details);
@@ -868,6 +893,7 @@ impl Tab {
                 }
             }
             Pointer::Release => {
+                self.is_held = false;
                 let details = self.mouse(place, modifiers);
                 for kind in ["pointerup", "mouseup"] {
                     self.fire_heard(found.map(|f| f.0), kind, &details);

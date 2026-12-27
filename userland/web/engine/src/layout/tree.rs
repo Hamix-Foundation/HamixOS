@@ -445,10 +445,11 @@ impl Builder<'_, '_> {
                     false => None,
                 };
                 let text_style = text_style.unwrap_or_else(|| Rc::new(Style::inherit(&style)));
-                match shown.text.is_empty() {
-                    true => Vec::new(),
-                    false => vec![self.text_frame(None, &shown.text, &text_style)],
-                }
+                let text = match shown.text.as_str() {
+                    "" => "\u{200b}",
+                    text => text,
+                };
+                vec![self.text_frame(None, text, &text_style)]
             }
             None if element.tag == "img" => {
                 let alt = element.get("alt").unwrap_or("");
@@ -567,7 +568,7 @@ impl Builder<'_, '_> {
             let mut out = Vec::new();
             for child in children {
                 let frame = self.frame(child);
-                if frame.is_blank_text() {
+                if frame.is_only_spaces() {
                     continue;
                 }
                 match frame.kind {

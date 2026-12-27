@@ -43,6 +43,14 @@ pub struct Code {
     pub text: String,
     pub slots: u32,
     pub samplers: u32,
+    pub cubes: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mips {
+    Off,
+    Near,
+    Smooth,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +72,8 @@ pub enum Act {
         pixels: Vec<u32>,
         wraps: (u8, u8),
         smooth: (bool, bool),
+        mips: Mips,
+        is_cube: bool,
     },
     Program {
         id: u32,
@@ -205,6 +215,8 @@ impl Act {
                 pixels,
                 wraps,
                 smooth,
+                mips,
+                is_cube,
             } => {
                 w.byte(2);
                 w.number(*id);
@@ -215,6 +227,8 @@ impl Act {
                 w.byte(wraps.1);
                 w.flag(smooth.0);
                 w.flag(smooth.1);
+                w.byte(*mips as u8);
+                w.flag(*is_cube);
             }
             Self::Program { id, code } => {
                 w.byte(3);
@@ -222,6 +236,7 @@ impl Act {
                 w.text(&code.text);
                 w.number(code.slots);
                 w.number(code.samplers);
+                w.number(code.cubes);
             }
             Self::Forget { id } => {
                 w.byte(4);
@@ -295,6 +310,13 @@ impl Act {
                 pixels: read_words(r)?,
                 wraps: (r.byte()?, r.byte()?),
                 smooth: (r.flag()?, r.flag()?),
+                mips: match r.byte()? {
+                    0 => Mips::Off,
+                    1 => Mips::Near,
+                    2 => Mips::Smooth,
+                    _ => return None,
+                },
+                is_cube: r.flag()?,
             },
             3 => Self::Program {
                 id: r.number()?,
@@ -302,6 +324,7 @@ impl Act {
                     text: r.text()?,
                     slots: r.number()?,
                     samplers: r.number()?,
+                    cubes: r.number()?,
                 },
             },
             4 => Self::Forget { id: r.number()? },

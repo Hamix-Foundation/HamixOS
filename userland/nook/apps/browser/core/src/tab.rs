@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxweb_wire::{Command, Notice, Order, Report};
-use nook_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes};
+use nook_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, whole};
 
 use crate::address::START;
 
@@ -135,6 +135,13 @@ impl<L: Link> Tab<L> {
         }
     }
 
+    pub fn tell_scroll(&self) {
+        self.send(Command::Scrolled {
+            top: self.top,
+            offsets: self.offsets.iter().map(|(id, offset)| (*id, *offset)).collect(),
+        });
+    }
+
     pub fn take_reports(&self) -> (Vec<Report>, bool) {
         self.engine.as_ref().map_or_else(Default::default, Link::take_reports)
     }
@@ -265,6 +272,7 @@ impl<L: Link> Tab<L> {
 
     pub fn apply(&mut self, reports: Vec<Report>, height: u32) -> Changes {
         let mut news = Changes::default();
+        let mut has_scrolled = false;
         for report in reports {
             match report {
                 Report::Started(_) => {
@@ -294,13 +302,15 @@ impl<L: Link> Tab<L> {
                     }
                     self.scene = scene;
                     news.scene = true;
-                    if core::mem::take(&mut self.is_fresh) || self.restore.is_some() {
+                    let is_fresh = core::mem::take(&mut self.is_fresh);
+                    if is_fresh || self.restore.is_some() {
                         let limit = self.limit(height);
                         self.top = self.restore.map_or(0, |r| r.min(limit));
                         if self.restore.is_some_and(|r| r <= limit) || !self.loading {
                             self.restore = None;
                         }
                         self.goal = self.top;
+                        has_scrolled |= !is_fresh || self.top != 0;
                     }
                 }
                 Report::Bitmap {
@@ -320,6 +330,7 @@ impl<L: Link> Tab<L> {
                         self.pictures.insert(image, bitmap);
                         self.mark_picture(image);
                     }
+                    self.send(Command::Film(Notice::Painted { film: image }));
                     news.scene = true;
                 }
                 Report::Drawn(drawn) => {
@@ -354,6 +365,7 @@ impl<L: Link> Tab<L> {
                     news.scene = true;
                 }
                 Report::ScrollTo(top) => {
+                    has_scrolled = true;
                     self.top = top.clamp(0, self.limit(height).max(0));
                     self.goal = self.top;
                     news.scene = true;
@@ -373,7 +385,11 @@ impl<L: Link> Tab<L> {
         }
         let limit = self.limit(height);
         if self.top > limit {
+            has_scrolled = true;
             (self.top, self.goal) = (limit, limit);
+        }
+        if has_scrolled {
+            self.tell_scroll();
         }
         news
     }
@@ -457,16 +473,16 @@ impl<L: Link> Tab<L> {
                         }
                     }
                 }
+                Item::PushGroup(group) if group.matrix.is_shift() => {
+                    spots.push((shift, window));
+                    let [.., x, y] = group.matrix.0;
+                    shift = (shift.0 - whole(x), shift.1 - whole(y));
+                }
                 push if push.is_push() => spots.push((shift, window)),
                 Item::Pop => (shift, window) = spots.pop().unwrap_or((shift, window)),
                 _ => {}
             }
         }
-    }
-
-    pub fn moves_with_view(&self) -> bool {
-        let is_still = |i: &Item| matches!(i, Item::PushLayer(Layer::Fixed | Layer::Sticky { .. }));
-        !self.scene.items.iter().any(is_still)
     }
 
     pub fn thumb(&self, view: Rect, width: u32, least: u32) -> Option<Rect> {

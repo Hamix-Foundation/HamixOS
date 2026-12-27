@@ -11,6 +11,7 @@ pub enum Ty {
     Bools(u8),
     Matrix(u8),
     Sampler,
+    Cube,
     Struct(Rc<Struct>),
     Array(Rc<Self>, u32),
 }
@@ -25,7 +26,7 @@ pub struct Struct {
 impl Ty {
     pub fn width(&self) -> usize {
         match self {
-            Self::Void | Self::Sampler => 0,
+            Self::Void | Self::Sampler | Self::Cube => 0,
             Self::Bool | Self::Int | Self::Float => 1,
             Self::Vector(n) | Self::Ints(n) | Self::Bools(n) => *n as usize,
             Self::Matrix(n) => *n as usize * *n as usize,
@@ -36,7 +37,7 @@ impl Ty {
 
     pub fn slots(&self) -> u32 {
         match self {
-            Self::Void | Self::Sampler => 0,
+            Self::Void | Self::Sampler | Self::Cube => 0,
             Self::Matrix(n) => u32::from(*n),
             Self::Struct(s) => s.fields.iter().map(|f| f.1.slots()).sum(),
             Self::Array(inner, count) => inner.slots() * count,
@@ -90,7 +91,7 @@ impl Ty {
 
     pub fn has_sampler(&self) -> bool {
         match self {
-            Self::Sampler => true,
+            Self::Sampler | Self::Cube => true,
             Self::Struct(s) => s.fields.iter().any(|f| f.1.has_sampler()),
             Self::Array(inner, _) => inner.has_sampler(),
             _ => false,
@@ -189,6 +190,7 @@ pub enum Known {
     All,
     Not,
     Sample,
+    SampleLevel,
     AcrossChange,
     AlongChange,
     Change,

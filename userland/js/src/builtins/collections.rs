@@ -173,6 +173,24 @@ fn install_iterators<H: Host>(vm: &mut Vm<H>) {
     let tag = Key::Symbol(vm.symbols.to_string_tag);
     vm.heap.define(generator, tag, "Generator".into(), HIDDEN);
     vm.protos.generator = Some(generator);
+    let async_generator = vm.plain_proto();
+    vm.heap.define(async_generator, tag, "AsyncGenerator".into(), HIDDEN);
+    vm.set_global("\0asyncGenerators", async_generator.into());
+    vm.protos.async_generator = Some(async_generator);
+    let resume = vm.native("", 3, |vm, host, call| {
+        let (value, mode) = (vm.arg(&call, 2), vm.arg(&call, 1));
+        let Value::Object(inner) = vm.arg(&call, 0) else {
+            return vm.type_error("next method called on an incompatible receiver");
+        };
+        let mode = vm.to_text(host, &mode)?;
+        let with = match () {
+            () if mode.is("throw") => Resume::Throw(value),
+            () if mode.is("return") => Resume::Return(value),
+            () => Resume::Next(value),
+        };
+        vm.resume_async_generator(host, inner, with)
+    });
+    vm.set_global("\0resume", resume.into());
 }
 
 fn install_promise<H: Host>(vm: &mut Vm<H>) {

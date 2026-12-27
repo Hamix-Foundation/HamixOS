@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickMap, QuickSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -65,10 +64,11 @@ pub struct Shadow {
 #[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<Node>,
-    shadows: HashMap<NodeId, Shadow>,
-    hosts: HashMap<NodeId, NodeId>,
-    defined: HashSet<Atom>,
-    sprites: HashMap<Rc<str>, NodeId>,
+    shadows: QuickMap<NodeId, Shadow>,
+    hosts: QuickMap<NodeId, NodeId>,
+    defined: QuickSet<Atom>,
+    sprites: QuickMap<Rc<str>, NodeId>,
+    named: QuickMap<Atom, QuickSet<NodeId>>,
     pub quirks: bool,
     pub version: u64,
     changes: Vec<Change>,
@@ -131,10 +131,11 @@ impl Document {
     pub fn new() -> Self {
         let mut document = Self {
             nodes: Vec::new(),
-            shadows: HashMap::new(),
-            hosts: HashMap::new(),
-            defined: HashSet::new(),
-            sprites: HashMap::new(),
+            shadows: QuickMap::default(),
+            hosts: QuickMap::default(),
+            defined: QuickSet::default(),
+            sprites: QuickMap::default(),
+            named: QuickMap::default(),
             quirks: false,
             version: 0,
             changes: Vec::new(),
@@ -161,7 +162,25 @@ impl Document {
             previous: None,
             next: None,
         });
+        self.note_name(id);
         id
+    }
+
+    pub fn merge_attributes(&mut self, node: NodeId, attributes: Vec<(Atom, Rc<str>)>) {
+        if let Some(element) = self.element_mut(node) {
+            for (name, value) in attributes {
+                if !element.has(&name) {
+                    element.set(&name, &value);
+                }
+            }
+        }
+        self.note_name(node);
+    }
+
+    fn note_name(&mut self, node: NodeId) {
+        if let Some(name) = self.element(node).and_then(|e| e.id) {
+            self.named.entry(name).or_default().insert(node);
+        }
     }
 
     pub fn create_element(&mut self, tag: &str) -> NodeId {
@@ -224,6 +243,9 @@ impl Document {
                 Some(value) => element.set(name, value),
                 None => element.remove(name),
             }
+        }
+        if kept == "id" {
+            self.note_name(id);
         }
     }
 
@@ -399,6 +421,10 @@ impl Document {
         self.defined.insert(Atom::new(tag));
     }
 
+    pub fn is_custom(&self, element: &Element) -> bool {
+        !element.foreign && element.tag.as_str().contains('-') && self.defined.contains(&element.tag)
+    }
+
     pub fn is_defined(&self, element: &Element) -> bool {
         element.foreign || !element.tag.as_str().contains('-') || self.defined.contains(&element.tag)
     }
@@ -533,8 +559,16 @@ impl Document {
     }
 
     pub fn by_id_within(&self, root: NodeId, id: &str) -> Option<NodeId> {
-        self.descendants(root)
-            .find(|n| self.element(*n).is_some_and(|e| e.id.is_some_and(|i| i == id)))
+        let name = Atom::new(id);
+        let is_bearer = |n: &NodeId| self.element(*n).is_some_and(|e| e.id == Some(name));
+        let is_inside = |n: &NodeId| *n != root && self.ancestors(*n).any(|a| a == root);
+        let bearers = self.named.get(&name)?;
+        let mut found = bearers.iter().filter(|n| is_bearer(n) && is_inside(n));
+        let first = found.next()?;
+        match found.next() {
+            None => Some(*first),
+            Some(_) => self.descendants(root).find(is_bearer),
+        }
     }
 
     pub fn root_element(&self) -> Option<NodeId> {

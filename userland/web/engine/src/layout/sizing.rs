@@ -331,8 +331,8 @@ impl Layouter<'_> {
         self.independent(id, width, height, height_basis);
     }
 
-    pub(super) fn size_float(&mut self, id: FrameId, basis: f32) {
-        self.size_atomic(id, basis, None);
+    pub(super) fn size_float(&mut self, id: FrameId, basis: f32, height: Option<f32>) {
+        self.size_atomic(id, basis, height);
     }
 
     pub(super) fn relative_offset(&self, id: FrameId, width: f32, height: Option<f32>) -> (f32, f32) {

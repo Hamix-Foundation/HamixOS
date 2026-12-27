@@ -82,8 +82,8 @@ enum Do {
     Sample {
         out: Cell,
         unit: usize,
-        x: Cell,
-        y: Cell,
+        place: [Cell; 2],
+        depth: Option<Cell>,
     },
     If(Cell, Vec<Self>, Vec<Self>),
     Loop {
@@ -114,7 +114,7 @@ pub struct Lanes {
 }
 
 pub trait Textures {
-    fn sample(&self, unit: usize, x: &Lane, y: &Lane) -> [Lane; 4];
+    fn sample(&self, unit: usize, place: [&Lane; 2], depth: Option<&Lane>) -> [Lane; 4];
 }
 
 struct Compiler<'a> {
@@ -226,15 +226,15 @@ impl Compiler<'_> {
     }
 
     fn known(&mut self, own: Known, args: &[Expr]) -> Made<Vec<Cell>> {
-        if own == Known::Sample {
+        if matches!(own, Known::Sample | Known::SampleLevel) {
             let unit = self.unit(&args[0])?;
             let place = self.value(&args[1])?;
             let out = self.take(4)?;
             self.push(Do::Sample {
                 out,
                 unit,
-                x: place[0],
-                y: place[1],
+                place: [place[0], place[1]],
+                depth: place.get(2).copied(),
             })?;
             return Ok((out..out + 4).collect());
         }
@@ -961,8 +961,14 @@ impl Machine {
                         self.cells[into[at] as usize][i] = value[i];
                     }
                 }
-                Do::Sample { out, unit, x, y } => {
-                    let color = textures.sample(*unit, self.at(*x), self.at(*y));
+                Do::Sample {
+                    out,
+                    unit,
+                    place,
+                    depth,
+                } => {
+                    let depth = depth.map(|d| self.at(d));
+                    let color = textures.sample(*unit, place.map(|p| self.at(p)), depth);
                     let first = *out as usize;
                     self.cells[first..first + 4].copy_from_slice(&color);
                 }

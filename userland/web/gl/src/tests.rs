@@ -203,3 +203,32 @@ fn wrong_shaders_and_calls_are_refused() {
         );
     }
 }
+
+#[test]
+fn every_side_of_a_cube_is_found() {
+    const SIDES: [([f32; 3], u32); 6] = [
+        ([1.0, 0.1, 0.2], 10),
+        ([-1.0, 0.1, 0.2], 20),
+        ([0.1, 1.0, 0.2], 30),
+        ([0.1, -1.0, 0.2], 40),
+        ([0.1, 0.2, 1.0], 50),
+        ([0.1, 0.2, -1.0], 60),
+    ];
+    for ([x, y, z], shade) in SIDES {
+        let source = format!(
+            "uniform samplerCube t; void main() {{ gl_FragColor = textureCube(t, vec3({x:.1}, {y:.1}, {z:.1})); }}"
+        );
+        let mut screen = Screen::full(&source);
+        let texture = number(screen.context.call("createTexture", &[], Data::Nothing));
+        screen.context.call("bindTexture", &[34067.0, texture], Data::Nothing);
+        for (i, (_, shade)) in SIDES.iter().enumerate() {
+            let shade = *shade as u8;
+            let place = [34069.0 + i as f64, 0.0, 6408.0, 5121.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+            let pixel = Data::Bytes(vec![shade, shade, shade, 255]);
+            screen.context.call("texture", &place, pixel);
+        }
+        screen.draw(6.0);
+        let wanted = 0xff00_0000 | shade << 16 | shade << 8 | shade;
+        assert!(screen.picture().pixels.contains(&wanted), "{x} {y} {z}");
+    }
+}

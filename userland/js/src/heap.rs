@@ -1,7 +1,8 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::big::Big;
 use crate::code::Closure;
@@ -21,7 +22,9 @@ const MAX_SHAPES: usize = 1 << 17;
 const MAX_GAP: usize = 32;
 const MAX_ARRAY_GAP: usize = 1 << 11;
 pub const MAX_ARRAY: usize = 1 << 22;
-const FIRST_COLLECTION: usize = 1 << 16;
+const FIRST_COLLECTION: usize = 1 << 18;
+const BARE: u32 = 0;
+static NEXT_HEAP: AtomicU32 = AtomicU32::new(1);
 const FIRST_OBJECTS: usize = 1 << 10;
 
 #[derive(Clone, Copy, Default)]
@@ -33,9 +36,10 @@ impl Hasher for QuickHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for part in bytes.chunks(8) {
-            let word = part.iter().fold(0, |w, b| w << 8 | u64::from(*b));
-            self.write_u64(word);
+        let (words, rest) = bytes.as_chunks::<8>();
+        words.iter().for_each(|w| self.write_u64(u64::from_le_bytes(*w)));
+        if !rest.is_empty() {
+            self.write_u64(rest.iter().fold(0, |w, b| w << 8 | u64::from(*b)));
         }
     }
 
@@ -61,6 +65,7 @@ impl Hasher for QuickHasher {
 }
 
 pub type QuickMap<K, V> = HashMap<K, V, BuildHasherDefault<QuickHasher>>;
+pub type QuickSet<T> = HashSet<T, BuildHasherDefault<QuickHasher>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -125,7 +130,7 @@ impl From<&Value> for HashKey {
 #[derive(Default)]
 pub struct Table {
     pub entries: Vec<Option<(Value, Value)>>,
-    index: HashMap<HashKey, u32>,
+    index: QuickMap<HashKey, u32>,
 }
 
 impl Table {
@@ -268,7 +273,7 @@ pub struct Object {
     pub reach: u32,
     slots: Vec<Value>,
     layout: Layout,
-    is_proto: bool,
+    children: u32,
     marked: bool,
 }
 
@@ -284,9 +289,10 @@ pub struct Heap {
     free: Vec<u32>,
     shapes: Vec<Shape>,
     tables: Vec<PropertyTable>,
-    roots: QuickMap<Option<Obj>, u32>,
+    parents: Vec<Obj>,
+    id: u32,
     names: Vec<Str>,
-    name_index: HashMap<Str, u32>,
+    name_index: QuickMap<Str, u32>,
     pub symbols: Vec<Str>,
     pub epoch: u32,
     pub live: usize,
@@ -354,14 +360,16 @@ impl Default for Heap {
             free: Vec::new(),
             shapes: Vec::new(),
             tables: Vec::new(),
-            roots: QuickMap::default(),
+            parents: Vec::new(),
+            id: NEXT_HEAP.fetch_add(1, Ordering::Relaxed),
             names: Vec::new(),
-            name_index: HashMap::new(),
+            name_index: QuickMap::default(),
             symbols: Vec::new(),
             epoch: 0,
             live: 0,
             limit: FIRST_COLLECTION,
         };
+        heap.add_root();
         heap.alloc(None, Kind::Plain);
         heap
     }
@@ -369,16 +377,24 @@ impl Default for Heap {
 
 impl Heap {
     pub fn name(&mut self, text: &Str) -> u32 {
+        if let Some(known) = text.known_in(self.id) {
+            return known;
+        }
         if let Some(known) = self.name_index.get(text) {
+            text.note(self.id, *known);
             return *known;
         }
         let id = self.names.len() as u32;
+        text.note(self.id, id);
         self.names.push(text.clone());
         self.name_index.insert(text.clone(), id);
         id
     }
 
     pub fn key(&mut self, text: &Str) -> Key {
+        if let Some(known) = text.known_in(self.id) {
+            return Key::Name(known);
+        }
         match index_of(text) {
             Some(index) => Key::Index(index),
             None => Key::Name(self.name(text)),
@@ -403,20 +419,26 @@ impl Heap {
     }
 
     fn root(&mut self, proto: Option<Obj>) -> u32 {
-        if let Some(known) = self.roots.get(&proto) {
-            return *known;
+        let Some(proto) = proto else {
+            return BARE;
+        };
+        let known = self.get(proto).children;
+        if known != BARE {
+            return known;
         }
-        if let Some(proto) = proto {
-            self.objects[proto.0 as usize].is_proto = true;
-        }
+        let id = self.add_root();
+        self.get_mut(proto).children = id;
+        self.parents.push(proto);
+        id
+    }
+
+    fn add_root(&mut self) -> u32 {
         self.tables.push(PropertyTable::default());
         self.shapes.push(Shape {
             table: self.tables.len() as u32 - 1,
             ..Shape::default()
         });
-        let id = self.shapes.len() as u32 - 1;
-        self.roots.insert(proto, id);
-        id
+        self.shapes.len() as u32 - 1
     }
 
     pub fn alloc(&mut self, proto: Option<Obj>, kind: Kind) -> Obj {
@@ -431,7 +453,7 @@ impl Heap {
             reach: 0,
             slots: Vec::new(),
             layout,
-            is_proto: false,
+            children: BARE,
             marked: false,
         };
         let obj = match self.free.pop() {
@@ -441,7 +463,7 @@ impl Heap {
             }
             None => {
                 if self.objects.len() == self.objects.capacity() {
-                    self.objects.reserve_exact((self.objects.len() / 4).max(FIRST_OBJECTS));
+                    self.objects.reserve_exact(self.objects.len().max(FIRST_OBJECTS));
                 }
                 self.objects.push(object);
                 Obj(self.objects.len() as u32 - 1)
@@ -538,13 +560,18 @@ impl Heap {
     }
 
     fn touch(&mut self, obj: Obj) {
-        if self.get(obj).is_proto {
+        if self.get(obj).children != BARE {
             self.epoch += 1;
         }
     }
 
     pub fn define(&mut self, obj: Obj, key: Key, value: Value, flags: u8) {
         self.touch(obj);
+        if let (Key::Name(_), Layout::Shared(shape)) = (key, &self.get(obj).layout)
+            && let Some(next) = self.shapes[*shape as usize].after((key, flags))
+        {
+            return self.extend(obj, next, value);
+        }
         if let Key::Index(index) = key
             && flags == PLAIN
             && (self.get(obj).reach == 0 || self.find(obj, key).is_none())
@@ -573,6 +600,20 @@ impl Heap {
             }
         }
         self.get_mut(obj).slots.push(value);
+    }
+
+    pub fn extend(&mut self, obj: Obj, shape: u32, value: Value) {
+        let object = self.get_mut(obj);
+        object.layout = Layout::Shared(shape);
+        object.slots.push(value);
+    }
+
+    pub fn is_parent(&self, obj: Obj) -> bool {
+        self.get(obj).children != BARE
+    }
+
+    pub fn expect(&mut self, obj: Obj, slots: usize) {
+        self.get_mut(obj).slots.reserve_exact(slots);
     }
 
     fn extended(&mut self, shape: u32, key: Key, flags: u8) -> Option<u32> {
@@ -686,24 +727,25 @@ impl Heap {
         out
     }
 
-    pub fn collect(&mut self, roots: impl FnOnce(&mut Vec<Value>)) {
+    pub fn collect(&mut self, roots: impl FnOnce(&mut Vec<Obj>)) {
         let mut pending = Vec::new();
         roots(&mut pending);
-        pending.push(Value::Object(Obj::GHOST));
-        pending.extend(self.roots.keys().flatten().map(|o| Value::Object(*o)));
-        pending.extend(self.held.iter().map(|o| Value::Object(*o)));
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Object(obj) => {
-                    let object = &mut self.objects[obj.0 as usize];
-                    if !std::mem::replace(&mut object.marked, true) {
-                        trace(object, &mut pending);
-                    }
-                }
-                Value::Cell(cell) => pending.push(cell.borrow().clone()),
-                Value::Accessor(pair) => pending.extend([pair.0.clone(), pair.1.clone()]),
-                _ => {}
+        pending.push(Obj::GHOST);
+        pending.extend(self.parents.iter().chain(&self.held));
+        while let Some(obj) = pending.pop() {
+            let object = &mut self.objects[obj.0 as usize];
+            if std::mem::replace(&mut object.marked, true) {
+                continue;
             }
+            let start = pending.len();
+            trace(object, &mut pending);
+            let mut kept = start;
+            for at in start..pending.len() {
+                let next = pending[at];
+                pending[kept] = next;
+                kept += usize::from(!self.objects[next.0 as usize].marked);
+            }
+            pending.truncate(kept);
         }
         self.live = 0;
         self.free.clear();
@@ -716,11 +758,12 @@ impl Heap {
             object.elements = Vec::new();
             object.slots = Vec::new();
             object.layout = Layout::Shared(0);
-            object.is_proto = false;
+            object.proto = None;
+            object.children = BARE;
             object.reach = 0;
             self.free.push(at as u32);
         }
-        self.limit = (self.live + self.live / 2).max(FIRST_COLLECTION);
+        self.limit = (self.live * 2).max(FIRST_COLLECTION);
     }
 }
 
@@ -741,60 +784,61 @@ pub fn index_of(text: &Str) -> Option<u32> {
     u32::try_from(value).ok().filter(|v| *v != u32::MAX)
 }
 
-fn trace_cells(cells: &[Shared], out: &mut Vec<Value>) {
-    out.extend(cells.iter().map(|c| c.borrow().clone()));
-}
-
-fn trace_reaction(reaction: &Reaction, out: &mut Vec<Value>) {
-    out.extend([reaction.on_value.clone(), reaction.on_error.clone()]);
-    out.extend(
-        reaction
-            .result
-            .iter()
-            .chain(&reaction.waiting)
-            .map(|o| Value::Object(*o)),
-    );
-}
-
-fn trace(object: &Object, out: &mut Vec<Value>) {
-    out.extend(object.proto.map(Value::Object));
-    out.extend(
-        object
-            .elements
-            .iter()
-            .chain(&object.slots)
-            .filter(|v| holds(v))
-            .cloned(),
-    );
-    match &object.kind {
-        Kind::Function(closure) => {
-            trace_cells(&closure.cells, out);
-            out.push(closure.this.clone());
-            out.extend(closure.home.map(Value::Object));
-            out.extend(closure.fields.iter().map(|f| f.1.clone()));
+pub fn reach(value: &Value, out: &mut Vec<Obj>) {
+    match value {
+        Value::Object(obj) => out.push(*obj),
+        Value::Cell(cell) => reach(&cell.borrow(), out),
+        Value::Accessor(pair) => {
+            reach(&pair.0, out);
+            reach(&pair.1, out);
         }
-        Kind::Bound(bound) => {
-            out.extend([bound.0.clone(), bound.1.clone()]);
-            out.extend(bound.2.iter().cloned());
-        }
-        Kind::Boxed(value) | Kind::ArrayWalk(value, ..) => out.push(value.clone()),
-        Kind::Map(table) | Kind::Set(table) => {
-            for (key, value) in table.entries.iter().flatten() {
-                out.extend([key.clone(), value.clone()]);
-            }
-        }
-        Kind::Promise(state) => match &**state {
-            PromiseState::Pending(reactions) => reactions.iter().for_each(|r| trace_reaction(r, out)),
-            PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => out.push(value.clone()),
-        },
-        Kind::Resolver(obj, _) | Kind::TableWalk(obj, ..) => out.push(Value::Object(*obj)),
-        Kind::Coroutine(suspended) => suspended.trace(out),
-        Kind::Proxy(target, handler, _) => out.extend([target.clone(), handler.clone()]),
-        Kind::Typed(typed) => out.push(Value::Object(typed.buffer)),
         _ => {}
     }
 }
 
-const fn holds(value: &Value) -> bool {
-    matches!(value, Value::Object(_) | Value::Cell(_) | Value::Accessor(_))
+pub fn reach_all<'a>(values: impl IntoIterator<Item = &'a Value>, out: &mut Vec<Obj>) {
+    values.into_iter().for_each(|v| reach(v, out));
+}
+
+pub fn reach_cells(cells: &[Shared], out: &mut Vec<Obj>) {
+    cells.iter().for_each(|c| reach(&c.borrow(), out));
+}
+
+impl Reaction {
+    pub fn trace(&self, out: &mut Vec<Obj>) {
+        reach_all([&self.on_value, &self.on_error], out);
+        out.extend(self.result.iter().chain(&self.waiting));
+    }
+}
+
+fn trace(object: &Object, out: &mut Vec<Obj>) {
+    out.extend(object.proto);
+    reach_all(object.elements.iter().chain(&object.slots), out);
+    match &object.kind {
+        Kind::Function(closure) => {
+            reach_cells(&closure.cells, out);
+            reach(&closure.this, out);
+            out.extend(closure.home);
+            reach_all(closure.fields.iter().map(|f| &f.1), out);
+        }
+        Kind::Bound(bound) => {
+            reach_all([&bound.0, &bound.1], out);
+            reach_all(&bound.2, out);
+        }
+        Kind::Boxed(value) | Kind::ArrayWalk(value, ..) => reach(value, out),
+        Kind::Map(table) | Kind::Set(table) => {
+            for (key, value) in table.entries.iter().flatten() {
+                reach_all([key, value], out);
+            }
+        }
+        Kind::Promise(state) => match &**state {
+            PromiseState::Pending(reactions) => reactions.iter().for_each(|r| r.trace(out)),
+            PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => reach(value, out),
+        },
+        Kind::Resolver(obj, _) | Kind::TableWalk(obj, ..) => out.push(*obj),
+        Kind::Coroutine(suspended) => suspended.trace(out),
+        Kind::Proxy(target, handler, _) => reach_all([target, handler], out),
+        Kind::Typed(typed) => out.push(typed.buffer),
+        _ => {}
+    }
 }

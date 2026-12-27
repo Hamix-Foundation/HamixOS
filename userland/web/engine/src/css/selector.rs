@@ -734,6 +734,11 @@ pub fn matches_part(document: &Document, id: NodeId, host: NodeId, selector: &Se
     is_named && (matches(document, host, selector, state) || matches_host(document, host, selector, state))
 }
 
+pub fn fits(document: &Document, id: NodeId, compound: &[Simple], state: &ElementState) -> bool {
+    let element = document.element(id);
+    element.is_some_and(|e| compound.iter().all(|s| simple_matches(document, id, e, s, state)))
+}
+
 pub fn matches(document: &Document, id: NodeId, selector: &Selector, state: &ElementState) -> bool {
     matches_from(document, id, selector, 0, state)
 }

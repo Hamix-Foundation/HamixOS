@@ -91,6 +91,7 @@ pub enum Command {
     },
     Stop,
     Film(Notice),
+    Visible(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +262,10 @@ impl Command {
                 w.byte(7);
                 w.block(&notice.encode());
             }
+            Self::Visible(is_visible) => {
+                w.byte(8);
+                w.flag(*is_visible);
+            }
         }
         w.bytes
     }
@@ -305,6 +310,7 @@ impl Command {
             }
             6 => Self::Stop,
             7 => Self::Film(Notice::decode(r.block()?)?),
+            8 => Self::Visible(r.flag()?),
             _ => return None,
         })
     }

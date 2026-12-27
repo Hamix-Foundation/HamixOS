@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use crate::ast::Binary;
 use crate::big::{Big, Bitwise};
-use crate::code::{Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto};
-use crate::heap::{HIDDEN, Heap, Key, Kind, PLAIN, PromiseState, QuickMap, Reaction, WRITABLE, Walk};
+use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto};
+use crate::heap::{
+    HIDDEN, Heap, Key, Kind, PLAIN, PromiseState, QuickMap, Reaction, WRITABLE, Walk, reach, reach_all, reach_cells,
+};
 use crate::number;
 use crate::regex::{Captures, Regex};
 use crate::value::{Obj, Shared, Str, Value};
@@ -18,6 +20,16 @@ const MAX_STACK: usize = 1 << 21;
 const MAX_LIVE: usize = 4_000_000;
 const CHECK_EVERY: u32 = 20_000;
 const GLOBAL_MARK: u32 = 0;
+const MAX_LINE_TABLES: usize = 16;
+const KINDS: [&str; 7] = [
+    "undefined",
+    "boolean",
+    "number",
+    "string",
+    "symbol",
+    "bigint",
+    "function",
+];
 pub const MAX_TEXT: usize = 1 << 27;
 
 pub type Outcome<T = Value> = Result<T, Value>;
@@ -70,19 +82,24 @@ pub struct Suspended {
 }
 
 impl Frame {
-    fn trace(&self, out: &mut Vec<Value>) {
-        out.extend(self.cells.iter().map(|c| c.borrow().clone()));
-        out.extend([self.this.clone(), Value::Object(self.callee)]);
-        out.extend(self.arguments.iter().chain(&self.returning).cloned());
-        let objects = [self.home, self.new_target, self.coroutine, self.promise];
-        out.extend(objects.into_iter().flatten().map(Value::Object));
+    fn trace(&self, out: &mut Vec<Obj>) {
+        reach_cells(&self.cells, out);
+        reach_all(self.arguments.iter().chain(&self.returning).chain([&self.this]), out);
+        let objects = [
+            Some(self.callee),
+            self.home,
+            self.new_target,
+            self.coroutine,
+            self.promise,
+        ];
+        out.extend(objects.into_iter().flatten());
     }
 }
 
 impl Suspended {
-    pub fn trace(&self, out: &mut Vec<Value>) {
+    pub fn trace(&self, out: &mut Vec<Obj>) {
         self.frame.trace(out);
-        out.extend(self.stack.iter().cloned());
+        reach_all(&self.stack, out);
     }
 }
 
@@ -134,6 +151,7 @@ pub struct Known {
     pub returns: Key,
     pub get: Key,
     pub set: Key,
+    pub proto: Key,
 }
 
 #[derive(Default)]
@@ -159,6 +177,7 @@ pub struct Protos {
     pub weak_set: Option<Obj>,
     pub promise: Option<Obj>,
     pub generator: Option<Obj>,
+    pub async_generator: Option<Obj>,
     pub walker: Option<Obj>,
     pub buffer: Option<Obj>,
     pub typed: Vec<Obj>,
@@ -196,12 +215,27 @@ pub struct Vm<H: Host> {
     templates: Vec<Value>,
     pub(crate) regexes: HashMap<(Str, Str), Rc<Regex>>,
     pub(crate) last_match: Option<(Str, Captures)>,
+    line_starts: LineStarts,
+    no_cells: Rc<[Shared]>,
+    kinds: [Str; KINDS.len() + 1],
     nested: u32,
     budget: u32,
     deadline: Option<Instant>,
     terminated: bool,
     pub(crate) prelude: Option<Rc<str>>,
     pub(crate) seed: u64,
+}
+
+type LineStarts = VecDeque<(Rc<str>, Vec<u32>)>;
+
+fn line_of(known: &mut LineStarts, source: &Rc<str>, offset: usize) -> usize {
+    if !known.iter().any(|(text, _)| Rc::ptr_eq(text, source)) {
+        let breaks = source.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+        known.push_front((source.clone(), breaks.map(|(at, _)| at as u32).collect()));
+        known.truncate(MAX_LINE_TABLES);
+    }
+    let found = known.iter().find(|(text, _)| Rc::ptr_eq(text, source));
+    1 + found.map_or(0, |(_, breaks)| breaks.partition_point(|at| (*at as usize) < offset))
 }
 
 macro_rules! top {
@@ -236,6 +270,7 @@ impl<H: Host> Vm<H> {
             returns: named("return"),
             get: named("get"),
             set: named("set"),
+            proto: named("__proto__"),
         };
         let symbols = Symbols {
             iterator: heap.symbol("Symbol.iterator"),
@@ -275,6 +310,9 @@ impl<H: Host> Vm<H> {
             templates: Vec::new(),
             regexes: HashMap::new(),
             last_match: None,
+            line_starts: LineStarts::new(),
+            no_cells: Rc::from([]),
+            kinds: std::array::from_fn(|i| KINDS.get(i).copied().unwrap_or("object").into()),
             nested: 0,
             budget: CHECK_EVERY,
             deadline: None,
@@ -339,11 +377,8 @@ impl<H: Host> Vm<H> {
             let offset = at
                 .checked_sub(1)
                 .map_or(frame.proto.text.0, |i| frame.proto.places[i].1) as usize;
-            let line = frame.proto.source.as_bytes()[..offset.min(frame.proto.source.len())]
-                .iter()
-                .filter(|b| **b == b'\n')
-                .count();
-            text.push_str(&format!("    at {name} (script:{}:{offset})\n", line + 1));
+            let line = line_of(&mut self.line_starts, &frame.proto.source, offset);
+            text.push_str(&format!("    at {name} (script:{line}:{offset})\n"));
         }
         let key = self.known.stack;
         self.heap.define(error, key, text.into(), HIDDEN);
@@ -449,7 +484,12 @@ impl<H: Host> Vm<H> {
             return;
         }
         if proto.is_generator {
-            let holder = self.heap.alloc(self.protos.generator, Kind::Plain);
+            let parent = if proto.is_async {
+                self.protos.async_generator
+            } else {
+                self.protos.generator
+            };
+            let holder = self.heap.alloc(parent, Kind::Plain);
             self.heap.define(obj, prototype, holder.into(), WRITABLE);
         } else if proto.is_constructor {
             let holder = self.object();
@@ -1480,7 +1520,7 @@ impl<H: Host> Vm<H> {
         let callee = suspended.frame.callee;
         let proto = suspended.frame.proto.clone();
         if proto.is_generator && proto.is_async {
-            return self.type_error("Async generators are not supported");
+            return self.begin_async_generator(host, at, suspended);
         }
         let coroutine = match proto.is_generator {
             true => {
@@ -1503,6 +1543,32 @@ impl<H: Host> Vm<H> {
         self.stack.push(promise.into());
         self.drive(host, coroutine, Resume::Next(Value::Undefined));
         Ok(false)
+    }
+
+    fn begin_async_generator(&mut self, host: &mut H, at: usize, mut suspended: Suspended) -> Outcome<bool> {
+        let callee = suspended.frame.callee;
+        self.stack.truncate(at);
+        self.stack.push(callee.into());
+        let inner = self.heap.alloc(None, Kind::Finished);
+        suspended.frame.coroutine = Some(inner);
+        self.heap.get_mut(inner).kind = Kind::Coroutine(Box::new(suspended));
+        let parent = self.prototype_for(host, callee, self.protos.async_generator)?;
+        let outer = self.heap.alloc(parent, Kind::Plain);
+        let global = Value::Object(self.global);
+        let begin = self.get_named(host, &global, "\0asyncGenerator")?;
+        self.call(host, &begin, Value::Undefined, &[inner.into(), outer.into()])?;
+        self.stack.truncate(at);
+        self.stack.push(outer.into());
+        Ok(false)
+    }
+
+    pub fn resume_async_generator(&mut self, host: &mut H, generator: Obj, with: Resume) -> Outcome {
+        let (step, value) = match self.resume(host, generator, with)? {
+            Exit::Return(value) => ("return", value),
+            Exit::Yield(value) => ("yield", value),
+            Exit::Await(value) => ("await", value),
+        };
+        Ok(self.array(vec![step.into(), value]).into())
     }
 
     fn resume(&mut self, host: &mut H, coroutine: Obj, with: Resume) -> Outcome<Exit> {
@@ -1739,25 +1805,22 @@ impl<H: Host> Vm<H> {
     }
 
     fn collect(&mut self, host: &H) {
-        let mut roots = Vec::new();
-        host.trace(&mut roots);
-        roots.extend(self.stack.iter().cloned());
-        roots.extend(self.pinned.iter().chain(&self.templates).cloned());
-        roots.extend([Value::Object(self.global), Value::Object(self.lexicals)]);
+        let mut hosted = Vec::new();
+        host.trace(&mut hosted);
+        let mut roots = vec![self.global, self.lexicals];
+        let values = self.stack.iter().chain(&self.pinned).chain(&self.templates);
+        reach_all(values.chain(&hosted), &mut roots);
         self.frames.iter().for_each(|f| f.trace(&mut roots));
         for job in &self.jobs {
             match job {
-                Job::Call(value) => roots.push(value.clone()),
-                Job::Adopt(promise, value, then) => roots.extend([(*promise).into(), value.clone(), then.clone()]),
+                Job::Call(value) => reach(value, &mut roots),
+                Job::Adopt(promise, value, then) => {
+                    roots.push(*promise);
+                    reach_all([value, then], &mut roots);
+                }
                 Job::React(reaction, value, _) => {
-                    roots.extend([value.clone(), reaction.on_value.clone(), reaction.on_error.clone()]);
-                    roots.extend(
-                        reaction
-                            .result
-                            .iter()
-                            .chain(&reaction.waiting)
-                            .map(|o| Value::Object(*o)),
-                    );
+                    reach(value, &mut roots);
+                    reaction.trace(&mut roots);
                 }
             }
         }
@@ -1784,16 +1847,11 @@ impl<H: Host> Vm<H> {
             p.weak_set,
             p.promise,
             p.generator,
+            p.async_generator,
             p.walker,
             p.buffer,
         ];
-        roots.extend(
-            protos
-                .into_iter()
-                .flatten()
-                .chain(p.typed.iter().copied())
-                .map(Value::Object),
-        );
+        roots.extend(protos.into_iter().flatten().chain(p.typed.iter().copied()));
         self.heap.collect(|out| out.append(&mut roots));
     }
 
@@ -1966,6 +2024,25 @@ impl<H: Host> Vm<H> {
         self.set(host, &Value::Object(self.global), key, value)
     }
 
+    #[inline]
+    fn quick_field(&self, proto: &Proto, name: u32) -> Option<Value> {
+        let Some(Value::Object(obj)) = self.stack.last() else {
+            return None;
+        };
+        let known = proto.cache(name)?.get();
+        if self.heap.shape_of(*obj) != Some(known.shape) {
+            return None;
+        }
+        let holder = match known.holder {
+            OWN_HOLDER => *obj,
+            _ if known.epoch != self.heap.epoch => return None,
+            ABSENT => return Some(Value::Undefined),
+            holder => Obj(holder),
+        };
+        let value = self.heap.slot(holder, known.slot);
+        (!matches!(value, Value::Accessor(_))).then(|| value.clone())
+    }
+
     fn get_cached(&mut self, host: &mut H, receiver: &Value, proto: &Proto, name: u32) -> Outcome {
         let key = proto.names[name as usize];
         let Value::Object(obj) = receiver else {
@@ -1981,7 +2058,7 @@ impl<H: Host> Vm<H> {
                 let value = self.heap.slot(*obj, known.slot).clone();
                 return self.finish_get(host, receiver, value);
             }
-            if known.epoch == self.heap.epoch {
+            if known.epoch == self.heap.epoch && known.holder != ABSENT {
                 let value = self.heap.slot(Obj(known.holder), known.slot).clone();
                 return self.finish_get(host, receiver, value);
             }
@@ -2006,18 +2083,13 @@ impl<H: Host> Vm<H> {
                 epoch: 0,
             });
         }
-        let is_special = |kind: &Kind| match kind {
-            Kind::Proxy(..) | Kind::Boxed(_) => true,
-            Kind::Function(closure) => !closure.is_ready,
-            _ => false,
-        };
         let is_own_name = key == self.known.length || key == self.known.name || key == self.known.prototype;
         if is_own_name || matches!(self.heap.get(obj).kind, Kind::Proxy(..)) {
             return;
         }
         let mut at = self.heap.get(obj).proto;
         while let Some(holder) = at {
-            if is_special(&self.heap.get(holder).kind) && matches!(self.heap.get(holder).kind, Kind::Proxy(..)) {
+            if matches!(self.heap.get(holder).kind, Kind::Proxy(..)) {
                 return;
             }
             if let Some(place) = self.heap.find(holder, key) {
@@ -2030,6 +2102,25 @@ impl<H: Host> Vm<H> {
             }
             at = self.heap.get(holder).proto;
         }
+        cache.set(Cache {
+            shape,
+            holder: ABSENT,
+            slot: 0,
+            epoch: self.heap.epoch,
+        });
+    }
+
+    fn may_add(&self, obj: Obj, key: Key) -> bool {
+        let is_plain = matches!(self.heap.get(obj).kind, Kind::Plain) && !self.heap.is_parent(obj);
+        let mut at = Some(obj);
+        while let Some(holder) = at {
+            let object = self.heap.get(holder);
+            if matches!(object.kind, Kind::Proxy(..)) || self.heap.find(holder, key).is_some() {
+                return false;
+            }
+            at = object.proto;
+        }
+        is_plain && matches!(key, Key::Name(_))
     }
 
     fn set_cached(&mut self, host: &mut H, receiver: &Value, proto: &Proto, name: u32, value: Value) -> Outcome<()> {
@@ -2037,8 +2128,31 @@ impl<H: Host> Vm<H> {
         if let (Value::Object(obj), Some(cache)) = (receiver, proto.cache(name)) {
             let known = cache.get();
             let shape = self.heap.shape_of(*obj);
-            if shape == Some(known.shape) && !matches!(self.heap.slot(*obj, known.slot), Value::Accessor(_)) {
-                self.heap.set_slot(*obj, known.slot, value);
+            if shape == Some(known.shape) {
+                if known.holder == ABSENT {
+                    let object = self.heap.get(*obj);
+                    let is_plain = matches!(object.kind, Kind::Plain) && object.extensible;
+                    if is_plain && known.epoch == self.heap.epoch && !self.heap.is_parent(*obj) {
+                        self.heap.extend(*obj, known.slot, value);
+                        return Ok(());
+                    }
+                } else if !matches!(self.heap.slot(*obj, known.slot), Value::Accessor(_)) {
+                    self.heap.set_slot(*obj, known.slot, value);
+                    return Ok(());
+                }
+            }
+            if let Some(shape) = shape
+                && self.may_add(*obj, key)
+            {
+                self.set(host, receiver, key, value)?;
+                if let Some(next) = self.heap.shape_of(*obj).filter(|next| *next != shape) {
+                    cache.set(Cache {
+                        shape,
+                        holder: ABSENT,
+                        slot: next,
+                        epoch: self.heap.epoch,
+                    });
+                }
                 return Ok(());
             }
             if let (Some(shape), Key::Name(_)) = (shape, key)
@@ -2331,18 +2445,18 @@ impl<H: Host> Vm<H> {
         })
     }
 
-    pub fn type_of(&self, value: &Value) -> &'static str {
-        match value {
-            Value::Undefined | Value::Hole => "undefined",
-            Value::Bool(_) => "boolean",
-            Value::Number(_) => "number",
-            Value::String(_) => "string",
-            Value::Symbol(_) => "symbol",
-            Value::Big(_) => "bigint",
-            Value::Object(Obj::GHOST) => "undefined",
-            Value::Object(o) if self.heap.get(*o).is_callable() => "function",
-            _ => "object",
-        }
+    fn type_of(&self, value: &Value) -> Str {
+        let kind = match value {
+            Value::Undefined | Value::Hole | Value::Object(Obj::GHOST) => 0,
+            Value::Bool(_) => 1,
+            Value::Number(_) => 2,
+            Value::String(_) => 3,
+            Value::Symbol(_) => 4,
+            Value::Big(_) => 5,
+            Value::Object(o) if self.heap.get(*o).is_callable() => 6,
+            _ => KINDS.len(),
+        };
+        self.kinds[kind].clone()
     }
 
     pub fn define_accessor(&mut self, obj: Obj, key: Key, kind: MemberKind, function: Value, flags: u8) {
@@ -2746,12 +2860,24 @@ impl<H: Host> Vm<H> {
                     return self.type_error("Assignment to constant variable.");
                 }
                 Op::GetField(name) => {
+                    if let Some(value) = self.quick_field(&proto, name) {
+                        if let Some(top) = self.stack.last_mut() {
+                            *top = value;
+                        }
+                        continue;
+                    }
                     save!();
                     let receiver = self.pop();
                     let value = self.get_cached(host, &receiver, &proto, name)?;
                     self.stack.push(value);
                 }
                 Op::GetMethod(name) => {
+                    if let Some(value) = self.quick_field(&proto, name) {
+                        self.stack.push(value);
+                        let height = self.stack.len();
+                        self.stack.swap(height - 1, height - 2);
+                        continue;
+                    }
                     save!();
                     let receiver = self.pop();
                     let value = self.get_cached(host, &receiver, &proto, name)?;
@@ -2831,8 +2957,7 @@ impl<H: Host> Vm<H> {
                     let key = proto.names[name as usize];
                     if let Some(Value::Object(obj)) = self.stack.last() {
                         let obj = *obj;
-                        let special = self.heap.text_of(key);
-                        if special.len() == 9 && special.is("__proto__") {
+                        if key == self.known.proto {
                             if matches!(value, Value::Object(_) | Value::Null) {
                                 self.heap.set_proto(obj, value.object());
                             }
@@ -2869,8 +2994,11 @@ impl<H: Host> Vm<H> {
                         self.copy_own(host, *obj, &source, &[])?;
                     }
                 }
-                Op::NewObject => {
+                Op::NewObject(count) => {
                     let object = self.object();
+                    if count > 0 {
+                        self.heap.expect(object, count as usize);
+                    }
                     self.stack.push(object.into());
                 }
                 Op::NewArray(count) => {
@@ -3132,25 +3260,25 @@ impl<H: Host> Vm<H> {
                 Op::Closure(index) => {
                     let inner = proto.functions[index as usize].clone();
                     let frame = self.frames.last();
-                    let cells: Vec<Shared> = inner
-                        .captures
-                        .iter()
-                        .map(|capture| match capture.is_local {
-                            true => match &self.stack[base + capture.index as usize] {
-                                Value::Cell(cell) => cell.clone(),
-                                other => Rc::new(RefCell::new(other.clone())),
-                            },
-                            false => match frame {
-                                Some(frame) => frame.cells[capture.index as usize].clone(),
-                                None => Shared::default(),
-                            },
-                        })
-                        .collect();
+                    let cells = inner.captures.iter().map(|capture| match capture.is_local {
+                        true => match &self.stack[base + capture.index as usize] {
+                            Value::Cell(cell) => cell.clone(),
+                            other => Rc::new(RefCell::new(other.clone())),
+                        },
+                        false => match frame {
+                            Some(frame) => frame.cells[capture.index as usize].clone(),
+                            None => Shared::default(),
+                        },
+                    });
+                    let cells: Rc<[Shared]> = match inner.captures.is_empty() {
+                        true => self.no_cells.clone(),
+                        false => cells.collect(),
+                    };
                     let (this, home) = match frame.filter(|_| inner.is_arrow) {
                         Some(frame) => (frame.this.clone(), frame.home),
                         None => (Value::Undefined, None),
                     };
-                    let closure = self.closure(inner, cells.into(), this, home);
+                    let closure = self.closure(inner, cells, this, home);
                     self.stack.push(closure.into());
                 }
                 Op::MakeClass(is_derived) => {
@@ -3337,7 +3465,12 @@ impl<H: Host> Vm<H> {
                 Op::Yield | Op::Await => {
                     save!();
                     let value = self.pop_held();
-                    if matches!(op, Op::Await) && self.frames.last().is_some_and(|f| f.promise.is_none()) {
+                    if matches!(op, Op::Await)
+                        && !self
+                            .frames
+                            .last()
+                            .is_some_and(|f| f.promise.is_some() || f.proto.is_async)
+                    {
                         return self.type_error("await is only valid in async functions");
                     }
                     self.park();

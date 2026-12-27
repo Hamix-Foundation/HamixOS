@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::longhand::Property;
@@ -11,7 +10,7 @@ use super::selector::{
     Combinator, ElementState, PseudoElement, Reach, Selector, Simple, matches, matches_host, matches_part,
     matches_slotted,
 };
-use super::style::{Display, Float, LineHeight, LineStyle, Style, TextAlign, Transform};
+use super::style::{Display, Float, LineHeight, LineStyle, Overflow, Style, TextAlign, Transform};
 use super::value::Context;
 use crate::atom::{Atom, QuickMap};
 use crate::dom::{Document, Element, NodeId, ROOT};
@@ -121,7 +120,7 @@ pub struct Cascade {
     parts: Vec<Entry>,
     hovering: Vec<Selector>,
     pub(super) traces: Traces,
-    keyframes: HashMap<Atom, Rc<[Keyframe]>>,
+    keyframes: QuickMap<Atom, Rc<[Keyframe]>>,
     pub faces: Vec<FaceRule>,
     medium: Medium,
     layers: u32,
@@ -131,7 +130,7 @@ pub struct Cascade {
 pub struct Scopes {
     pub document: Rc<Cascade>,
     pub browser: Rc<Cascade>,
-    pub shadows: HashMap<NodeId, Rc<Cascade>>,
+    pub shadows: QuickMap<NodeId, Rc<Cascade>>,
 }
 
 type Found<'a> = Vec<(u64, &'a Rc<[Declaration]>)>;
@@ -221,7 +220,7 @@ impl Cascade {
             parts: Vec::new(),
             hovering: Vec::new(),
             traces: Traces::default(),
-            keyframes: HashMap::new(),
+            keyframes: QuickMap::default(),
             faces: Vec::new(),
             medium,
             layers: 0,
@@ -609,7 +608,11 @@ impl<'a> Matcher<'a> {
         if !style.families.is_empty() {
             style.face = self.fonts.choose(&style);
         }
+        if style.line_clamp.is_some() && style.display == Display::Flex {
+            style.display = Display::Block;
+        }
         blockify(&mut style, parent);
+        pair_overflow(&mut style);
         style
     }
 
@@ -661,7 +664,18 @@ impl<'a> Matcher<'a> {
         self.store.keep(id, parent, style)
     }
 
-    pub fn pseudo(&self, id: NodeId, parent: &Rc<Style>, pseudo: Pseudo) -> Option<Rc<Style>> {
+    pub fn pseudo(&mut self, id: NodeId, parent: &Rc<Style>, pseudo: Pseudo) -> Option<Rc<Style>> {
+        if self.dirty == 0
+            && let Some(known) = self.store.reuse_pseudo(id, pseudo, parent)
+        {
+            return known;
+        }
+        let style = self.fresh_pseudo(id, parent, pseudo);
+        self.store.keep_pseudo(id, pseudo, parent, &style);
+        style
+    }
+
+    fn fresh_pseudo(&self, id: NodeId, parent: &Rc<Style>, pseudo: Pseudo) -> Option<Rc<Style>> {
         let element = self.document.element(id)?;
         let found = self.gather(id, element, Some(pseudo));
         if found.is_empty() {
@@ -672,6 +686,19 @@ impl<'a> Matcher<'a> {
         let style = self.compute(parent, &lists, first_page, false);
         let shown = pseudo == PseudoElement::Placeholder || style.content.is_some();
         (shown && style.display != Display::None).then(|| Rc::new(style))
+    }
+}
+
+fn pair_overflow(style: &mut Style) {
+    let scrolls = |axis: Overflow| !matches!(axis, Overflow::Visible | Overflow::Clip);
+    let paired = |axis: Overflow| match axis {
+        Overflow::Visible => Overflow::Auto,
+        Overflow::Clip => Overflow::Hidden,
+        other => other,
+    };
+    if scrolls(style.overflow_x) != scrolls(style.overflow_y) {
+        style.overflow_x = paired(style.overflow_x);
+        style.overflow_y = paired(style.overflow_y);
     }
 }
 

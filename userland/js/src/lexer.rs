@@ -1,5 +1,5 @@
+use crate::heap::QuickSet;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::big::Big;
@@ -33,7 +33,7 @@ pub struct Lexer<'a> {
     pub at: usize,
     pub newline: bool,
     pub start: usize,
-    names: Rc<RefCell<HashSet<Rc<str>>>>,
+    names: Rc<RefCell<QuickSet<Rc<str>>>>,
 }
 
 const PUNCTUATORS: [&str; 58] = [
@@ -69,6 +69,19 @@ fn push_code(out: &mut Vec<u16>, code: u32) {
         None => out.push(code as u16),
     }
 }
+
+const fn starting() -> [u64; 128] {
+    let mut table = [0; 128];
+    let mut at = 0;
+    while at < PUNCTUATORS.len() {
+        table[PUNCTUATORS[at].as_bytes()[0] as usize] |= 1 << at;
+        at += 1;
+    }
+    table
+}
+
+static STARTING: [u64; 128] = starting();
+const MAX_PLAIN_DIGITS: usize = 9;
 
 impl<'a> Lexer<'a> {
     pub fn new(text: &'a str) -> Self {
@@ -273,8 +286,12 @@ impl<'a> Lexer<'a> {
         if self.peek().is_some_and(is_start) {
             return self.error("Invalid number");
         }
-        let text = self.text[start..self.at].replace('_', "");
-        match text.parse() {
+        let written = &self.text[start..self.at];
+        if written.len() < MAX_PLAIN_DIGITS && written.bytes().all(|b| b.is_ascii_digit()) {
+            let value = written.bytes().fold(0, |v, b| v * 10 + u32::from(b - b'0'));
+            return Ok(Token::Number(f64::from(value)));
+        }
+        match written.replace('_', "").parse() {
             Ok(value) => Ok(Token::Number(value)),
             Err(_) => self.error("Invalid number"),
         }
@@ -316,7 +333,11 @@ impl<'a> Lexer<'a> {
 
     fn string(&mut self, quote: char) -> Result<Token, SyntaxError> {
         self.bump();
-        let mut out = Vec::new();
+        let rest = &self.text.as_bytes()[self.at..];
+        let is_plain = |b: &u8| b.is_ascii() && !matches!(b, b'\\' | b'\n' | b'\r') && char::from(*b) != quote;
+        let plain = rest.iter().position(|b| !is_plain(b)).unwrap_or(rest.len());
+        let mut out: Vec<u16> = rest[..plain].iter().map(|b| u16::from(*b)).collect();
+        self.at += plain;
         loop {
             match self.bump() {
                 Some(c) if c == quote => return Ok(Token::String(out.into())),
@@ -419,9 +440,13 @@ impl<'a> Lexer<'a> {
             _ => {}
         }
         let rest = &self.text.as_bytes()[self.at..];
-        let found = PUNCTUATORS
-            .iter()
-            .find(|p| p.as_bytes()[0] == rest[0] && rest.starts_with(p.as_bytes()));
+        let mut candidates = STARTING.get(usize::from(rest[0])).copied().unwrap_or(0);
+        let mut found = None;
+        while candidates != 0 && found.is_none() {
+            let punctuator = &PUNCTUATORS[candidates.trailing_zeros() as usize];
+            found = Some(punctuator).filter(|p| rest.starts_with(p.as_bytes()));
+            candidates &= candidates - 1;
+        }
         match found {
             Some(&"?.") if self.byte(2).is_ascii_digit() => {
                 self.at += 1;

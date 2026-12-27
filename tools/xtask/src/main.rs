@@ -1271,7 +1271,7 @@ fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
     let target = root().join("target").join(folder);
     let mut build = cargo();
     build
-        .args(["build", "--quiet", "--release", "--manifest-path"])
+        .args(["build", "--release", "--manifest-path"])
         .arg(root().join("userland/web").join(folder).join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target);
     run_step(name, &mut build).ok()?;
@@ -1289,16 +1289,19 @@ fn nook_web(pages: &[String]) -> Result<(), String> {
     if painter.is_none() {
         println!("nook-web: the GPU painter is off, WebGL is drawn on the processor");
     }
-    let mut command = cargo();
+    println!("nook-web: building the browser, after a change this takes a few minutes");
+    run_step(
+        "nook-window",
+        cargo().args(["build", "--release", "-p", "nook-window", "--bin", "nook-window"]),
+    )?;
+    println!("nook-web: opening the window");
+    let mut command = Command::new(root().join("target/release/nook-window"));
     for (variable, path) in [("NOOK_MEDIA", player), ("NOOK_GPU", painter)] {
         if let Some(path) = path {
             command.env(variable, path);
         }
     }
-    command
-        .args(["run", "--quiet", "--release", "-p", "nook-window", "--"])
-        .args(pages);
-    run_step("nook-web", &mut command)
+    run_step("nook-web", command.args(pages))
 }
 
 fn run(opts: &Options) -> Result<(), String> {

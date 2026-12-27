@@ -13,17 +13,44 @@ struct Level {
     forced: bool,
 }
 
-fn differing(old: &[Item], new: &[Item]) -> (Vec<bool>, Vec<bool>) {
-    if old.len() == new.len() {
+fn is_balanced(items: &[Item]) -> bool {
+    let mut depth = 0usize;
+    for item in items {
+        depth = match (item, depth) {
+            (Item::Pop, 0) => return false,
+            (Item::Pop, _) => depth - 1,
+            (push, _) if push.is_push() => depth + 1,
+            _ => depth,
+        };
+    }
+    depth == 0
+}
+
+fn differing(old: &[Item], new: &[Item]) -> Option<(Vec<bool>, Vec<bool>)> {
+    let nesting = |i: &Item| (i.is_push(), matches!(i, Item::Pop));
+    if old.len() == new.len() && old.iter().zip(new).all(|(a, b)| nesting(a) == nesting(b)) {
         let changed: Vec<bool> = old.iter().zip(new).map(|(a, b)| a != b).collect();
-        return (changed.clone(), changed);
+        return Some((changed.clone(), changed));
     }
     let shorter = old.len().min(new.len());
     let before = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let after = old.iter().rev().zip(new.iter().rev());
     let after = after.take(shorter - before).take_while(|(a, b)| a == b).count();
+    if !is_balanced(&old[before..old.len() - after]) || !is_balanced(&new[before..new.len() - after]) {
+        return None;
+    }
     let marked = |count: usize| (0..count).map(|i| i >= before && i < count - after).collect();
-    (marked(old.len()), marked(new.len()))
+    Some((marked(old.len()), marked(new.len())))
+}
+
+pub fn still_places(scene: &Scene, view: View) -> Damage {
+    let is_still = |i: &Item| matches!(i, Item::PushLayer(Layer::Fixed | Layer::Sticky { .. }));
+    let still: Vec<bool> = scene.items.iter().map(is_still).collect();
+    let mut out = Damage::new();
+    if still.contains(&true) {
+        mark(scene, &still, view, &Offsets::new(), &mut out);
+    }
+    out
 }
 
 fn mark(scene: &Scene, changed: &[bool], view: View, offsets: &Offsets, out: &mut Damage) {
@@ -59,7 +86,7 @@ fn mark(scene: &Scene, changed: &[bool], view: View, offsets: &Offsets, out: &mu
                 }
                 continue;
             }
-            Item::PushClip(area) => Level {
+            Item::PushClip(area, _) => Level {
                 clip: top.clip.intersect(&top.matrix.cover(*area)),
                 forced,
                 ..top
@@ -117,7 +144,7 @@ pub fn changes(old: &Scene, new: &Scene, view: View, offsets: &Offsets) -> Optio
     if !is_same {
         return None;
     }
-    let (gone, come) = differing(&old.items, &new.items);
+    let (gone, come) = differing(&old.items, &new.items)?;
     let mut out = Damage::new();
     mark(old, &gone, view, offsets, &mut out);
     mark(new, &come, view, offsets, &mut out);

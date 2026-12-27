@@ -1,8 +1,7 @@
-use std::collections::HashMap;
-
 use super::Layouter;
 use super::frame::FrameId;
 use super::sizing::insets;
+use crate::atom::QuickMap;
 use crate::css::{CaptionSide, Display, Size, VerticalAlign};
 
 const MAX_COLUMNS: usize = 2000;
@@ -68,7 +67,7 @@ impl Layouter<'_> {
                 _ => {}
             }
         }
-        let mut taken: HashMap<(usize, usize), ()> = HashMap::new();
+        let mut taken: QuickMap<(usize, usize), ()> = QuickMap::default();
         for part in heads.into_iter().chain(bodies).chain(feet) {
             let rows = match self.frame(part).style.display {
                 Display::TableRow => vec![part],

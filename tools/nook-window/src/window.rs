@@ -2,10 +2,10 @@ use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use hxdraw::{ImageMut, Rect};
+use hxdraw::{Color, Damage, Image, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, PRESSED, RELEASED};
 use hxweb_wire::{Command, Key as PageKey, Modifiers, Pointer};
-use nook_browser_core::{Canvas, START, Tab, resolve, shown};
+use nook_browser_core::{Canvas, Life, START, Tab, resolve, shown};
 use nook_scene::Typefaces;
 
 use crate::Event;
@@ -25,6 +25,17 @@ const WHEEL_SCALE: f32 = 7.0;
 const LINE_STEP: i32 = 60;
 const THUMB_LEAST: u32 = 28;
 const EDGE: i32 = 5;
+const HIDDEN_AFTER: Duration = Duration::from_secs(2);
+const BLANK: Color = Color(0xffff_ffff);
+
+#[derive(PartialEq)]
+struct Shown {
+    size: (u32, u32),
+    has_page: bool,
+    thumb: Option<Rect>,
+    link: Option<String>,
+    look: Look,
+}
 
 struct Held {
     key: Key,
@@ -54,6 +65,8 @@ pub struct Window {
     last_click: Option<Instant>,
     is_maximized: bool,
     stale: bool,
+    shown: Option<Shown>,
+    is_seen: bool,
     closing: bool,
 }
 
@@ -102,6 +115,8 @@ impl Window {
             last_click: None,
             is_maximized: false,
             stale: true,
+            shown: None,
+            is_seen: true,
             closing: false,
         })
     }
@@ -134,7 +149,7 @@ impl Window {
     }
 
     fn new_tab(&mut self, url: &str, select: bool) -> io::Result<()> {
-        let mut tab = Tab::new(Engine::start(crate::faces, self.sender.clone())?);
+        let mut tab = Tab::new(Engine::start(self.sender.clone())?);
         tab.send(self.resize_command());
         tab.open(url);
         self.tabs.push(tab);
@@ -150,9 +165,33 @@ impl Window {
         self.current = index.min(self.tabs.len().saturating_sub(1));
         self.is_typing = false;
         self.canvas.invalidate();
+        self.shown = None;
         self.stale = true;
+        self.tell_visible();
+        self.rouse();
         let title = self.tab().map_or_else(String::new, |t| t.title.clone());
         self.display.set_title(&format!("{title} — {TITLE}"));
+    }
+
+    fn tell_visible(&self) {
+        for (index, tab) in self.tabs.iter().enumerate() {
+            tab.send(Command::Visible(self.is_seen && index == self.current));
+        }
+    }
+
+    fn set_seen(&mut self, is_seen: bool) {
+        if self.is_seen != is_seen {
+            self.is_seen = is_seen;
+            self.tell_visible();
+        }
+    }
+
+    fn rouse(&mut self) {
+        if self.tab().is_some_and(|t| t.life == Life::Asleep)
+            && let Err(e) = self.reload()
+        {
+            eprintln!("nook-window: cannot restart the page: {e}");
+        }
     }
 
     fn close_tab(&mut self, index: usize) {
@@ -184,9 +223,7 @@ impl Window {
 
     fn reload(&mut self) -> io::Result<()> {
         let engine = match self.tab() {
-            Some(tab) if tab.life != nook_browser_core::Life::Awake => {
-                Some(Engine::start(crate::faces, self.sender.clone())?)
-            }
+            Some(tab) if tab.life != Life::Awake => Some(Engine::start(self.sender.clone())?),
             _ => None,
         };
         let resize = self.resize_command();
@@ -207,10 +244,7 @@ impl Window {
     fn scrolled(&mut self) {
         self.stale = true;
         if let Some(tab) = self.tab() {
-            tab.send(Command::Scrolled {
-                top: tab.top,
-                offsets: tab.offsets.iter().map(|(id, offset)| (*id, *offset)).collect(),
-            });
+            tab.tell_scroll();
         }
     }
 
@@ -530,7 +564,7 @@ impl Window {
                 self.repeat = period.map(|p| (Duration::from_millis(delay.into()), p));
             }
             Input::Pasted(text) => self.paste(&text),
-            Input::Drawn => {}
+            Input::Drawn => self.set_seen(true),
             Input::Closed => self.closing = true,
         }
         Ok(())
@@ -569,6 +603,7 @@ impl Window {
             has_new_title |= changes.chrome;
             self.stale |= changes.scene || changes.hint || changes.chrome || closed || tab.top != before;
         }
+        self.rouse();
         for url in to_open {
             self.new_tab(&url, false)?;
         }
@@ -579,49 +614,93 @@ impl Window {
         Ok(())
     }
 
-    fn draw(&mut self) -> io::Result<()> {
-        let (width, height) = self.size;
-        let top = self.top();
-        let thumb = self.thumb();
-        let Some(tab) = self.tabs.get_mut(self.current).filter(|_| width > 0) else {
-            return Ok(());
-        };
-        let Ok(mut target) = ImageMut::new(&mut self.pixels, width, height, width as usize) else {
-            return Ok(());
-        };
-        target.fill(Rect::new(0, top, width, self.page.1), hxdraw::Color(0xffff_ffff));
-        if tab.is_shown() {
-            self.canvas.update(tab, self.faces, self.page);
-            self.canvas
-                .show(&mut target, Rect::new(0, top, self.page.0, self.page.1));
-        }
-        if let Some(thumb) = thumb {
-            chrome::draw_thumb(&mut target, thumb);
-        }
-        if let Some(link) = &tab.link {
-            chrome::draw_hint(&mut target, self.faces, link, self.size);
-        }
-        let Some(tab) = self.tabs.get(self.current) else {
-            return Ok(());
-        };
-        let titles: Vec<&str> = self.tabs.iter().map(|t| t.title.as_str()).collect();
-        let address = match self.is_typing {
-            true => self.typed.clone(),
-            false => shown(&tab.url),
-        };
-        let look = Look {
-            titles: &titles,
+    fn look(&self, tab: &Tab<Engine>) -> Look {
+        Look {
+            titles: self.tabs.iter().map(|t| t.title.clone()).collect(),
             current: self.current,
-            address: &address,
+            address: match self.is_typing {
+                true => self.typed.clone(),
+                false => shown(&tab.url),
+            },
             is_typing: self.is_typing,
             is_all_selected: self.is_all_selected,
             is_loading: tab.loading,
             can_travel: (tab.can_travel(false), tab.can_travel(true)),
             progress: tab.progress,
             hovered: self.hovered,
+        }
+    }
+
+    fn differences(&self, now: &Shown) -> Damage {
+        let mut damage = Damage::new();
+        let whole = Rect::sized(now.size.0, now.size.1);
+        let Some(old) = &self.shown else {
+            damage.add(whole);
+            return damage;
         };
-        chrome::draw(&mut target, self.faces, width, &look);
-        self.stale = !self.display.show(&self.pixels, self.size)?;
+        if (old.size, old.has_page) != (now.size, now.has_page) {
+            damage.add(whole);
+        }
+        if old.look != now.look {
+            damage.add(Rect::sized(now.size.0, chrome::height(self.tabs.len())));
+        }
+        if old.thumb != now.thumb {
+            let bar = Rect::new(self.page.0 as i32, self.top(), SCROLL_WIDTH, self.page.1);
+            damage.add(bar.intersect(&whole));
+        }
+        if old.link != now.link {
+            damage.add(chrome::hint_area(now.size));
+        }
+        damage
+    }
+
+    fn draw(&mut self) -> io::Result<()> {
+        let (width, height) = self.size;
+        let page = Rect::new(0, self.top(), self.page.0, self.page.1);
+        let thumb = self.thumb();
+        let Some(tab) = self.tabs.get(self.current).filter(|_| width > 0) else {
+            return Ok(());
+        };
+        let now = Shown {
+            size: self.size,
+            has_page: tab.is_shown(),
+            thumb,
+            link: tab.link.clone(),
+            look: self.look(tab),
+        };
+        let mut damage = self.differences(&now);
+        if let Some(tab) = self.tabs.get_mut(self.current).filter(|_| now.has_page) {
+            for rect in self.canvas.update(tab, self.faces, self.page).rects() {
+                damage.add(rect.offset(0, page.y));
+            }
+        }
+        let Ok(mut target) = ImageMut::new(&mut self.pixels, width, height, width as usize) else {
+            return Ok(());
+        };
+        let bar = Rect::sized(width, page.y as u32);
+        for rect in damage.rects() {
+            target.set_clip(*rect);
+            if now.has_page {
+                target.fill(Rect::new(page.right() as i32, page.y, SCROLL_WIDTH, page.height), BLANK);
+                self.canvas.show_part(&mut target, page, rect.offset(0, -page.y));
+            } else {
+                target.fill(Rect::new(0, page.y, width, page.height), BLANK);
+            }
+            if let Some(thumb) = now.thumb {
+                chrome::draw_thumb(&mut target, thumb);
+            }
+            if let Some(link) = &now.link {
+                chrome::draw_hint(&mut target, self.faces, link, self.size);
+            }
+            if !rect.intersect(&bar).is_empty() {
+                chrome::draw(&mut target, self.faces, width, &now.look);
+            }
+        }
+        if let Ok(image) = Image::new(&self.pixels, width, height, width as usize) {
+            self.display.show(&image, &damage)?;
+        }
+        self.shown = Some(now);
+        self.stale = false;
         Ok(())
     }
 
@@ -633,10 +712,7 @@ impl Window {
             },
             Event::Input(input) => self.input(input),
             Event::Page => Ok(()),
-            Event::Gone => {
-                self.closing = true;
-                Ok(())
-            }
+            Event::Gone => Err(io::Error::other("the Wayland server closed the connection")),
         }
     }
 
@@ -659,7 +735,10 @@ impl Window {
                 .as_ref()
                 .map(|h| h.next.saturating_duration_since(Instant::now()));
             let frame = (is_moving || self.stale).then(|| FRAME.saturating_sub(last.elapsed()));
-            let wait = held.into_iter().chain(frame).min().unwrap_or(IDLE);
+            let frame = frame.filter(|_| self.display.can_show());
+            let unseen = self.display.waits_for().filter(|_| self.is_seen);
+            let unseen = unseen.map(|w| HIDDEN_AFTER.saturating_sub(w));
+            let wait = held.into_iter().chain(frame).chain(unseen).min().unwrap_or(IDLE);
             match events.recv_timeout(wait) {
                 Ok(event) => {
                     self.event(event)?;
@@ -675,7 +754,10 @@ impl Window {
             }
             self.repeat_key()?;
             self.collect()?;
-            if last.elapsed() >= FRAME {
+            if self.display.waits_for().is_some_and(|w| w >= HIDDEN_AFTER) {
+                self.set_seen(false);
+            }
+            if last.elapsed() >= FRAME && self.display.can_show() {
                 last = Instant::now();
                 is_moving = self.glide();
                 if self.stale {

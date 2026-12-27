@@ -1,10 +1,11 @@
-use std::cell::{Cell as Slot, RefCell};
+use std::cell::{Cell as Slot, Ref, RefCell};
 use std::rc::Rc;
 
 use crate::big::Big;
 
 const FLATTEN_DEPTH: u32 = 400;
 const SMALL_JOIN: usize = 24;
+const LETTER_COUNT: usize = 256;
 
 enum Repr {
     Narrow(Rc<[u8]>),
@@ -15,7 +16,13 @@ enum Repr {
 struct Text {
     length: u32,
     depth: Slot<u32>,
+    known: Slot<(u32, u32)>,
     repr: RefCell<Repr>,
+}
+
+thread_local! {
+    static LETTERS: [Str; LETTER_COUNT] =
+        std::array::from_fn(|unit| Str::make(1, 0, Repr::Narrow(Rc::from([unit as u8]))));
 }
 
 #[derive(Clone)]
@@ -47,6 +54,7 @@ impl Units {
 
     pub fn slice(&self, from: usize, to: usize) -> Str {
         match self {
+            Self::Narrow(bytes) if to == from + 1 => Str::letter(bytes[from]),
             Self::Narrow(bytes) => Str::narrow(bytes[from..to].into()),
             Self::Wide(units) => Str::from_units(&units[from..to]),
         }
@@ -93,8 +101,27 @@ impl Str {
         Self(Rc::new(Text {
             length: length as u32,
             depth: Slot::new(depth),
+            known: Slot::new((0, 0)),
             repr: RefCell::new(repr),
         }))
+    }
+
+    pub fn letter(unit: u8) -> Self {
+        LETTERS.with(|letters| letters[usize::from(unit)].clone())
+    }
+
+    pub fn known_in(&self, heap: u32) -> Option<u32> {
+        let (known, name) = self.0.known.get();
+        (known == heap).then_some(name)
+    }
+
+    pub fn note(&self, heap: u32, name: u32) {
+        self.0.known.set((heap, name));
+    }
+
+    fn flat(&self) -> Ref<'_, Repr> {
+        self.flatten();
+        self.0.repr.borrow()
     }
 
     pub fn narrow(bytes: Rc<[u8]>) -> Self {
@@ -167,8 +194,7 @@ impl Str {
     }
 
     pub fn units(&self) -> Units {
-        self.flatten();
-        match &*self.0.repr.borrow() {
+        match &*self.flat() {
             Repr::Narrow(bytes) => Units::Narrow(bytes.clone()),
             Repr::Wide(units) => Units::Wide(units.clone()),
             Repr::Joined(..) => Units::Narrow(Rc::from([])),
@@ -176,8 +202,7 @@ impl Str {
     }
 
     pub fn at(&self, index: usize) -> Option<u16> {
-        self.flatten();
-        match &*self.0.repr.borrow() {
+        match &*self.flat() {
             Repr::Narrow(bytes) => bytes.get(index).map(|b| u16::from(*b)),
             Repr::Wide(units) => units.get(index).copied(),
             Repr::Joined(..) => None,
@@ -188,11 +213,19 @@ impl Str {
         if from == 0 && to == self.len() {
             return self.clone();
         }
+        if to == from + 1
+            && let Some(unit) = self.at(from).and_then(|u| u8::try_from(u).ok())
+        {
+            return Self::letter(unit);
+        }
         self.units().slice(from, to)
     }
 
     pub fn is(&self, text: &str) -> bool {
-        self.to_string() == text
+        match &*self.flat() {
+            Repr::Narrow(bytes) if text.is_ascii() => **bytes == *text.as_bytes(),
+            _ => self.to_string() == text,
+        }
     }
 }
 
@@ -231,9 +264,9 @@ impl PartialEq for Str {
         if self.len() != other.len() {
             return false;
         }
-        match (self.units(), other.units()) {
-            (Units::Narrow(a), Units::Narrow(b)) => a == b,
-            (Units::Wide(a), Units::Wide(b)) => a == b,
+        match (&*self.flat(), &*other.flat()) {
+            (Repr::Narrow(a), Repr::Narrow(b)) => a == b,
+            (Repr::Wide(a), Repr::Wide(b)) => a == b,
             _ => false,
         }
     }
@@ -243,9 +276,10 @@ impl Eq for Str {}
 
 impl std::hash::Hash for Str {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        match self.units() {
-            Units::Narrow(bytes) => bytes.hash(state),
-            Units::Wide(units) => units.hash(state),
+        match &*self.flat() {
+            Repr::Narrow(bytes) => bytes.hash(state),
+            Repr::Wide(units) => units.hash(state),
+            Repr::Joined(..) => {}
         }
     }
 }
@@ -258,10 +292,13 @@ impl PartialOrd for Str {
 
 impl Ord for Str {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match (self.units(), other.units()) {
-            (Units::Narrow(a), Units::Narrow(b)) => a.cmp(&b),
-            (Units::Wide(a), Units::Wide(b)) => a.cmp(&b),
-            (a, b) => a.to_vec().cmp(&b.to_vec()),
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return std::cmp::Ordering::Equal;
+        }
+        match (&*self.flat(), &*other.flat()) {
+            (Repr::Narrow(a), Repr::Narrow(b)) => a.cmp(b),
+            (Repr::Wide(a), Repr::Wide(b)) => a.cmp(b),
+            _ => self.units().to_vec().cmp(&other.units().to_vec()),
         }
     }
 }

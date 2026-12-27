@@ -144,6 +144,7 @@ impl Tab {
             referrer: page.url.origin().to_string(),
             inherited: None,
             able: self.home.able.clone(),
+            is_hidden: self.home.is_hidden.clone(),
             paints: self.home.paints.clone(),
             used: self.home.used.clone(),
         };

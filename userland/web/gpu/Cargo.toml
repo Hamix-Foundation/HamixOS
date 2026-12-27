@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 hxgl = { path = "../gl" }
 hxweb-wire = { path = "../wire" }
+nook-confine = { path = "../confine" }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
 
 [profile.release]

@@ -282,7 +282,7 @@ unsafe impl Send for Speaker {}
 impl Speaker {
     pub fn open(rate: u32) -> Option<Self> {
         let raw = unsafe { film_speaker_open(rate as c_int) };
-        (raw != null_mut()).then_some(Self(raw))
+        (raw != null_mut()).then(|| Self(raw))
     }
 
     pub fn write(&mut self, samples: &[i16]) -> bool {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::acts::{Act, Area, Blend, Code, Look, Stream, encode};
+use crate::acts::{Act, Area, Blend, Code, Look, Mips, Stream, encode};
 use crate::ir::{Module, Ty};
 use crate::link::{Linked, link};
 use crate::parser::parse;
@@ -16,6 +16,10 @@ const MAX_TEXTURE: u32 = 4096;
 const MAX_EDGE: u32 = 4096;
 const MAX_VERTICES: usize = 1 << 22;
 
+const FLAT: u32 = 0xde1;
+const CUBE: u32 = 0x8513;
+const FIRST_FACE: u32 = 0x8515;
+const FACES: usize = 6;
 const FLOAT: u32 = 0x1406;
 const ELEMENTS: u32 = 0x8893;
 const INVALID_ENUM: u32 = 0x500;
@@ -56,6 +60,8 @@ struct Texture {
     pixels: Vec<u32>,
     wraps: (u8, u8),
     smooth: (bool, bool),
+    mips: Mips,
+    is_cube: bool,
     is_sent: bool,
 }
 
@@ -136,6 +142,8 @@ pub struct Context {
     elements: u32,
     unit: usize,
     units: [u32; MAX_UNITS],
+    cube_units: [u32; MAX_UNITS],
+    blanks: [bool; 2],
     attributes: [Attribute; MAX_INPUTS],
     current: u32,
     look: Look,
@@ -259,6 +267,8 @@ impl Context {
             elements: 0,
             unit: 0,
             units: [0; MAX_UNITS],
+            cube_units: [0; MAX_UNITS],
+            blanks: [false; 2],
             attributes: [Attribute {
                 is_on: false,
                 buffer: 0,
@@ -342,6 +352,7 @@ impl Context {
         self.derived.clear();
         self.textures.values_mut().for_each(|t| t.is_sent = false);
         self.programs.values_mut().for_each(|p| p.is_sent = false);
+        self.blanks = [false; 2];
         self.stage = Stage::default();
         self.acts.clear();
         self.is_begun = false;
@@ -472,9 +483,10 @@ impl Context {
         })
     }
 
-    fn send_texture(&mut self, id: u32) -> u32 {
-        let Some(texture) = self.textures.get_mut(&id).filter(|t| !t.pixels.is_empty()) else {
-            return self.blank();
+    fn send_texture(&mut self, id: u32, is_cube: bool) -> u32 {
+        let known = self.textures.get_mut(&id);
+        let Some(texture) = known.filter(|t| !t.pixels.is_empty() && t.is_cube == is_cube) else {
+            return self.blank(is_cube);
         };
         let name = id | 1 << 31;
         if !std::mem::replace(&mut texture.is_sent, true) {
@@ -485,32 +497,37 @@ impl Context {
                 pixels: texture.pixels.clone(),
                 wraps: texture.wraps,
                 smooth: texture.smooth,
+                mips: texture.mips,
+                is_cube,
             });
         }
         name
     }
 
-    fn blank(&mut self) -> u32 {
+    const fn bound(&self, is_cube: bool) -> u32 {
+        if is_cube {
+            self.cube_units[self.unit]
+        } else {
+            self.units[self.unit]
+        }
+    }
+
+    fn blank(&mut self, is_cube: bool) -> u32 {
         const BLACK: u32 = 0xff00_0000;
-        let blank = self.textures.entry(0).or_insert(Texture {
-            width: 1,
-            height: 1,
-            pixels: vec![BLACK],
-            wraps: (2, 2),
-            smooth: (false, false),
-            is_sent: false,
-        });
-        if !std::mem::replace(&mut blank.is_sent, true) {
+        let name = 1 << 31 | u32::from(is_cube) << 30;
+        if !std::mem::replace(&mut self.blanks[usize::from(is_cube)], true) {
             self.acts.push(Act::Texture {
-                id: 1 << 31,
+                id: name,
                 width: 1,
                 height: 1,
-                pixels: vec![BLACK],
+                pixels: vec![BLACK; if is_cube { FACES } else { 1 }],
                 wraps: (2, 2),
                 smooth: (false, false),
+                mips: Mips::Off,
+                is_cube,
             });
         }
-        1 << 31
+        name
     }
 
     fn cap(&self, name: u32) -> bool {
@@ -590,13 +607,22 @@ impl Context {
                 code: code.clone(),
             });
         }
+        let cubes = program.code.as_ref().map_or(0, |c| c.cubes);
         program.uniforms[1] = (self.height as f32).to_bits();
         let (serial, uniforms, units) = (program.serial, program.uniforms.clone(), program.units.clone());
-        let bound: Vec<u32> = units
+        let bound: Vec<(u32, bool)> = units
             .iter()
-            .map(|u| self.units.get(*u as usize).copied().unwrap_or(0))
+            .enumerate()
+            .map(|(i, unit)| {
+                let is_cube = cubes >> i & 1 == 1;
+                let units = if is_cube { &self.cube_units } else { &self.units };
+                (units.get(*unit as usize).copied().unwrap_or(0), is_cube)
+            })
             .collect();
-        let textures = bound.into_iter().map(|id| self.send_texture(id)).collect();
+        let textures = bound
+            .into_iter()
+            .map(|(id, is_cube)| self.send_texture(id, is_cube))
+            .collect();
         let look = self.look();
         self.acts.push(Act::Draw {
             program: serial,
@@ -630,6 +656,7 @@ impl Context {
                 text: wgsl::write(&linked)?,
                 slots: linked.slots,
                 samplers: linked.sampler_count as u32,
+                cubes: linked.cubes(),
             };
             Ok((Rc::new(Soft::new(&linked)?), code, linked))
         });
@@ -790,38 +817,57 @@ impl Context {
         let [target, level, format, kind, width, height, is_part, x, y] = *n else {
             return self.fail(INVALID_VALUE);
         };
-        if target != 0xde1 || level != 0 {
+        let face = target.wrapping_sub(FIRST_FACE) as usize;
+        let is_cube = face < FACES;
+        if !is_cube && target != FLAT || level != 0 {
             return Answer::Nothing;
         }
-        if width > MAX_TEXTURE || height > MAX_TEXTURE {
+        if width > MAX_TEXTURE || height > MAX_TEXTURE || is_cube && is_part == 0 && width != height {
             return self.fail(INVALID_VALUE);
         }
         let pixels = self.pixels(format, kind, width as usize, height as usize, bytes);
-        let id = self.units[self.unit];
-        let Some(texture) = self.textures.get_mut(&id).filter(|_| id != 0) else {
+        let id = self.bound(is_cube);
+        let known = self.textures.get_mut(&id).filter(|t| t.is_cube == is_cube);
+        let Some(texture) = known else {
             return self.fail(INVALID_OPERATION);
         };
         texture.is_sent = false;
+        let first = if is_cube { face } else { 0 };
         if is_part == 0 {
-            self.bytes = self.bytes + pixels.len() * 4 - texture.pixels.len() * 4;
-            (texture.width, texture.height, texture.pixels) = (width, height, pixels);
-            if self.bytes > MAX_BYTES {
-                return self.fail(OUT_OF_MEMORY);
+            if !is_cube || (texture.width, texture.height) != (width, height) {
+                let faces = if is_cube { FACES } else { 1 };
+                self.bytes = self.bytes + pixels.len() * faces * 4 - texture.pixels.len() * 4;
+                (texture.width, texture.height) = (width, height);
+                if !is_cube {
+                    texture.pixels = pixels;
+                    return self.checked();
+                }
+                texture.pixels = vec![0; pixels.len() * faces];
             }
-            return Answer::Nothing;
+            let size = pixels.len();
+            texture.pixels[first * size..][..size].copy_from_slice(&pixels);
+            return self.checked();
         }
         if x.saturating_add(width) > texture.width || y.saturating_add(height) > texture.height {
             return self.fail(INVALID_VALUE);
         }
+        let start = first * texture.width as usize * texture.height as usize;
         for (row, line) in pixels.chunks(width.max(1) as usize).enumerate() {
-            let at = (y as usize + row) * texture.width as usize + x as usize;
+            let at = start + (y as usize + row) * texture.width as usize + x as usize;
             texture.pixels[at..at + line.len()].copy_from_slice(line);
         }
         Answer::Nothing
     }
 
-    fn tune_texture(&mut self, name: u32, value: u32) -> Answer {
-        let id = self.units[self.unit];
+    fn checked(&mut self) -> Answer {
+        if self.bytes > MAX_BYTES {
+            return self.fail(OUT_OF_MEMORY);
+        }
+        Answer::Nothing
+    }
+
+    fn tune_texture(&mut self, is_cube: bool, name: u32, value: u32) -> Answer {
+        let id = self.bound(is_cube);
         let Some(texture) = self.textures.get_mut(&id).filter(|_| id != 0) else {
             return Answer::Nothing;
         };
@@ -833,7 +879,14 @@ impl Context {
         let is_smooth = matches!(value, 0x2601 | 0x2701 | 0x2703);
         match name {
             0x2800 => texture.smooth.0 = is_smooth,
-            0x2801 => texture.smooth.1 = is_smooth,
+            0x2801 => {
+                texture.smooth.1 = is_smooth;
+                texture.mips = match value {
+                    0x2700 | 0x2701 => Mips::Near,
+                    0x2702 | 0x2703 => Mips::Smooth,
+                    _ => Mips::Off,
+                };
+            }
             0x2802 => texture.wraps.0 = wrap,
             0x2803 => texture.wraps.1 = wrap,
             _ => {}
@@ -877,7 +930,8 @@ impl Context {
         }
         for sampler in &linked.samplers {
             let end = if sampler.count > 1 { "[0]" } else { "" };
-            all.push(format!("{}{end} {} {}", sampler.name, sampler.count, 0x8b5e));
+            let kind = if sampler.is_cube { 0x8b60 } else { 0x8b5e };
+            all.push(format!("{}{end} {} {kind}", sampler.name, sampler.count));
         }
         match all.get(index) {
             Some(text) => Answer::Text(text.clone()),
@@ -916,7 +970,14 @@ impl Context {
             ("useProgram", _) => self.current = id,
             ("bindBuffer", _) if id == ELEMENTS => self.elements = at(1),
             ("bindBuffer", _) => self.array = at(1),
-            ("bindTexture", _) if id == 0xde1 => self.units[self.unit] = at(1),
+            ("bindTexture", _) if matches!(id, FLAT | CUBE) => {
+                let is_cube = id == CUBE;
+                if let Some(texture) = self.textures.get_mut(&at(1)).filter(|t| t.pixels.is_empty()) {
+                    texture.is_cube = is_cube;
+                }
+                let units = if is_cube { &mut self.cube_units } else { &mut self.units };
+                units[self.unit] = at(1);
+            }
             ("bindFramebuffer", _) => self.framebuffer = at(1),
             ("activeTexture", _) => {
                 self.unit = (id.wrapping_sub(0x84c0) as usize).min(MAX_UNITS - 1);
@@ -927,7 +988,7 @@ impl Context {
                 let n: Vec<u32> = (0..n.len()).map(at).collect();
                 return self.put_texture(&n, &bytes);
             }
-            ("texParameteri", _) => return self.tune_texture(at(1), at(2)),
+            ("texParameteri", _) => return self.tune_texture(id == CUBE, at(1), at(2)),
             ("pixelStorei", _) => match id {
                 0x9240 => self.flips = at(1) != 0,
                 0x9241 => self.multiplies = at(1) != 0,
@@ -998,6 +1059,8 @@ impl Context {
                     pixels: Vec::new(),
                     wraps: (0, 0),
                     smooth: (true, false),
+                    mips: Mips::Off,
+                    is_cube: false,
                     is_sent: false,
                 };
                 self.textures.insert(id, texture);

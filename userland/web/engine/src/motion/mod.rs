@@ -2,10 +2,9 @@ mod mix;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickMap};
 use crate::css::{Ease, Keyframe, Matcher, Property, Style};
 use crate::dom::NodeId;
 use crate::svg::Adjust;
@@ -113,8 +112,8 @@ pub struct Tick {
 pub struct Motions {
     pub now: f64,
     round: u64,
-    tracks: HashMap<Spot, Track>,
-    scripted: HashMap<Spot, Vec<Clip>>,
+    tracks: QuickMap<Spot, Track>,
+    scripted: QuickMap<Spot, Vec<Clip>>,
     happenings: Vec<Happening>,
 }
 
@@ -528,7 +527,7 @@ impl Motions {
     }
 
     pub fn stop(&mut self, id: u32) -> bool {
-        let count = |all: &HashMap<Spot, Vec<Clip>>| all.values().map(Vec::len).sum::<usize>();
+        let count = |all: &QuickMap<Spot, Vec<Clip>>| all.values().map(Vec::len).sum::<usize>();
         let before = count(&self.scripted);
         for clips in self.scripted.values_mut() {
             clips.retain(|c| c.script != Some(id));

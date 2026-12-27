@@ -43,10 +43,13 @@ const ICONS: [Part; 7] = [
     Part::Close,
 ];
 
-pub struct Look<'a> {
-    pub titles: &'a [&'a str],
+const HINT_HEIGHT: u32 = 22;
+
+#[derive(PartialEq)]
+pub struct Look {
+    pub titles: Vec<String>,
     pub current: usize,
-    pub address: &'a str,
+    pub address: String,
     pub is_typing: bool,
     pub is_all_selected: bool,
     pub is_loading: bool,
@@ -203,7 +206,7 @@ pub fn draw(target: &mut ImageMut, faces: &Typefaces, width: u32, look: &Look) {
         target.outline(field, 1, FOCUS);
     }
     let baseline = field.y + 19;
-    let text = fitted(faces, look.address, field.width as f32 - 18.0, look.is_typing);
+    let text = fitted(faces, &look.address, field.width as f32 - 18.0, look.is_typing);
     if look.is_typing && look.is_all_selected {
         let length = faces.width(PLAIN, TEXT_SIZE, 0.0, text) as u32;
         target.fill(Rect::new(field.x + 7, field.y + 5, length + 2, BUTTON - 10), SELECTED);
@@ -234,10 +237,18 @@ pub fn draw(target: &mut ImageMut, faces: &Typefaces, width: u32, look: &Look) {
     }
 }
 
+pub fn hint_area(size: (u32, u32)) -> Rect {
+    let top = size.1.saturating_sub(HINT_HEIGHT);
+    Rect::new(0, top as i32, size.0, size.1 - top)
+}
+
 pub fn draw_hint(target: &mut ImageMut, faces: &Typefaces, text: &str, size: (u32, u32)) {
     let shown = fitted(faces, text, size.0 as f32 * 0.66, false);
     let width = faces.width(PLAIN, TEXT_SIZE, 0.0, shown) as u32 + 14;
-    target.fill(Rect::new(0, size.1 as i32 - 22, width, 22), BACKGROUND);
+    target.fill(
+        Rect::new(0, size.1 as i32 - HINT_HEIGHT as i32, width, HINT_HEIGHT),
+        BACKGROUND,
+    );
     write(target, faces, shown, (7, size.1 as i32 - 7), TEXT);
 }
 

@@ -10,13 +10,15 @@ use crate::USER_AGENT;
 use crate::cache::Cache;
 use crate::cookies::{Author, Jar, Reach};
 use crate::http::{Answer, exchange};
+use crate::names::Names;
 use crate::policy::{allows_header, is_local_name, is_token, may_read, shares_site, site_of};
 use crate::preflight::{Permits, Preflight};
-use crate::stream::{Problem, Stream, resolve};
+use crate::stream::{Problem, Stream};
 
 const MAX_REDIRECTS: usize = 10;
 const MAX_IDLE: usize = 6;
 const IDLE_TIME: Duration = Duration::from_secs(20);
+const CLOSED_AT_ONCE: Duration = Duration::from_secs(5);
 
 struct Idle {
     stream: Stream,
@@ -29,6 +31,7 @@ pub struct Fetcher {
     jars: Mutex<HashMap<String, Jar>>,
     cache: Mutex<Cache>,
     permits: Mutex<Permits>,
+    names: Names,
     idle: Mutex<HashMap<Origin, Vec<Idle>>>,
 }
 
@@ -112,6 +115,7 @@ impl Fetcher {
             jars: Mutex::default(),
             cache: Mutex::default(),
             permits: Mutex::default(),
+            names: Names::default(),
             idle: Mutex::default(),
         }
     }
@@ -256,9 +260,13 @@ impl Fetcher {
                 .top
                 .or(hop.page)
                 .filter(|_| request.destination != Destination::Document);
-            format!("{} {plain}", first.map_or("", |f| site_of(&f.host)))
+            let reader = hop
+                .page
+                .filter(|p| request.destination == Destination::Data && p.origin() != url.origin());
+            let reader = reader.map_or_else(String::new, |p| p.origin().to_string());
+            format!("{} {reader} {plain}", first.map_or("", |f| site_of(&f.host)))
         };
-        let cacheable = hop.method == "GET" && request.destination != Destination::Data && request.headers.is_empty();
+        let cacheable = hop.method == "GET" && request.headers.is_empty();
         if cacheable
             && !request.fresh
             && let Some(mut response) = locked(&self.cache).get(&key, now())
@@ -333,7 +341,8 @@ impl Fetcher {
             if page.is_secure() <= url.is_secure() {
                 field("Referer", &referrer);
             }
-            if request.destination == Destination::Data || hop.method != "GET" {
+            let is_foreign_image = request.destination == Destination::Image && page.origin() != url.origin();
+            if request.destination == Destination::Data || is_foreign_image || hop.method != "GET" {
                 field("Origin", &page.origin().to_string());
             }
         }
@@ -376,18 +385,19 @@ impl Fetcher {
         let origin = url.origin();
         let without_body = hop.method == "HEAD";
         while let Some(mut stream) = self.take_idle(&origin) {
+            let sent = Instant::now();
             match exchange(&mut stream, bytes, without_body) {
                 Ok(answer) => {
                     self.keep(origin, stream, answer.reusable);
                     return Ok(answer);
                 }
-                Err(broken) if broken.before_answer && hop.method == "GET" => {}
+                Err(broken) if broken.before_answer && (hop.method == "GET" || sent.elapsed() < CLOSED_AT_ONCE) => {}
                 Err(broken) => return Err(broken.problem),
             }
         }
         let sub_resource = hop.request.destination != Destination::Document;
         let public_page = hop.page.is_some_and(|page| !is_local_name(&page.host));
-        let addresses = resolve(url, sub_resource && public_page)?;
+        let addresses = self.names.resolve(url, sub_resource && public_page)?;
         let mut stream = Stream::connect(url, &addresses, &self.trust, self.random()?, now())?;
         let answer = exchange(&mut stream, bytes, without_body).map_err(|broken| broken.problem)?;
         self.keep(origin, stream, answer.reusable);

@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use super::bytes::Bytes;
 use super::shape::{Point, Shape, components};
+use crate::atom::QuickMap;
 
 const MAX_FONT: usize = 48 << 20;
 const MAX_TABLES: u16 = 128;
@@ -18,7 +17,7 @@ const TAGS: [&[u8; 4]; 63] = [
 
 #[derive(Default)]
 pub struct Tables {
-    pub all: HashMap<[u8; 4], Vec<u8>>,
+    pub all: QuickMap<[u8; 4], Vec<u8>>,
     pub shapes: Option<Vec<Shape>>,
     pub has_bare_metrics: bool,
 }

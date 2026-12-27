@@ -223,7 +223,8 @@ impl Layouter<'_> {
             return;
         }
         let room = frame.height - insets(&frame.style, frame.width).along() - content;
-        let shift = room / 2.0;
+        let is_button = frame.node.is_some_and(|n| self.document.is(n, "button"));
+        let shift = if is_button { room.max(0.0) } else { room } / 2.0;
         if shift.abs() < 0.01 {
             return;
         }
@@ -314,7 +315,7 @@ impl Layouter<'_> {
                 continue;
             }
             if child_frame.is_floating() {
-                self.size_float(child, room);
+                self.size_float(child, room, inner);
                 let y = cursor + if leading { 0.0 } else { pending.value() };
                 self.place_float(child, (space.left, y), room, origin);
                 continue;

@@ -4,16 +4,17 @@ use std::time::{Duration, Instant};
 use hxjs::{Call, Obj, Outcome, Str, Value};
 use hxweb_wire::{Order, Url, decode_percent, encode_form};
 
+use super::computed::computed;
 use super::nodes::{self, change_attribute, node_arg, node_of};
 use super::{Effect, LEAST_REPEAT, MAX_TIMERS, Machine, PRELUDE, Stage, Timer};
 use crate::controls;
-use crate::css::{self, Ease, Keyframe, Rgba, Size, parse_inline};
+use crate::css::{self, Ease, Keyframe, parse_inline};
 use crate::dom::{Content, NodeId, ROOT};
 use crate::family::Letter;
 use crate::html;
 use crate::motion::{Slot, Timing};
 use crate::page::{BlobData, Page, WorkerJob, next_number};
-use crate::resources::decode_base64;
+use crate::resources::{decode_base64, decode_data_url};
 use crate::surfaces;
 
 pub type Method = (&'static str, u32, fn(&mut Machine, &mut Page, Call) -> Outcome);
@@ -32,6 +33,7 @@ pub struct Asked {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub callback: Value,
+    pub fresh: bool,
 }
 
 pub fn entropy() -> u64 {
@@ -83,94 +85,6 @@ fn url_parts(vm: &mut Machine, url: &Url) -> Outcome {
         fragment,
     ];
     Ok(vm.array(parts.into_iter().map(Value::from).collect()).into())
-}
-
-fn px(value: f32) -> String {
-    format!("{}px", (value * 1000.0).round() / 1000.0)
-}
-
-fn colour(value: Rgba) -> String {
-    let [a, r, g, b] = value.0.to_be_bytes();
-    match a {
-        255 => format!("rgb({r}, {g}, {b})"),
-        _ => format!(
-            "rgba({r}, {g}, {b}, {})",
-            (f32::from(a) / 255.0 * 1000.0).round() / 1000.0
-        ),
-    }
-}
-
-fn computed(page: &Page, node: NodeId, name: &str) -> String {
-    let Some(style) = page.looks.styles.get(&node) else {
-        return if name == "display" && page.document.is_connected(node) {
-            "none".into()
-        } else {
-            String::new()
-        };
-    };
-    let size = |size: Size| match size {
-        Size::Fixed(extent) if extent.is_relative() => format!("{}%", extent.percent),
-        Size::Fixed(extent) => px(extent.px),
-        _ => "auto".into(),
-    };
-    let padding = |extent: css::Extent| px(extent.of(page.medium.width));
-    let borders = style.border_widths();
-    let bounds = page.bounds(node);
-    let inner = |outer: f32, around: f32| px((outer - around).max(0.0));
-    match name {
-        "display" => style.display.name().into(),
-        "position" => style.position.name().into(),
-        "visibility" => style.visibility.name().into(),
-        "float" | "cssFloat" => style.float.name().into(),
-        "overflow" | "overflow-y" => style.overflow_y.name().into(),
-        "overflow-x" => style.overflow_x.name().into(),
-        "direction" => style.direction.name().into(),
-        "text-align" => style.text_align.name().into(),
-        "box-sizing" => style.box_sizing.name().into(),
-        "color" => colour(style.color),
-        "background-color" => colour(style.background_color),
-        "opacity" => style.opacity.to_string(),
-        "z-index" => style.z_index.map_or("auto".into(), |z| z.to_string()),
-        "font-size" => px(style.font_size),
-        "font-weight" => style.font_weight.to_string(),
-        "line-height" => px(style.line_height_px()),
-        "width" => match bounds {
-            Some(b) => {
-                let sides = style.padding_left.of(b.width) + style.padding_right.of(b.width) + borders[1] + borders[3];
-                inner(b.width, sides)
-            }
-            None => size(style.width),
-        },
-        "height" => match bounds {
-            Some(b) => {
-                let sides = style.padding_top.of(b.width) + style.padding_bottom.of(b.width) + borders[0] + borders[2];
-                inner(b.height, sides)
-            }
-            None => size(style.height),
-        },
-        "min-width" => size(style.min_width),
-        "min-height" => size(style.min_height),
-        "top" => size(style.top),
-        "right" => size(style.right),
-        "bottom" => size(style.bottom),
-        "left" => size(style.left),
-        "margin-top" => size(style.margin_top),
-        "margin-right" => size(style.margin_right),
-        "margin-bottom" => size(style.margin_bottom),
-        "margin-left" => size(style.margin_left),
-        "padding-top" => padding(style.padding_top),
-        "padding-right" => padding(style.padding_right),
-        "padding-bottom" => padding(style.padding_bottom),
-        "padding-left" => padding(style.padding_left),
-        "border-top-width" => px(borders[0]),
-        "border-right-width" => px(borders[1]),
-        "border-bottom-width" => px(borders[2]),
-        "border-left-width" => px(borders[3]),
-        name if name.starts_with("--") => page.variable(node, name),
-        "transition-duration" | "animation-duration" | "transition-delay" | "animation-delay" => "0s".into(),
-        "transform" | "transition-property" | "animation-name" | "filter" | "content" => "none".into(),
-        _ => String::new(),
-    }
 }
 
 fn add_timer(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
@@ -270,6 +184,7 @@ fn send(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
         headers,
         body,
         callback: vm.arg(call, 4),
+        fresh: vm.arg(call, 5).truthy(),
     };
     Ok(page
         .start_call(vm, asked)
@@ -408,6 +323,14 @@ fn random_bytes(count: usize) -> Vec<u8> {
 }
 
 const NATIVES: &[Method] = &[
+    ("frame", 1, |vm, page, call| {
+        let callback = vm.arg(&call, 0);
+        if let Some(web) = page.web.as_mut() {
+            web.frame = Some(callback);
+        }
+        Ok(true.into())
+    }),
+    ("hidden", 0, |_, page, _| Ok(page.home.is_hidden.get().into())),
     ("nodes", 1, |vm, _, call| {
         if let Value::Object(on) = vm.arg(&call, 0) {
             nodes::install_nodes(vm, on);
@@ -609,6 +532,39 @@ const NATIVES: &[Method] = &[
         let mut found = page.document.composed_descendants(ROOT);
         found.retain(|n| page.document.is(*n, &tag));
         nodes::list(vm, page, found)
+    }),
+    ("writing", 1, |vm, page, call| {
+        let is_writing = matches!(vm.arg(&call, 0), Value::Bool(true));
+        if let Some(web) = &mut page.web {
+            web.is_writing = is_writing;
+        }
+        Ok(Value::Undefined)
+    }),
+    ("customs", 1, |vm, page, call| {
+        let root = node_arg(vm, &call, 0)?;
+        let document = &page.document;
+        let nodes = std::iter::once(root).chain(document.descendants(root));
+        let is_custom = |n: &NodeId| document.element(*n).is_some_and(|e| document.is_custom(e));
+        let found = nodes.filter(is_custom).collect();
+        nodes::list(vm, page, found)
+    }),
+    ("dataAt", 1, |vm, page, call| {
+        let url = text(vm, page, &call, 0)?;
+        let own = page.url.clone();
+        let is_allowed = |url: &Url| page.web.as_ref().is_some_and(|w| w.policy.allows_connection(url, &own));
+        if !Url::parse(&url).as_ref().is_some_and(is_allowed) {
+            return Ok(Value::Null);
+        }
+        let Some((kind, bytes)) = decode_data_url(&url) else {
+            return Ok(Value::Null);
+        };
+        let kind = if kind.is_empty() {
+            "text/plain;charset=US-ASCII".into()
+        } else {
+            kind
+        };
+        let list = vec![kind.into(), vm.typed_bytes(bytes).into()];
+        Ok(vm.array(list).into())
     }),
     ("define", 1, |vm, page, call| {
         let tag = text(vm, page, &call, 0)?;
@@ -1053,6 +1009,9 @@ const NATIVES: &[Method] = &[
     }),
     ("picture", 1, |vm, page, call| {
         let node = node_arg(vm, &call, 0)?;
+        if let Some(url) = page.image_url(node).filter(|u| u.starts_with("data:")) {
+            page.want_image(&url);
+        }
         match page.picture_of(node) {
             Some((width, height)) => numbers(vm, &[width, height]),
             None => Ok(Value::Null),
@@ -1105,6 +1064,7 @@ pub fn install(vm: &mut Machine, page: &mut Page) -> Outcome {
     let natives = vm.object();
     vm.methods(natives, NATIVES);
     vm.methods(natives, super::secrets::SECRETS);
+    vm.methods(natives, surfaces::METHODS);
     vm.pinned.push(natives.into());
     let setup = vm.evaluate(page, PRELUDE)?;
     let hooks = vm.call(page, &setup, Value::Undefined, &[natives.into()])?;

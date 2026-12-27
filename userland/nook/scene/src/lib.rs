@@ -10,10 +10,10 @@ mod item;
 mod paint;
 mod typeface;
 
-pub use changes::changes;
+pub use changes::{changes, still_places};
 pub use hxdraw::{Color, Radii, Rect};
 pub use item::{Blend, Fill, FontStyle, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil};
-pub use paint::{Bitmap, Offsets, Painter, Picture, View};
+pub use paint::{Bitmap, Offsets, Painter, Picture, View, whole};
 pub use typeface::{Glyph, Sketch, Sketches, Stroke, Typeface, Typefaces};
 
 #[cfg(test)]

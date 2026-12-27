@@ -24,7 +24,7 @@ const ACCENT: Rgba = Rgba::new(0x2f, 0x6f, 0xd0, 255);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Space {
-    Clip(Rect),
+    Clip(Rect, Radii),
     Layer(Layer),
     Moved(Option<Matrix>),
 }
@@ -172,7 +172,7 @@ fn reach_of(items: &[Item]) -> Rect {
                 clips.pop();
                 continue;
             }
-            Item::PushClip(area) => {
+            Item::PushClip(area, _) => {
                 clips.push(clip.intersect(area));
                 continue;
             }
@@ -250,7 +250,9 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn run(mut self, width: f32, height: f32) -> Painted {
-        self.out.spaces.push((0, Space::Clip(Rect::default())));
+        self.out
+            .spaces
+            .push((0, Space::Clip(Rect::default(), Radii::default())));
         let background = self.canvas_color();
         self.context(self.root);
         if let Some(focus) = self.focus.filter(|f| f.popup) {
@@ -302,9 +304,9 @@ impl<'a> Canvas<'a> {
         self.out.spaces.push((before, space));
         self.space = self.out.spaces.len() - 1;
         match space {
-            Space::Clip(area) => {
+            Space::Clip(area, round) => {
                 self.clips += 1;
-                self.push(Item::PushClip(area));
+                self.push(Item::PushClip(area, round));
             }
             Space::Layer(layer) => {
                 self.fixed += usize::from(layer == Layer::Fixed);
@@ -318,7 +320,7 @@ impl<'a> Canvas<'a> {
 
     fn leave(&mut self, before: usize) {
         match self.out.spaces[self.space].1 {
-            Space::Clip(_) => self.clips -= 1,
+            Space::Clip(..) => self.clips -= 1,
             Space::Layer(layer) => {
                 self.fixed -= usize::from(layer == Layer::Fixed);
                 self.clips -= usize::from(matches!(layer, Layer::Scroller { .. }));
@@ -373,11 +375,16 @@ impl<'a> Canvas<'a> {
         if style.overflow_y == Overflow::Visible {
             (area.y, area.height) = (-1e6, 2e7);
         }
-        if frame.holds_inline && style.height == Size::Auto {
+        let clips_both = style.overflow_x != Overflow::Visible && style.overflow_y != Overflow::Visible;
+        let round = match clips_both {
+            true => corners(style, frame.width, frame.height).shrink(top.min(left).round() as u32),
+            false => Radii::default(),
+        };
+        if round.is_square() && frame.holds_inline && style.height == Size::Auto {
             let (ascent, descent) = self.fonts.metrics(font_style(style), style.font_size);
             area.height += ((ascent + descent - style.line_height_px()) / 2.0).max(0.0);
         }
-        Some(Space::Clip(snapped(&area)))
+        Some(Space::Clip(snapped(&area), round))
     }
 
     fn sticky_of(&self, frame: &Frame) -> Option<Space> {
@@ -870,7 +877,7 @@ impl<'a> Canvas<'a> {
         let inside = at.intersect(&clip) == at;
         if !inside {
             self.clips += 1;
-            self.push(Item::PushClip(clip));
+            self.push(Item::PushClip(clip, Radii::default()));
         }
         self.push(picture);
         if !inside {
@@ -1073,7 +1080,7 @@ impl<'a> Canvas<'a> {
             return;
         };
         self.clips += 1;
-        self.push(Item::PushClip(snapped(area)));
+        self.push(Item::PushClip(snapped(area), Radii::default()));
         for row in y0..y1 {
             for column in x0..x1 {
                 let (tx, ty) = (x + column as f32 * width, y + row as f32 * height);
@@ -1144,7 +1151,7 @@ impl<'a> Canvas<'a> {
         let is_inside = place.intersect(&clip) == place;
         if !is_inside {
             self.clips += 1;
-            self.push(Item::PushClip(clip));
+            self.push(Item::PushClip(clip, Radii::default()));
         }
         self.push(Item::Picture {
             area: place,
@@ -1756,7 +1763,7 @@ impl Painted {
         let (parent, kind) = self.spaces[space];
         let (px, py) = self.to_space(parent, (x, y), top, offsets)?;
         match kind {
-            Space::Clip(area) => area.contains(px as i32, py as i32).then_some((px, py)),
+            Space::Clip(area, _) => area.contains(px as i32, py as i32).then_some((px, py)),
             Space::Moved(back) => back.map(|m| m.apply(px, py)),
             Space::Layer(Layer::Fixed) => Some((x, y)),
             Space::Layer(Layer::Sticky {

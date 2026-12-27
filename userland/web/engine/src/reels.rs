@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use hxweb_wire::{Destination, Notice, Order, Report, Request, Response, UNKNOWN_LENGTH};
 
+use crate::atom::QuickMap;
 use crate::dom::{NodeId, ROOT};
 use crate::layout::Bounds;
 use crate::page::{Page, Wanted, next_number};
@@ -24,9 +23,9 @@ pub struct Reel {
 
 #[derive(Default)]
 pub struct Reels {
-    pub by_node: HashMap<NodeId, Reel>,
-    addresses: HashMap<u32, String>,
-    rooms: HashMap<u32, (u32, u32)>,
+    pub by_node: QuickMap<NodeId, Reel>,
+    addresses: QuickMap<u32, String>,
+    rooms: QuickMap<u32, (u32, u32)>,
     pub orders: Vec<Order>,
     seen: u64,
 }
@@ -40,6 +39,15 @@ impl Reels {
                 height: room.1,
             });
         }
+    }
+
+    pub fn hide(&mut self) {
+        let hidden = self.rooms.drain().map(|(film, _)| Order::Fit {
+            film,
+            width: 0,
+            height: 0,
+        });
+        self.orders.extend(hidden);
     }
 
     pub fn close_all(&mut self) {
@@ -197,7 +205,9 @@ impl Page {
                 self.call_hook("film", &[f64::from(film).into(), "failed".into()]);
                 Work::Nothing
             }
-            Notice::Able { .. } | Notice::Painter { .. } | Notice::Frame { .. } => Work::Nothing,
+            Notice::Able { .. } | Notice::Painter { .. } | Notice::Painted { .. } | Notice::Frame { .. } => {
+                Work::Nothing
+            }
         }
     }
 
@@ -225,7 +235,14 @@ impl Tab {
         }
         if let Notice::Painter { works } = notice {
             self.home.paints.set(works);
-            return;
+            return self.forget_waiting();
+        }
+        if let Notice::Painted { film } = notice {
+            let surfaces = self.page.as_mut().map(|p| &mut p.resources.surfaces);
+            return match surfaces.is_some_and(|s| s.painted(film)) {
+                true => self.send_orders(),
+                false => self.notice_in_embeds(&notice),
+            };
         }
         let (Notice::Want { film, .. }
         | Notice::Known { film, .. }
@@ -242,6 +259,33 @@ impl Tab {
                 self.absorb();
             }
             None => self.notice_in_embeds(&notice),
+        }
+    }
+
+    fn forget_waiting(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.resources.surfaces.forget_waiting();
+        }
+        self.embeds.iter_mut().for_each(|e| e.tab.forget_waiting());
+    }
+
+    pub(crate) fn set_visible(&mut self, is_visible: bool) {
+        self.home.is_hidden.set(!is_visible);
+        self.show_or_hide();
+    }
+
+    fn show_or_hide(&mut self) {
+        let is_hidden = self.home.is_hidden.get();
+        if let Some(page) = &mut self.page {
+            match is_hidden {
+                true => page.resources.reels.hide(),
+                false => self.need(Work::Paint, std::time::Instant::now()),
+            }
+        }
+        self.fire(Some(ROOT), "visibilitychange", &[("bubbles", true.into())]);
+        for index in 0..self.embeds.len() {
+            self.embeds[index].tab.show_or_hide();
+            self.gather(index);
         }
     }
 

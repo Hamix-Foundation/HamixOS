@@ -45,6 +45,62 @@ struct Level {
     origin: (i32, i32),
 }
 
+struct Cut {
+    level: usize,
+    shape: Shape,
+    kept: Vec<(Rect, Vec<u32>)>,
+}
+
+impl Cut {
+    fn new(target: &mut ImageMut, area: Rect, corners: Radii, clip: Rect, level: usize) -> Option<Self> {
+        if corners.is_square() {
+            return None;
+        }
+        let shape = Shape::new(area, corners);
+        let Radii {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        } = shape.radii;
+        let (right, bottom) = (area.right() as i32, area.bottom() as i32);
+        let places = [
+            (area.x, area.y, top_left),
+            (right - top_right as i32, area.y, top_right),
+            (right - bottom_right as i32, bottom - bottom_right as i32, bottom_right),
+            (area.x, bottom - bottom_left as i32, bottom_left),
+        ];
+        let keep = |(x, y, size): (i32, i32, u32)| {
+            let place = Rect::new(x, y, size, size).intersect(&clip);
+            let lines = place.y..place.y + place.height as i32;
+            let columns = place.x as usize..place.x as usize + place.width as usize;
+            if place.is_empty() {
+                return None;
+            }
+            let mut pixels = Vec::with_capacity(place.area() as usize);
+            lines.for_each(|line| pixels.extend_from_slice(&target.row_mut(line as u32)[columns.clone()]));
+            Some((place, pixels))
+        };
+        let kept: Vec<_> = places.into_iter().filter_map(keep).collect();
+        (!kept.is_empty()).then_some(Self { level, shape, kept })
+    }
+
+    fn restore(self, target: &mut ImageMut) {
+        for (place, pixels) in self.kept {
+            let lines = place.y..place.y + place.height as i32;
+            for (line, old) in lines.zip(pixels.chunks_exact(place.width as usize)) {
+                let row = &mut target.row_mut(line as u32)[place.x as usize..][..old.len()];
+                for ((x, pixel), old) in (place.x..).zip(row).zip(old) {
+                    let cover = self.shape.coverage(x, line) * 256 / Shape::FULL;
+                    if cover < 256 {
+                        *pixel = Color(*old).mix(Color(*pixel), cover).0;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn sticky_shift(position: i32, top: i32, from: i32, limit: i32) -> i32 {
     position.saturating_add(top).saturating_sub(from).clamp(0, limit)
 }
@@ -53,7 +109,7 @@ fn rounded(area: Rect, corners: Radii) -> Shape {
     Shape::new(area, corners)
 }
 
-fn whole(value: f32) -> i32 {
+pub fn whole(value: f32) -> i32 {
     floor(value + 0.5) as i32
 }
 
@@ -93,6 +149,7 @@ impl Painter<'_> {
 
     fn run(&self, target: &mut ImageMut, items: &[Item], level: Level, depth: usize) {
         let mut levels = alloc::vec![level];
+        let mut cuts: Vec<Cut> = Vec::new();
         let mut at = 0;
         while let (Some(item), Some(top)) = (items.get(at), levels.last()) {
             at += 1;
@@ -105,6 +162,9 @@ impl Painter<'_> {
             } = *top;
             let next = match item {
                 Item::Pop => {
+                    if let Some(cut) = cuts.pop_if(|cut| cut.level == levels.len()) {
+                        cut.restore(target);
+                    }
                     if levels.len() > 1 {
                         levels.pop();
                     }
@@ -113,13 +173,20 @@ impl Painter<'_> {
                     }
                     continue;
                 }
-                Item::PushClip(area) => Level {
-                    clip: clip.intersect(&area.offset(shift.0, shift.1)),
-                    shift,
-                    alpha,
-                    window,
-                    origin,
-                },
+                Item::PushClip(area, corners) => {
+                    let area = area.offset(shift.0, shift.1);
+                    let clip = clip.intersect(&area);
+                    if alpha > 0 {
+                        cuts.extend(Cut::new(target, area, *corners, clip, levels.len() + 1));
+                    }
+                    Level {
+                        clip,
+                        shift,
+                        alpha,
+                        window,
+                        origin,
+                    }
+                }
                 Item::PushGroup(group) => {
                     let inside = &items[at..];
                     let inside = &inside[..end_of(inside)];

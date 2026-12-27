@@ -1,16 +1,19 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use hxjs::{Host, Obj, Outcome, Value, Vm};
 use hxweb_wire::{Failure, Response, Url};
 
+use crate::atom::{QuickMap, QuickSet};
 use crate::dom::{Content, Element, NodeId, ROOT};
 use crate::html;
 use crate::page::{Page, WorkerJob};
+use crate::tab::FRAME;
 
-mod natives;
-mod nodes;
+mod computed;
+pub mod natives;
+pub mod nodes;
 pub mod policy;
 mod secrets;
 
@@ -21,6 +24,7 @@ const SCRIPT_TIME: Duration = Duration::from_secs(6);
 const SLICE: Duration = Duration::from_millis(60);
 const MAX_TIMERS: usize = 10_000;
 const LEAST_REPEAT: Duration = Duration::from_millis(4);
+const HIDDEN_PAUSE: Duration = Duration::from_secs(1);
 const MAX_FORCED: Duration = Duration::from_millis(2000);
 const MAX_LOG: usize = 600;
 const MAX_LOGS: u32 = 200;
@@ -91,23 +95,28 @@ pub enum Effect {
 }
 
 pub struct Web {
-    wrappers: HashMap<NodeId, Obj>,
-    shapes: HashMap<String, Obj>,
+    wrappers: QuickMap<NodeId, Obj>,
+    shapes: QuickMap<String, Obj>,
     hooks: Value,
     timers: BTreeMap<u32, Timer>,
+    frame: Option<Value>,
+    framed: Instant,
+    rested: Instant,
     last_timer: u32,
     scripts: Vec<Script>,
     modules: Vec<ModuleTask>,
-    started: HashSet<NodeId>,
-    calls: HashMap<u32, Value>,
+    started: QuickSet<NodeId>,
+    calls: QuickMap<u32, Value>,
     watched: Vec<(Rc<str>, NodeId)>,
     links: Vec<(NodeId, bool)>,
     hints: Vec<(NodeId, String)>,
     settled: Vec<NodeId>,
     current: Option<NodeId>,
-    listened: HashSet<String>,
+    is_writing: bool,
+    written: usize,
+    listened: QuickSet<String>,
     records: Vec<[Value; 5]>,
-    observed: HashSet<NodeId>,
+    observed: QuickSet<NodeId>,
     pub stage: Stage,
     pub effects: Vec<Effect>,
     pub policy: Policy,
@@ -146,6 +155,7 @@ impl Host for Page {
                 .map(|o| Value::Object(*o)),
         );
         out.extend(web.calls.values().cloned());
+        out.extend(web.frame.clone());
         for timer in web.timers.values() {
             out.push(timer.callback.clone());
             out.extend(timer.arguments.iter().cloned());
@@ -173,23 +183,28 @@ fn script_kind(element: &Element) -> Option<ScriptKind> {
 impl Web {
     fn new(policy: Policy) -> Self {
         Self {
-            wrappers: HashMap::new(),
-            shapes: HashMap::new(),
+            wrappers: QuickMap::default(),
+            shapes: QuickMap::default(),
             hooks: Value::Undefined,
             timers: BTreeMap::new(),
+            frame: None,
+            framed: Instant::now(),
+            rested: Instant::now(),
             last_timer: 0,
             scripts: Vec::new(),
             modules: Vec::new(),
-            started: HashSet::new(),
-            calls: HashMap::new(),
+            started: QuickSet::default(),
+            calls: QuickMap::default(),
             watched: Vec::new(),
             links: Vec::new(),
             hints: Vec::new(),
             settled: Vec::new(),
             current: None,
-            listened: HashSet::new(),
+            is_writing: false,
+            written: 0,
+            listened: QuickSet::default(),
             records: Vec::new(),
-            observed: HashSet::new(),
+            observed: QuickSet::default(),
             stage: Stage::Loading,
             effects: Vec::new(),
             policy,
@@ -227,6 +242,16 @@ impl Web {
         };
         let first = self.scripts.iter().position(|s| s.turn == turn)?;
         is_settled(&self.scripts[first]).then_some(first)
+    }
+
+    fn queue(&mut self, script: Script) {
+        if self.is_writing && script.turn == Turn::Blocking {
+            let place = self.written.min(self.scripts.len());
+            self.scripts.insert(place, script);
+            self.written = place + 1;
+        } else {
+            self.scripts.push(script);
+        }
     }
 
     fn is_done(&self, turn: Turn) -> bool {
@@ -327,7 +352,10 @@ impl Page {
         }
     }
 
-    fn prepare_script(&mut self, node: NodeId, by_script: bool) -> Option<String> {
+    fn prepare_script(&mut self, node: NodeId, is_inserted: bool) -> Option<String> {
+        let web = self.web.as_ref()?;
+        let by_script = is_inserted && !web.is_writing;
+        let is_immediate = is_inserted && web.written == 0;
         let element = self.document.element(node)?;
         let own = self.url.clone();
         let kind = script_kind(element)?;
@@ -346,7 +374,7 @@ impl Page {
                 self.log("an inline script was blocked by the policy of the page");
                 return None;
             }
-            if by_script && kind == ScriptKind::Classic {
+            if is_immediate && kind == ScriptKind::Classic {
                 return Some(text);
             }
             let web = self.web.as_mut()?;
@@ -366,7 +394,7 @@ impl Page {
                     (turn, Code::Waiting)
                 }
             };
-            web.scripts.push(Script {
+            web.queue(Script {
                 node,
                 turn,
                 code,
@@ -389,7 +417,7 @@ impl Page {
             _ if is_deferred || kind == ScriptKind::Module => Turn::Deferred,
             _ => Turn::Blocking,
         };
-        self.web.as_mut()?.scripts.push(Script {
+        self.web.as_mut()?.queue(Script {
             node,
             turn,
             code: Code::Waiting,
@@ -599,12 +627,14 @@ impl Page {
         if let Code::Ready(text) = script.code {
             if let Some(web) = &mut self.web {
                 web.current = Some(node);
+                web.written = 0;
             }
             self.with_machine(|vm, page| {
                 let result = vm.evaluate(page, &text);
                 page.checked(vm, result);
             });
             if let Some(web) = &mut self.web {
+                web.written = 0;
                 web.current = None;
             }
         }
@@ -624,7 +654,36 @@ impl Page {
         if is_ready {
             return Some(web.opened);
         }
-        web.timers.values().map(|t| t.due).min()
+        let timer = web.timers.values().map(|t| t.due).min();
+        if self.home.is_hidden.get() {
+            return timer.map(|due| due.max(web.rested + HIDDEN_PAUSE));
+        }
+        timer.into_iter().chain(self.frame_deadline()).min()
+    }
+
+    fn frame_deadline(&self) -> Option<Instant> {
+        let web = self.web.as_ref().filter(|w| w.frame.is_some())?;
+        let is_free = !self.home.is_hidden.get() && !self.resources.surfaces.is_crowded();
+        is_free.then(|| web.framed + FRAME)
+    }
+
+    pub fn run_frame(&mut self, now: Instant) -> bool {
+        if self.machine.is_none() || self.frame_deadline().is_none_or(|due| due > now) {
+            return false;
+        }
+        let Some(web) = &mut self.web else {
+            return false;
+        };
+        let is_late = now > web.framed + FRAME * 2;
+        web.framed = if is_late { now } else { web.framed + FRAME };
+        let Some(callback) = web.frame.take() else {
+            return false;
+        };
+        self.with_machine(|vm, page| {
+            let result = vm.call(page, &callback, Value::Undefined, &[]);
+            page.checked(vm, result);
+        });
+        true
     }
 
     fn next_stage(&self) -> Option<Stage> {
@@ -671,8 +730,11 @@ impl Page {
                 continue;
             }
             if !self.run_timer(now) {
-                return;
+                break;
             }
+        }
+        if let Some(web) = &mut self.web {
+            web.rested = now;
         }
     }
 
@@ -737,8 +799,9 @@ impl Page {
             vm.enqueue(request.callback);
             return None;
         };
-        let id = self.ask_data(&url.to_string(), request.method, request.headers, request.body);
-        self.web.as_mut()?.calls.insert(id, request.callback);
+        let callback = request.callback.clone();
+        let id = self.ask_data(&url.to_string(), request);
+        self.web.as_mut()?.calls.insert(id, callback);
         Some(id)
     }
 

@@ -348,12 +348,8 @@ impl Builder<'_> {
     }
 
     fn merge_attributes(&mut self, id: Option<NodeId>, attributes: Vec<(Atom, Rc<str>)>) {
-        if let Some(element) = id.and_then(|id| self.document.element_mut(id)) {
-            for (name, value) in attributes {
-                if !element.has(&name) {
-                    element.set(&name, &value);
-                }
-            }
+        if let Some(id) = id {
+            self.document.merge_attributes(id, attributes);
         }
     }
 

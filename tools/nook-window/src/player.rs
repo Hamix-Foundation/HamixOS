@@ -1,12 +1,14 @@
-use std::io::{self, BufReader, Read, Write};
+use std::io;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command as Program, Stdio};
-use std::sync::mpsc::Sender;
+use std::process::{Child, Command as Program, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use hxweb_wire::{Hardware, MAX_MESSAGE, Notice, Order};
+use hxweb_wire::{Hardware, Notice, Order};
 
 use crate::Event;
+use crate::pipes::{read_all, read_frame, widen, write_all};
 
 #[derive(Clone, Copy)]
 pub enum Helper {
@@ -16,8 +18,9 @@ pub enum Helper {
 
 pub struct Player {
     child: Child,
-    input: Mutex<ChildStdin>,
+    orders: Sender<Order>,
     notices: Arc<Mutex<Vec<Notice>>>,
+    is_lost: Arc<AtomicBool>,
 }
 
 fn program(helper: Helper) -> Option<PathBuf> {
@@ -38,26 +41,14 @@ fn start(helper: Helper) -> Option<Child> {
         .ok()
 }
 
-fn read_notice(source: &mut impl Read) -> io::Result<Notice> {
-    let mut length = [0; 4];
-    source.read_exact(&mut length)?;
-    let length = u32::from_le_bytes(length) as usize;
-    if length > MAX_MESSAGE {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = Vec::with_capacity(length);
-    source.take(length as u64).read_to_end(&mut bytes)?;
-    Notice::decode(&bytes).ok_or_else(|| io::ErrorKind::InvalidData.into())
-}
-
 pub fn hardware() -> Option<Hardware> {
     static KNOWN: OnceLock<Option<Hardware>> = OnceLock::new();
     *KNOWN.get_or_init(|| {
         let mut child = start(Helper::Media)?;
         drop(child.stdin.take());
-        let notice = read_notice(&mut child.stdout.take()?).ok();
+        let notice = read_frame(&mut child.stdout.take()?).ok();
         let _ = child.wait();
-        match notice {
+        match Notice::decode(&notice?) {
             Some(Notice::Able { hard }) => Some(hard),
             _ => None,
         }
@@ -73,32 +64,40 @@ fn keep(notices: &mut Vec<Notice>, new: Notice) {
 }
 
 impl Player {
-    pub fn start(helper: Helper, events: Sender<Event>) -> Option<Self> {
-        let mut child = start(helper)?;
-        let (input, output) = (child.stdin.take()?, child.stdout.take()?);
+    pub fn start(helper: Helper, events: Sender<Event>) -> io::Result<Self> {
+        let broken = || io::Error::from(io::ErrorKind::NotFound);
+        let mut child = start(helper).ok_or_else(broken)?;
+        let input = child.stdin.take().ok_or_else(broken)?;
+        let output = child.stdout.take().ok_or_else(broken)?;
+        widen(&input);
+        widen(&output);
+        let (orders, waiting) = mpsc::channel();
         let notices = Arc::new(Mutex::new(Vec::new()));
-        let filled = notices.clone();
-        std::thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            while let Ok(notice) = read_notice(&mut output) {
+        let is_lost = Arc::new(AtomicBool::new(false));
+        let (filled, lost) = (notices.clone(), is_lost.clone());
+        std::thread::Builder::new().spawn(move || write_all(input, &waiting, Order::encode))?;
+        std::thread::Builder::new().spawn(move || {
+            read_all(output, Notice::decode, |notice| {
                 keep(&mut filled.lock().unwrap_or_else(PoisonError::into_inner), notice);
-                if events.send(Event::Page).is_err() {
-                    return;
-                }
-            }
-        });
-        Some(Self {
+                events.send(Event::Page).is_ok()
+            });
+            lost.store(true, Ordering::Release);
+            let _ = events.send(Event::Page);
+        })?;
+        Ok(Self {
             child,
-            input: Mutex::new(input),
+            orders,
             notices,
+            is_lost,
         })
     }
 
-    pub fn play(&self, order: &Order) -> io::Result<()> {
-        let bytes = order.encode();
-        let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
-        input.write_all(&(bytes.len() as u32).to_le_bytes())?;
-        input.write_all(&bytes)
+    pub fn play(&self, order: Order) {
+        let _ = self.orders.send(order);
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.is_lost.load(Ordering::Acquire)
     }
 
     pub fn take_notices(&self) -> Vec<Notice> {

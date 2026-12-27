@@ -3,11 +3,14 @@
 mod cache;
 mod cookies;
 mod http;
+mod names;
 mod policy;
+mod pool;
 mod preflight;
 mod service;
 mod stream;
 
+pub use pool::serve;
 pub use service::Fetcher;
 
 pub use hxweb_wire::USER_AGENT;

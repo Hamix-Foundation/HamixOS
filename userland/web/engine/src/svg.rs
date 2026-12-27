@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hxdraw::{Cap, Color, ImageMut, Join, Nib, Path};
 use nook_scene::{Matrix, TextRun};
 
+use crate::atom::{QuickMap, QuickSet};
 use crate::css::{
     Cascade, Display, Drawing, ElementState, Ink, LineEnd, LineJoin, Matcher, Medium, Rgba, Scopes, Sheet, Style,
     StyleStore, Visibility, color_from_text, parse_stylesheet, transform_matrix,
@@ -18,11 +18,11 @@ const MAX_NODES: usize = 60_000;
 const MAX_EDGE: u32 = 4096;
 const ARC_STEP: f32 = std::f32::consts::FRAC_PI_2;
 
-pub type Clones = HashMap<NodeId, Styles>;
+pub type Clones = QuickMap<NodeId, Styles>;
 
 #[derive(Default)]
 pub struct Looks {
-    pub missing: HashSet<Rc<str>>,
+    pub missing: QuickSet<Rc<str>>,
     pub styles: Styles,
     pub clones: Clones,
 }
@@ -36,7 +36,7 @@ struct Renderer<'a, 'p> {
     document: &'a Document,
     styles: &'a Styles,
     clones: &'a Clones,
-    ids: HashMap<&'a str, NodeId>,
+    ids: QuickMap<&'a str, NodeId>,
     target: ImageMut<'p>,
     fonts: &'a Fonts,
     view: (f32, f32),
@@ -169,27 +169,69 @@ fn transform(text: &str) -> Matrix {
     all
 }
 
-struct Pen {
-    path: Path,
+pub struct Pen {
+    pub path: Path,
     matrix: Matrix,
     at: (f32, f32),
     start: (f32, f32),
 }
 
 impl Pen {
-    fn move_to(&mut self, x: f32, y: f32) {
+    pub fn new(matrix: Matrix) -> Self {
+        Self {
+            path: Path::default(),
+            matrix,
+            at: (0.0, 0.0),
+            start: (0.0, 0.0),
+        }
+    }
+
+    pub fn aim(&mut self, matrix: Matrix) {
+        let back = matrix.inverse();
+        let moved = |(x, y): (f32, f32)| {
+            let (x, y) = self.matrix.apply(x, y);
+            back.map_or((x, y), |b| b.apply(x, y))
+        };
+        (self.at, self.start) = (moved(self.at), moved(self.start));
+        self.matrix = matrix;
+    }
+
+    pub fn arc(&mut self, centre: (f32, f32), radii: (f32, f32), turn: f32, (from, to): (f32, f32)) {
+        let (sin, cos) = turn.sin_cos();
+        let on = |angle: f32| {
+            let (x, y) = (radii.0 * angle.cos(), radii.1 * angle.sin());
+            (centre.0 + x * cos - y * sin, centre.1 + x * sin + y * cos)
+        };
+        let (first, last) = (on(from), on(to));
+        match self.path.is_started() {
+            true => self.line_to(first.0, first.1),
+            false => self.move_to(first.0, first.1),
+        }
+        let sweep = to - from;
+        let steps = (sweep.abs() / ARC_STEP).ceil().clamp(1.0, 8.0);
+        for i in 1..=steps as usize {
+            let end = if i as f32 == steps {
+                last
+            } else {
+                on(from + sweep * i as f32 / steps)
+            };
+            self.arc_to(radii, turn.to_degrees(), false, sweep > 0.0, end);
+        }
+    }
+
+    pub fn move_to(&mut self, x: f32, y: f32) {
         let p = self.matrix.apply(x, y);
         self.path.move_to(p.0, p.1);
         (self.at, self.start) = ((x, y), (x, y));
     }
 
-    fn line_to(&mut self, x: f32, y: f32) {
+    pub fn line_to(&mut self, x: f32, y: f32) {
         let p = self.matrix.apply(x, y);
         self.path.line_to(p.0, p.1);
         self.at = (x, y);
     }
 
-    fn cubic_to(&mut self, a: (f32, f32), b: (f32, f32), end: (f32, f32)) {
+    pub fn cubic_to(&mut self, a: (f32, f32), b: (f32, f32), end: (f32, f32)) {
         let (p, q, r) = (
             self.matrix.apply(a.0, a.1),
             self.matrix.apply(b.0, b.1),
@@ -199,13 +241,13 @@ impl Pen {
         self.at = end;
     }
 
-    fn quad_to(&mut self, c: (f32, f32), end: (f32, f32)) {
+    pub fn quad_to(&mut self, c: (f32, f32), end: (f32, f32)) {
         let (p, r) = (self.matrix.apply(c.0, c.1), self.matrix.apply(end.0, end.1));
         self.path.quad_to(p.0, p.1, r.0, r.1);
         self.at = end;
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.path.close();
         self.at = self.start;
     }
@@ -259,7 +301,7 @@ impl Pen {
         self.at = end;
     }
 
-    fn data(&mut self, text: &str) -> Option<()> {
+    pub fn data(&mut self, text: &str) -> Option<()> {
         let mut n = Numbers { rest: text };
         let mut command = ' ';
         let mut control = (0.0, 0.0);
@@ -499,12 +541,7 @@ impl<'a> Renderer<'a, '_> {
     }
 
     fn shape(&self, element: &Element, matrix: Matrix) -> Option<Path> {
-        let mut pen = Pen {
-            path: Path::default(),
-            matrix,
-            at: (0.0, 0.0),
-            start: (0.0, 0.0),
-        };
+        let mut pen = Pen::new(matrix);
         let at = |name: &str| length(element.get(name), 100.0).unwrap_or(0.0);
         match element.tag.as_str() {
             "path" => {
@@ -817,7 +854,7 @@ pub fn dressed(document: &Document, root: NodeId, fonts: &Fonts) -> Looks {
     let scopes = Rc::new(Scopes {
         document: Rc::new(cascade),
         browser: Rc::new(Cascade::new(medium)),
-        shadows: HashMap::new(),
+        shadows: QuickMap::default(),
     });
     let mut store = StyleStore::default();
     let state = ElementState::default();
@@ -846,7 +883,7 @@ pub fn render(
     let element = document.element(root)?;
     let mut pixels = vec![0u32; width as usize * height as usize];
     let target = ImageMut::new(&mut pixels, width, height, width as usize).ok()?;
-    let mut ids = HashMap::new();
+    let mut ids = QuickMap::default();
     for node in document.descendants(root) {
         if let Some(id) = document.attribute(node, "id") {
             ids.entry(id).or_insert(node);

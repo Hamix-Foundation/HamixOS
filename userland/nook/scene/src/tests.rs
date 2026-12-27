@@ -75,7 +75,10 @@ fn a_scene_survives_the_wire() {
 
 #[test]
 fn unbalanced_scenes_are_refused() {
-    for items in [vec![Item::Pop], vec![Item::PushClip(Rect::sized(1, 1))]] {
+    for items in [
+        vec![Item::Pop],
+        vec![Item::PushClip(Rect::sized(1, 1), Radii::default())],
+    ] {
         let mut writer = Writer::default();
         scene(items).write(&mut writer);
         assert_eq!(Scene::read(&mut Reader::new(&writer.bytes)), None);

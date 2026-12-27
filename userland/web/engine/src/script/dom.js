@@ -108,8 +108,13 @@
   const SubmitEvent = class SubmitEvent extends eventType(Event, { submitter: null }) {};
   const StorageEvent = class StorageEvent extends eventType(Event, { key: null, oldValue: null, newValue: null, url: "" }) {};
   const PromiseRejectionEvent = class PromiseRejectionEvent extends eventType(Event, { promise: null, reason: undefined }) {};
+  const placeInside = (event, target) => {
+    let box;
+    const inside = (at, side) => ({ configurable: true, get: () => event[at] - (box ||= target.getBoundingClientRect())[side] });
+    Object.defineProperties(event, { offsetX: inside("clientX", "left"), offsetY: inside("clientY", "top") });
+  };
   const kinds = {
-    click: MouseEvent, dblclick: MouseEvent, auxclick: MouseEvent, contextmenu: MouseEvent, keydown: KeyboardEvent,
+    click: PointerEvent, dblclick: MouseEvent, auxclick: PointerEvent, contextmenu: PointerEvent, keydown: KeyboardEvent,
     keyup: KeyboardEvent, keypress: KeyboardEvent, focus: FocusEvent, blur: FocusEvent, focusin: FocusEvent, focusout: FocusEvent,
     ...Object.fromEntries(["run", "start", "end", "cancel"].map((kind) => ["transition" + kind, TransitionEvent])),
     ...Object.fromEntries(["start", "iteration", "end", "cancel"].map((kind) => ["animation" + kind, AnimationEvent])),
@@ -303,6 +308,11 @@
     Object.defineProperty(queried, name, Object.getOwnPropertyDescriptor(Node.prototype, name));
     delete Node.prototype[name];
   }
+  const beside = {};
+  for (const name of ["nextElementSibling", "previousElementSibling"]) {
+    Object.defineProperty(beside, name, Object.getOwnPropertyDescriptor(Node.prototype, name));
+    delete Node.prototype[name];
+  }
   const counted = {
     get children() { return this.childNodes.filter((node) => node.nodeType === 1); },
     get childElementCount() { return this.children.length; },
@@ -325,10 +335,13 @@
     },
   };
   const siblings = {
+    remove: Node.prototype.remove,
     before(...values) { if (this.parentNode) this.parentNode.insertBefore(gather(values), this); },
     after(...values) { if (this.parentNode) this.parentNode.insertBefore(gather(values), this.nextSibling); },
     replaceWith(...values) { if (this.parentNode) this.parentNode.replaceChild(gather(values), this); },
   };
+
+  delete Node.prototype.remove;
 
   class CharacterData extends Node {
     get data() { return this.nodeValue; }
@@ -344,6 +357,7 @@
     }
   }
   mix(CharacterData, siblings);
+  mix(CharacterData, beside);
   class Text extends CharacterData {
     constructor(text = "") { return native.create("text", text); }
     get wholeText() { return this.nodeValue; }
@@ -359,7 +373,10 @@
   }
   class DocumentType extends Node {
     get name() { return this.nodeName; }
+    get publicId() { return ""; }
+    get systemId() { return ""; }
   }
+  mix(DocumentType, siblings);
   class DocumentFragment extends Node {
     constructor() { return native.create("fragment", ""); }
     getElementById(id) { return this.querySelector("#" + CSS.escape(id)); }
@@ -509,7 +526,12 @@
     take(text.slice(start));
     return found;
   };
-  const boxes = { margin: 1, padding: 1 };
+  const edges = (before, after) => ["top", "right", "bottom", "left"].map((side) => before + "-" + side + after);
+  const boxes = {
+    margin: edges("margin", ""), padding: edges("padding", ""), "border-width": edges("border", "-width"),
+    "border-style": edges("border", "-style"), "border-color": edges("border", "-color"), gap: ["row-gap", "column-gap"],
+    "border-radius": ["top-left", "top-right", "bottom-right", "bottom-left"].map((corner) => "border-" + corner + "-radius"),
+  };
   class CSSStyleDeclaration {
     constructor(element, isComputed) {
       Object.defineProperty(this, TOKEN, { value: { element, isComputed, text: null, map: null } });
@@ -520,7 +542,7 @@
       if (!name.startsWith("--")) name = name.toLowerCase();
       if (own.isComputed) {
         if (boxes[name]) {
-          const sides = ["top", "right", "bottom", "left"].map((side) => native.computed(own.element, name + "-" + side));
+          const sides = boxes[name].map((side) => native.computed(own.element, side));
           return sides.every((side) => side === sides[0]) ? sides[0] : sides.join(" ");
         }
         return native.computed(own.element, name);
@@ -802,6 +824,14 @@
   mix(Text, { get assignedSlot() { return assignedSlot(this); } });
   mix(Element, parents);
   mix(Element, siblings);
+  mix(Element, beside);
+  const styled = {};
+  for (const name of ["offsetWidth", "offsetHeight", "offsetParent", "offsetTop", "offsetLeft", "focus", "blur", "click", "style", "dataset"]) {
+    const access = Object.getOwnPropertyDescriptor(Element.prototype, name);
+    if (!access) continue;
+    Object.defineProperty(styled, name, access);
+    delete Element.prototype[name];
+  }
   mix(DocumentFragment, parents);
   mix(DocumentFragment, queried);
   mix(DocumentFragment, counted);
@@ -875,6 +905,7 @@
     hidePopover() {}
     togglePopover() {}
   }
+  mix(HTMLElement, styled);
   const INTERNALS = Symbol();
   class ElementInternals {
     constructor(token, element) {
@@ -947,7 +978,17 @@
     },
     set(value) { this.setAttribute(name, value); },
   });
-  reflect(HTMLElement, "title lang dir accessKey role ariaLabel:aria-label ariaExpanded:aria-expanded ariaHidden:aria-hidden ariaPressed:aria-pressed ariaSelected:aria-selected ariaChecked:aria-checked ariaDisabled:aria-disabled ariaCurrent:aria-current ariaLive:aria-live ariaModal:aria-modal ariaHasPopup:aria-haspopup ariaValueNow:aria-valuenow ariaDescription:aria-description inputMode enterKeyHint autocapitalize popover nonce contentEditable", asText);
+  const asState = (name) => ({
+    get() { return this.getAttribute(name); },
+    set(value) {
+      if (value === null || value === undefined) this.removeAttribute(name);
+      else this.setAttribute(name, value);
+    },
+  });
+  const ariaNames =
+    "Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex ColIndexText ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText";
+  reflect(Element, "role " + ariaNames.split(" ").map((name) => "aria" + name + ":aria-" + name.toLowerCase()).join(" "), asState);
+  reflect(HTMLElement, "title lang dir accessKey inputMode enterKeyHint autocapitalize popover nonce contentEditable", asText);
   reflect(HTMLElement, "hidden autofocus inert draggable", asFlag);
 
   const shapes = { "#element": HTMLElement };
@@ -1109,7 +1150,7 @@
     get text() { return this.textContent; },
     set text(value) { this.textContent = value; },
   });
-  HTMLScriptElement.supports = (kind) => ["classic", "module", "importmap"].includes(kind);
+  hidden(HTMLScriptElement, { supports(kind) { return ["classic", "module", "importmap"].includes(kind); } });
   const HTMLLinkElement = html("link");
   reflect(HTMLLinkElement, "rel type media as hreflang integrity crossOrigin sizes fetchPriority", asText);
   reflect(HTMLLinkElement, "disabled", asFlag);
@@ -1434,7 +1475,9 @@
     SHADING_LANGUAGE_VERSION: 35724, VENDOR: 7936, RENDERER: 7937, VERSION: 7938, NEVER: 512, LESS: 513, EQUAL: 514, LEQUAL: 515, GREATER: 516,
     NOTEQUAL: 517, GEQUAL: 518, ALWAYS: 519, NEAREST: 9728, LINEAR: 9729, NEAREST_MIPMAP_NEAREST: 9984, LINEAR_MIPMAP_NEAREST: 9985,
     NEAREST_MIPMAP_LINEAR: 9986, LINEAR_MIPMAP_LINEAR: 9987, TEXTURE_MAG_FILTER: 10240, TEXTURE_MIN_FILTER: 10241, TEXTURE_WRAP_S: 10242,
-    TEXTURE_WRAP_T: 10243, TEXTURE_CUBE_MAP: 34067, TEXTURE0: 33984, REPEAT: 10497, CLAMP_TO_EDGE: 33071, MIRRORED_REPEAT: 33648,
+    TEXTURE_WRAP_T: 10243, TEXTURE_CUBE_MAP: 34067, TEXTURE_CUBE_MAP_POSITIVE_X: 34069, TEXTURE_CUBE_MAP_NEGATIVE_X: 34070,
+    TEXTURE_CUBE_MAP_POSITIVE_Y: 34071, TEXTURE_CUBE_MAP_NEGATIVE_Y: 34072, TEXTURE_CUBE_MAP_POSITIVE_Z: 34073, TEXTURE_CUBE_MAP_NEGATIVE_Z: 34074,
+    TEXTURE_BINDING_2D: 32873, TEXTURE_BINDING_CUBE_MAP: 34068, TEXTURE0: 33984, REPEAT: 10497, CLAMP_TO_EDGE: 33071, MIRRORED_REPEAT: 33648,
     FLOAT_VEC2: 35664, FLOAT_VEC3: 35665, FLOAT_VEC4: 35666, INT_VEC2: 35667, INT_VEC3: 35668, INT_VEC4: 35669, BOOL: 35670, FLOAT_MAT2: 35674,
     FLOAT_MAT3: 35675, FLOAT_MAT4: 35676, SAMPLER_2D: 35678, SAMPLER_CUBE: 35680, LOW_FLOAT: 36336, MEDIUM_FLOAT: 36337, HIGH_FLOAT: 36338,
     LOW_INT: 36339, MEDIUM_INT: 36340, HIGH_INT: 36341, FRAMEBUFFER: 36160, RENDERBUFFER: 36161, COLOR_ATTACHMENT0: 36064,
@@ -1503,12 +1546,14 @@
     bufferSubData(target, offset, data) { native.gl(this.canvas, "bufferSubData", data, target, offset); }
     texImage2D(target, level, inner, ...rest) {
       const isSource = rest.length < 5;
-      const [width, height, , format, type, data] = isSource ? [rest[2]?.width || 0, rest[2]?.height || 0, 0, GL.RGBA, GL.UNSIGNED_BYTE, rest[2]?.data] : rest;
+      const [across, down, pixels] = isSource ? glSource(rest[2]) : [];
+      const [width, height, , format, type, data] = isSource ? [across, down, 0, GL.RGBA, GL.UNSIGNED_BYTE, pixels] : rest;
       native.gl(this.canvas, "texture", data || new Uint8Array(0), target, level, format, type, width, height, 0, 0, 0);
     }
     texSubImage2D(target, level, x, y, ...rest) {
       const isSource = rest.length < 4;
-      const [width, height, format, type, data] = isSource ? [rest[2]?.width || 0, rest[2]?.height || 0, GL.RGBA, GL.UNSIGNED_BYTE, rest[2]?.data] : rest;
+      const [across, down, pixels] = isSource ? glSource(rest[2]) : [];
+      const [width, height, format, type, data] = isSource ? [across, down, GL.RGBA, GL.UNSIGNED_BYTE, pixels] : rest;
       if (data) native.gl(this.canvas, "texture", data, target, level, format, type, width, height, 1, x, y);
     }
     texParameterf(target, name, value) { this.texParameteri(target, name, value); }
@@ -1568,10 +1613,483 @@
       if (place) native.gl(this.canvas, "uniform", values instanceof Float32Array ? values : new Float32Array(values), glId(place));
     });
   }
+  class DOMMatrixReadOnly {
+    constructor(init) {
+      const given = typeof init === "string" ? (init.match(/-?[\d.]+(?:e[+-]?\d+)?/gi) || []).map(Number) : Array.from(init || []);
+      const flat = given.length === 16 ? [given[0], given[1], given[4], given[5], given[12], given[13]] : given;
+      const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = flat;
+      Object.assign(this, { a, b, c, d, e, f });
+    }
+    static fromMatrix(from = {}) {
+      return new this([from.a ?? from.m11 ?? 1, from.b ?? from.m12 ?? 0, from.c ?? from.m21 ?? 0, from.d ?? from.m22 ?? 1, from.e ?? from.m41 ?? 0, from.f ?? from.m42 ?? 0]);
+    }
+    get m11() { return this.a; }
+    get m12() { return this.b; }
+    get m21() { return this.c; }
+    get m22() { return this.d; }
+    get m41() { return this.e; }
+    get m42() { return this.f; }
+    get is2D() { return true; }
+    get isIdentity() { return this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0; }
+    multiply(other) {
+      const o = DOMMatrixReadOnly.fromMatrix(other);
+      const { a, b, c, d, e, f } = this;
+      return new DOMMatrix([a * o.a + c * o.b, b * o.a + d * o.b, a * o.c + c * o.d, b * o.c + d * o.d, a * o.e + c * o.f + e, b * o.e + d * o.f + f]);
+    }
+    translate(x = 0, y = 0) { return this.multiply({ e: x, f: y }); }
+    scale(x = 1, y = x) { return this.multiply({ a: x, d: y }); }
+    rotate(angle = 0) {
+      const [sin, cos] = [Math.sin(angle * Math.PI / 180), Math.cos(angle * Math.PI / 180)];
+      return this.multiply({ a: cos, b: sin, c: -sin, d: cos });
+    }
+    inverse() {
+      const { a, b, c, d, e, f } = this;
+      const size = a * d - b * c;
+      return new DOMMatrix([d / size, -b / size, -c / size, a / size, (c * f - d * e) / size, (b * e - a * f) / size]);
+    }
+    transformPoint({ x = 0, y = 0 } = {}) { return new DOMPoint(this.a * x + this.c * y + this.e, this.b * x + this.d * y + this.f); }
+    toFloat32Array() { return new Float32Array([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]); }
+    toString() { return `matrix(${this.a}, ${this.b}, ${this.c}, ${this.d}, ${this.e}, ${this.f})`; }
+  }
+  class DOMMatrix extends DOMMatrixReadOnly {}
+  for (const name of ["multiply", "translate", "scale", "rotate"]) {
+    Object.defineProperty(DOMMatrix.prototype, `${name}Self`, { value(...values) { return Object.assign(this, { ...this[name](...values) }); }, writable: true, configurable: true });
+  }
+  Object.defineProperty(DOMMatrix.prototype, "invertSelf", { value() { return Object.assign(this, { ...this.inverse() }); }, writable: true, configurable: true });
+
+  const LARGEST_IMAGE = 1 << 24;
+  class ImageData {
+    constructor(first, second, third) {
+      const isGiven = typeof first === "object";
+      const width = Math.trunc(isGiven ? second : first);
+      const height = Math.trunc(isGiven ? third ?? first.length / 4 / second : second);
+      if (!(width > 0 && height > 0 && width * height <= LARGEST_IMAGE)) throw new DOMException("The size of the image is wrong", "IndexSizeError");
+      if (isGiven && first.length !== width * height * 4) throw new DOMException("The data does not fit the size", "InvalidStateError");
+      const data = isGiven ? first : new Uint8ClampedArray(width * height * 4);
+      for (const [name, value] of Object.entries({ data, width, height, colorSpace: "srgb" })) Object.defineProperty(this, name, { value, enumerable: true });
+    }
+  }
+
+  const DRAW = Object.fromEntries("save restore transform setTransform alpha lineWidth smooth dashes begin close move line quad cubic arc fill stroke clip fillRect clearRect strokeRect aside back".split(" ").map((name, index) => [name, index]));
+  const PAINT = Symbol("paint");
+  const TURN = Math.PI * 2;
+  const areFinite = (values) => {
+    for (const value of values) if (!Number.isFinite(+value)) return false;
+    return true;
+  };
+  const sweepOf = (from, to, isBack) => {
+    const way = isBack ? from - to : to - from;
+    if (way >= TURN) return isBack ? from - TURN : from + TURN;
+    const part = ((way % TURN) + TURN) % TURN;
+    return isBack ? from - part : from + part;
+  };
+  const pathMethods = {
+    closePath() { this[PAINT](DRAW.close); },
+    moveTo(x, y) { this[PAINT](DRAW.move, x, y); },
+    lineTo(x, y) { this[PAINT](DRAW.line, x, y); },
+    quadraticCurveTo(a, b, x, y) { this[PAINT](DRAW.quad, a, b, x, y); },
+    bezierCurveTo(a, b, c, d, x, y) { this[PAINT](DRAW.cubic, a, b, c, d, x, y); },
+    arc(x, y, radius, from, to, isBack = false) { this.ellipse(x, y, radius, radius, 0, from, to, isBack); },
+    ellipse(x, y, rx, ry, turn, from, to, isBack = false) {
+      if (rx < 0 || ry < 0) throw new DOMException("The radius is negative", "IndexSizeError");
+      this[PAINT](DRAW.arc, x, y, rx, ry, turn, from, sweepOf(+from, +to, isBack));
+    },
+    arcTo(x1, y1, x2, y2, radius) {
+      if (radius < 0) throw new DOMException("The radius is negative", "IndexSizeError");
+      const [x0, y0] = this[TOKEN].at || [x1, y1];
+      const [ax, ay, bx, by] = [x0 - x1, y0 - y1, x2 - x1, y2 - y1];
+      const [first, second] = [Math.hypot(ax, ay), Math.hypot(bx, by)];
+      const cross = ax * by - ay * bx;
+      if (!first || !second || !radius || Math.abs(cross) < 1e-6 * first * second) return this.lineTo(x1, y1);
+      const angle = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / first / second)));
+      const reach = radius / Math.tan(angle / 2);
+      const [sx, sy, ex, ey] = [x1 + ax / first * reach, y1 + ay / first * reach, x1 + bx / second * reach, y1 + by / second * reach];
+      const side = cross > 0 ? 1 : -1;
+      const [cx, cy] = [sx - ay / first * radius * side, sy + ax / first * radius * side];
+      this.arc(cx, cy, radius, Math.atan2(sy - cy, sx - cx), Math.atan2(ey - cy, ex - cx), side > 0);
+    },
+    rect(x, y, width, height) {
+      this.moveTo(x, y);
+      this.lineTo(x + width, y);
+      this.lineTo(x + width, y + height);
+      this.lineTo(x, y + height);
+      this.closePath();
+    },
+    roundRect(x, y, width, height, radii = 0) {
+      const given = (Array.isArray(radii) ? radii : [radii]).map((radius) => (typeof radius === "object" ? radius.x : +radius) || 0);
+      const [a, b = a, c = a, d = b] = given;
+      const most = Math.min(1, ...[[a + b, width], [c + d, width], [a + d, height], [b + c, height]].map(([sum, side]) => (sum ? Math.abs(side) / sum : 1)));
+      const [tl, tr, br, bl] = [a, b, c, d].map((radius) => radius * most);
+      this.moveTo(x + tl, y);
+      this.lineTo(x + width - tr, y);
+      if (tr) this.arc(x + width - tr, y + tr, tr, -Math.PI / 2, 0);
+      this.lineTo(x + width, y + height - br);
+      if (br) this.arc(x + width - br, y + height - br, br, 0, Math.PI / 2);
+      this.lineTo(x + bl, y + height);
+      if (bl) this.arc(x + bl, y + height - bl, bl, Math.PI / 2, Math.PI);
+      this.lineTo(x, y + tl);
+      if (tl) this.arc(x + tl, y + tl, tl, Math.PI, Math.PI * 1.5);
+      this.closePath();
+    },
+  };
+  const endOf = (op, values) => {
+    if (op !== DRAW.arc) return values.length > 1 ? values.slice(-2).map(Number) : null;
+    const [x, y, rx, ry, turn, , to] = values;
+    const [px, py] = [rx * Math.cos(to), ry * Math.sin(to)];
+    return [x + px * Math.cos(turn) - py * Math.sin(turn), y + px * Math.sin(turn) + py * Math.cos(turn)];
+  };
+  class Path2D {
+    constructor(from) {
+      const steps = from instanceof Path2D ? from[TOKEN].steps.slice() : from === undefined ? [] : [[null, String(from)]];
+      Object.defineProperty(this, TOKEN, { value: { steps, at: null } });
+    }
+    [PAINT](op, ...values) {
+      if (!areFinite(values)) return;
+      this[TOKEN].steps.push([op, ...values]);
+      this[TOKEN].at = endOf(op, values) || this[TOKEN].at;
+    }
+    addPath(path, matrix) {
+      const { a, b, c, d, e, f } = DOMMatrixReadOnly.fromMatrix(matrix);
+      this[TOKEN].steps.push([DRAW.save], [DRAW.transform, a, b, c, d, e, f], ...path[TOKEN].steps, [DRAW.restore]);
+    }
+  }
+  class CanvasGradient {
+    constructor(token, kind, numbers) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, TOKEN, { value: { text: [kind, ...numbers].join(" ") } });
+    }
+    addColorStop(at, color) {
+      if (!(at >= 0 && at <= 1)) throw new DOMException("The place of the colour is wrong", "IndexSizeError");
+      this[TOKEN].text += `;${+at} ${String(color).replace(/;/g, "")}`;
+    }
+  }
+  class CanvasPattern {
+    constructor(token, source, repeat) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, TOKEN, { value: { source, repeat } });
+    }
+    setTransform() {}
+  }
+  class TextMetrics {}
+  const holderOf = (source) => (source instanceof ImageBitmap || source instanceof OffscreenCanvas ? source[TOKEN] : source);
+  const sizeOf = (source) => (source instanceof HTMLImageElement ? [source.naturalWidth, source.naturalHeight] : [source.width, source.height]);
+  const isDrawable = (source) => source instanceof HTMLImageElement || source instanceof HTMLCanvasElement;
+  const checkedSource = (source) => {
+    const holder = holderOf(source);
+    if (!holder) throw new TypeError("This cannot be drawn");
+    return isDrawable(holder) ? holder : null;
+  };
+  const refuseTainted = () => { throw new DOMException("The canvas holds a picture of another site", "SecurityError"); };
+  const plainLook = () => ({
+    fillStyle: "#000000", strokeStyle: "#000000", globalAlpha: 1, lineWidth: 1, lineCap: "butt", lineJoin: "miter", miterLimit: 10, lineDashOffset: 0, dashes: [],
+    font: "10px sans-serif", textAlign: "start", textBaseline: "alphabetic", direction: "inherit", letterSpacing: "0px", wordSpacing: "0px", fontKerning: "auto",
+    globalCompositeOperation: "source-over", imageSmoothingEnabled: true, imageSmoothingQuality: "low", shadowColor: "rgba(0, 0, 0, 0)", shadowBlur: 0,
+    shadowOffsetX: 0, shadowOffsetY: 0, filter: "none", matrix: [1, 0, 0, 1, 0, 0],
+  });
+  const multiplied = ([a, b, c, d, e, f], [g, h, i, j, k, l]) => [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
+  class CanvasRenderingContext2D {
+    constructor(token, canvas, options) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, "canvas", { value: canvas[TOKEN] || canvas, enumerable: true });
+      Object.defineProperty(this, TOKEN, { value: { node: canvas, look: plainLook(), saved: [], at: null, options } });
+    }
+    [PAINT](op, ...values) {
+      if (!areFinite(values)) return;
+      const own = this[TOKEN];
+      native.draw(own.node, op, ...values);
+      if (op >= DRAW.move && op <= DRAW.arc) own.at = endOf(op, values);
+    }
+    save() {
+      const own = this[TOKEN];
+      own.saved.push({ ...own.look });
+      this[PAINT](DRAW.save);
+    }
+    restore() {
+      const own = this[TOKEN];
+      if (!own.saved.length) return;
+      own.look = own.saved.pop();
+      this[PAINT](DRAW.restore);
+    }
+    reset() { native.glSize(this[TOKEN].node); }
+    transform(...values) {
+      if (!areFinite(values)) return;
+      const { look } = this[TOKEN];
+      look.matrix = multiplied(look.matrix, values.map(Number));
+      this[PAINT](DRAW.transform, ...values.slice(0, 6));
+    }
+    setTransform(first, ...rest) {
+      const { a, b, c, d, e, f } = DOMMatrixReadOnly.fromMatrix(first);
+      const values = rest.length ? [first, ...rest].slice(0, 6) : [a, b, c, d, e, f];
+      if (!areFinite(values)) return;
+      this[TOKEN].look.matrix = values.map(Number);
+      this[PAINT](DRAW.setTransform, ...values);
+    }
+    resetTransform() { this.setTransform(1, 0, 0, 1, 0, 0); }
+    getTransform() { return new DOMMatrix(this[TOKEN].look.matrix); }
+    translate(x, y) { this.transform(1, 0, 0, 1, x, y); }
+    scale(x, y) { this.transform(x, 0, 0, y, 0, 0); }
+    rotate(angle) {
+      const [sin, cos] = [Math.sin(angle), Math.cos(angle)];
+      this.transform(cos, sin, -sin, cos, 0, 0);
+    }
+    beginPath() {
+      this[TOKEN].at = null;
+      this[PAINT](DRAW.begin);
+    }
+    #along(path, run) {
+      if (!(path instanceof Path2D)) return run(path);
+      const { node } = this[TOKEN];
+      native.draw(node, DRAW.aside);
+      for (const [op, ...values] of path[TOKEN].steps) {
+        if (op === null) native.drawTune(node, "path", values[0]);
+        else native.draw(node, op, ...values);
+      }
+      const result = run();
+      native.draw(node, DRAW.back);
+      return result;
+    }
+    fill(path, rule) { this.#along(path, (own) => this[PAINT](DRAW.fill, (own || rule) === "evenodd" ? 1 : 0)); }
+    clip(path, rule) { this.#along(path, (own) => this[PAINT](DRAW.clip, (own || rule) === "evenodd" ? 1 : 0)); }
+    stroke(path) { this.#along(path, () => this[PAINT](DRAW.stroke)); }
+    isPointInPath(...values) {
+      const path = values[0] instanceof Path2D ? values.shift() : undefined;
+      return this.#along(path, () => native.drawHits(this[TOKEN].node, values[0], values[1], values[2] === "evenodd", false));
+    }
+    isPointInStroke(...values) {
+      const path = values[0] instanceof Path2D ? values.shift() : undefined;
+      return this.#along(path, () => native.drawHits(this[TOKEN].node, values[0], values[1], false, true));
+    }
+    fillRect(x, y, width, height) { this[PAINT](DRAW.fillRect, x, y, width, height); }
+    clearRect(x, y, width, height) { this[PAINT](DRAW.clearRect, x, y, width, height); }
+    strokeRect(x, y, width, height) { this[PAINT](DRAW.strokeRect, x, y, width, height); }
+    setLineDash(list) {
+      const dashes = Array.from(list, Number);
+      if (dashes.some((dash) => !(dash >= 0 && dash < Infinity))) return;
+      this[TOKEN].look.dashes = dashes.length % 2 ? [...dashes, ...dashes] : dashes;
+      this.#dash();
+    }
+    getLineDash() { return this[TOKEN].look.dashes.slice(); }
+    #dash() { this[PAINT](DRAW.dashes, this[TOKEN].look.lineDashOffset, ...this[TOKEN].look.dashes); }
+    get lineDashOffset() { return this[TOKEN].look.lineDashOffset; }
+    set lineDashOffset(value) {
+      if (!Number.isFinite(+value)) return;
+      this[TOKEN].look.lineDashOffset = +value;
+      this.#dash();
+    }
+    createLinearGradient(...numbers) { return new CanvasGradient(TOKEN, "linear", numbers.slice(0, 4).map(Number)); }
+    createRadialGradient(...numbers) { return new CanvasGradient(TOKEN, "radial", numbers.slice(0, 6).map(Number)); }
+    createConicGradient(...numbers) { return new CanvasGradient(TOKEN, "conic", numbers.slice(0, 3).map(Number)); }
+    createPattern(source, repeat) {
+      const holder = checkedSource(source);
+      return holder && new CanvasPattern(TOKEN, holder, repeat || "repeat");
+    }
+    #write(text, x, y, most, isStroke) {
+      if (!areFinite([x, y]) || (most !== undefined && !(most > 0))) return;
+      const { node, look } = this[TOKEN];
+      const line = String(text).replace(/[\t\n\f\r]/g, " ");
+      const [width, up, down] = native.measureText(node, line);
+      const across = Math.min(width, most ?? width);
+      const left = { center: across / 2, right: across, end: across }[look.textAlign] || 0;
+      const shift = { top: up, hanging: up * 0.8, middle: (up - down) / 2, bottom: -down, ideographic: -down }[look.textBaseline] || 0;
+      native.drawText(node, line, isStroke, x - left, +y + shift, most ?? 0);
+    }
+    fillText(text, x, y, most) { this.#write(text, x, y, most, false); }
+    strokeText(text, x, y, most) { this.#write(text, x, y, most, true); }
+    measureText(text) {
+      const { node, look } = this[TOKEN];
+      const [width, up, down] = native.measureText(node, String(text));
+      const left = { center: width / 2, right: width, end: width }[look.textAlign] || 0;
+      return Object.assign(new TextMetrics(), {
+        width, actualBoundingBoxLeft: left, actualBoundingBoxRight: width - left, fontBoundingBoxAscent: up, fontBoundingBoxDescent: down,
+        actualBoundingBoxAscent: up, actualBoundingBoxDescent: down, emHeightAscent: up, emHeightDescent: down, alphabeticBaseline: 0, hangingBaseline: up * 0.8, ideographicBaseline: -down,
+      });
+    }
+    drawImage(source, ...values) {
+      const holder = checkedSource(source);
+      if (!holder || !areFinite(values)) return;
+      const [width, height] = sizeOf(source);
+      if (!width || !height) return;
+      const [sx, sy, sw, sh, x, y, w = width, h = height] = values.length > 4 ? values : [0, 0, width, height, ...values];
+      native.drawPicture(this[TOKEN].node, holder, sx, sy, sw, sh, x, y, w, h);
+    }
+    createImageData(first, second) { return typeof first === "object" ? new ImageData(first.width, first.height) : new ImageData(Math.abs(first), Math.abs(second)); }
+    getImageData(x, y, width, height) {
+      const [w, h] = [Math.trunc(Math.abs(width)), Math.trunc(Math.abs(height))];
+      const image = new ImageData(w, h);
+      const bytes = native.drawRead(this[TOKEN].node, Math.trunc(width < 0 ? x - w : x), Math.trunc(height < 0 ? y - h : y), w, h);
+      if (!bytes) refuseTainted();
+      image.data.set(bytes);
+      return image;
+    }
+    putImageData(image, x, y, left = 0, top = 0, width = image.width, height = image.height) {
+      const [from, down] = [Math.max(0, left), Math.max(0, top)];
+      const [right, bottom] = [Math.min(image.width, left + width), Math.min(image.height, top + height)];
+      if (right > from && bottom > down) native.drawPut(this[TOKEN].node, image.data, image.width, Math.trunc(x), Math.trunc(y), from, down, right - from, bottom - down);
+    }
+    getContextAttributes() { return { alpha: this[TOKEN].options.alpha !== false, colorSpace: "srgb", desynchronized: false, willReadFrequently: false }; }
+    isContextLost() { return false; }
+    drawFocusIfNeeded() {}
+  }
+  mix(Path2D, pathMethods);
+  mix(CanvasRenderingContext2D, pathMethods);
+  const lookProperty = (name, apply) => Object.defineProperty(CanvasRenderingContext2D.prototype, name, {
+    get() { return this[TOKEN].look[name]; },
+    set(value) {
+      const { look, node } = this[TOKEN];
+      if (look[name] === value && typeof value !== "object") return;
+      const known = apply.call(this, value, node, look);
+      if (known !== undefined && known !== null) look[name] = known;
+    },
+    enumerable: true, configurable: true,
+  });
+  for (const kind of ["fill", "stroke"]) {
+    lookProperty(`${kind}Style`, (value, node) => {
+      if (value instanceof CanvasGradient) native.drawTune(node, `${kind}Gradient`, value[TOKEN].text);
+      else if (value instanceof CanvasPattern) native.drawPattern(node, value[TOKEN].source, kind === "stroke", value[TOKEN].repeat);
+      else return native.drawTune(node, `${kind}Style`, String(value));
+      return value;
+    });
+  }
+  const lookNumber = (name, op, fits) => lookProperty(name, (value, node) => {
+    if (!fits(+value)) return undefined;
+    native.draw(node, op, +value);
+    return +value;
+  });
+  lookNumber("globalAlpha", DRAW.alpha, (value) => value >= 0 && value <= 1);
+  lookNumber("lineWidth", DRAW.lineWidth, (value) => value > 0 && value < Infinity);
+  lookProperty("imageSmoothingEnabled", (value, node) => {
+    native.draw(node, DRAW.smooth, value ? 1 : 0);
+    return Boolean(value);
+  });
+  lookProperty("font", (value, node) => native.drawTune(node, "font", String(value)));
+  lookProperty("globalCompositeOperation", (value, node) => (native.drawTune(node, "mode", String(value)) ? String(value) : undefined));
+  const lookChoice = (name, choices, tell = () => {}) => lookProperty(name, (value, node) => {
+    if (!choices.includes(value)) return undefined;
+    tell(node, value);
+    return value;
+  });
+  lookChoice("lineCap", ["butt", "round", "square"], (node, value) => native.drawTune(node, "ends", value === "round" ? "round-cap" : value));
+  lookChoice("lineJoin", ["miter", "round", "bevel"], (node, value) => native.drawTune(node, "ends", value === "round" ? "round-join" : value));
+  lookChoice("textAlign", ["start", "end", "left", "right", "center"]);
+  lookChoice("textBaseline", ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"]);
+  lookChoice("direction", ["ltr", "rtl", "inherit"]);
+  lookChoice("imageSmoothingQuality", ["low", "medium", "high"]);
+  for (const name of ["miterLimit", "letterSpacing", "wordSpacing", "fontKerning", "filter"]) lookProperty(name, (value) => value);
+  for (const name of ["shadowColor", "shadowBlur", "shadowOffsetX", "shadowOffsetY"]) {
+    lookProperty(name, (value, node, look) => {
+      const isColor = name === "shadowColor";
+      if (!isColor && !Number.isFinite(+value)) return undefined;
+      look[name] = isColor ? String(value) : +value;
+      native.drawShadow(node, look.shadowColor, look.shadowBlur, look.shadowOffsetX, look.shadowOffsetY);
+      return look[name];
+    });
+  }
+
+  const flatContext = (canvas, options) => {
+    const known = contexts.get(canvas);
+    if (known) return known instanceof CanvasRenderingContext2D ? known : null;
+    if (!native.boardOpen(canvas, options.alpha === false)) return null;
+    const context = new CanvasRenderingContext2D(TOKEN, canvas, options);
+    contexts.set(canvas, context);
+    return context;
+  };
+  const fileOf = (canvas) => {
+    if (!canvas.width || !canvas.height) return null;
+    if (!contexts.has(canvas)) flatContext(canvas, {});
+    if (!(contexts.get(canvas) instanceof CanvasRenderingContext2D)) return null;
+    return native.drawFile(canvas) || refuseTainted();
+  };
+  const blankCanvas = (width, height) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  };
+  class OffscreenCanvas extends EventTarget {
+    constructor(width, height) {
+      super();
+      Object.defineProperty(this, TOKEN, { value: blankCanvas(width, height) });
+    }
+    get width() { return this[TOKEN].width; }
+    set width(value) { this[TOKEN].width = value; }
+    get height() { return this[TOKEN].height; }
+    set height(value) { this[TOKEN].height = value; }
+    getContext(kind, options) { return this[TOKEN].getContext(kind, options); }
+    convertToBlob() {
+      return new Promise((resolve) => { this[TOKEN].toBlob(resolve); });
+    }
+    transferToImageBitmap() {
+      const { width, height } = this;
+      const copied = blankCanvas(width, height);
+      copied.getContext("2d").drawImage(this[TOKEN], 0, 0);
+      return new ImageBitmap(TOKEN, copied);
+    }
+  }
+  class ImageBitmap {
+    constructor(token, canvas) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, TOKEN, { value: canvas });
+    }
+    get width() { return this[TOKEN].width; }
+    get height() { return this[TOKEN].height; }
+    close() { this[TOKEN].width = 0; }
+  }
+  class ImageBitmapRenderingContext {
+    constructor(token, canvas) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, "canvas", { value: canvas, enumerable: true });
+    }
+    transferFromImageBitmap(bitmap) {
+      [this.canvas.width, this.canvas.height] = [bitmap.width, bitmap.height];
+      const flat = native.boardOpen(this.canvas, false) && new CanvasRenderingContext2D(TOKEN, this.canvas, {});
+      if (flat) flat.drawImage(bitmap, 0, 0);
+      bitmap.close();
+    }
+  }
+  const pictureFrom = async (source) => {
+    if (!(source instanceof Blob)) return source;
+    const image = document.createElement("img");
+    const address = URL.createObjectURL(source);
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new DOMException("The picture cannot be read", "InvalidStateError"));
+      image.src = address;
+    });
+    URL.revokeObjectURL(address);
+    return image;
+  };
+  const createImageBitmap = async (source, ...rest) => {
+    const options = typeof rest[rest.length - 1] === "object" ? rest.pop() || {} : {};
+    const picture = await pictureFrom(source);
+    const whole = sizeOf(picture);
+    const [x = 0, y = 0, width = whole[0], height = whole[1]] = rest;
+    const canvas = blankCanvas(options.resizeWidth || width, options.resizeHeight || height);
+    const context = canvas.getContext("2d");
+    if (!context) throw new DOMException("There is no room for the picture", "InvalidStateError");
+    if (picture instanceof ImageData) context.putImageData(picture, -x, -y);
+    else {
+      if (options.imageOrientation === "flipY") context.setTransform(1, 0, 0, -1, 0, canvas.height);
+      context.drawImage(picture, x, y, width, height, 0, 0, canvas.width, canvas.height);
+    }
+    return new ImageBitmap(TOKEN, canvas);
+  };
+  const glSource = (source) => {
+    if (!source) return [0, 0, null];
+    if (source.data) return [source.width, source.height, source.data];
+    const holder = checkedSource(source);
+    const found = holder && native.pixelsOf(holder);
+    if (found === false) refuseTainted();
+    return found || [0, 0, null];
+  };
   mix(HTMLCanvasElement, {
     getContext(kind, options) {
+      if (kind === "2d") return flatContext(this, options || {});
       const known = contexts.get(this);
-      if (known) return known;
+      if (known) return known instanceof CanvasRenderingContext2D ? null : known;
+      if (kind === "bitmaprenderer") {
+        contexts.set(this, new ImageBitmapRenderingContext(TOKEN, this));
+        return contexts.get(this);
+      }
       if (kind !== "webgl" && kind !== "experimental-webgl") return null;
       const { alpha = true, preserveDrawingBuffer = false, antialias = true, depth = true, premultipliedAlpha = true } = options || {};
       if (!native.glOpen(this, preserveDrawingBuffer, !alpha)) return null;
@@ -1580,7 +2098,15 @@
       contexts.set(this, context);
       return context;
     },
-    toDataURL() { return "data:,"; },
+    toDataURL() {
+      const file = fileOf(this);
+      return file ? `data:image/png;base64,${native.toBase64(file)}` : "data:,";
+    },
+    toBlob(callback) {
+      const file = fileOf(this);
+      setTimeout(() => callback(file && new Blob([file], { type: "image/png" })), 0);
+    },
+    transferControlToOffscreen() { throw new DOMException("The canvas cannot leave the page", "NotSupportedError"); },
   });
   const HTMLMediaElement = html("");
   reflect(HTMLMediaElement, "poster", asUrl);
@@ -1721,6 +2247,12 @@
     tellReel(element, "seeking");
     judgeReel(element, reel);
   };
+  const reelStates = {
+    NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3,
+    HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4,
+  };
+  Object.assign(HTMLMediaElement, reelStates);
+  mix(HTMLMediaElement, reelStates);
   mix(HTMLMediaElement, {
     get src() { return asUrl("src").get.call(this); },
     set src(value) {
@@ -2062,6 +2594,9 @@
     get ownerSVGElement() { return this.parentElement && this.parentElement.closest("svg"); }
     getBBox() { return this.getBoundingClientRect(); }
   }
+  for (const name of ["focus", "blur", "style", "dataset"]) {
+    Object.defineProperty(SVGElement.prototype, name, Object.getOwnPropertyDescriptor(styled, name));
+  }
   class SVGGraphicsElement extends SVGElement {
     getCTM() { return null; }
     getScreenCTM() { return null; }
@@ -2162,8 +2697,8 @@
     }
     get referrer() { return native.referrer(); }
     get lastModified() { return "01/01/1970 00:00:00"; }
-    get hidden() { return false; }
-    get visibilityState() { return "visible"; }
+    get hidden() { return native.hidden(); }
+    get visibilityState() { return this.hidden ? "hidden" : "visible"; }
     get fullscreenElement() { return null; }
     get fullscreenEnabled() { return false; }
     get fonts() { return fonts; }
@@ -2198,7 +2733,7 @@
     createRange() { return new Range(); }
     createTreeWalker(root, show = -1, filter = null) { return new TreeWalker(root, show, filter); }
     createNodeIterator(root, show = -1, filter = null) { return new TreeWalker(root, show, filter, true); }
-    importNode(node, deep) { return node.cloneNode(deep); }
+    importNode(node, deep) { return grown(node.cloneNode(deep)); }
     adoptNode(node) {
       node.remove();
       return node;
@@ -2225,7 +2760,8 @@
         const fresh = this.createElement("script");
         for (const name of old.getAttributeNames()) fresh.setAttribute(name, old.getAttribute(name));
         fresh.textContent = old.textContent;
-        old.replaceWith(fresh);
+        native.writing(true);
+        try { old.replaceWith(fresh); } finally { native.writing(false); }
         if (writing.at === old) writing.at = fresh;
       }
     }
@@ -2467,7 +3003,7 @@
         createElement: (tag) => document.createElement(tag),
         createTextNode: (text) => document.createTextNode(text),
         createDocumentFragment: () => document.createDocumentFragment(),
-        importNode: (node, deep) => node.cloneNode(deep),
+        importNode: (node, deep) => document.importNode(node, deep),
       });
       return root;
     }
@@ -3245,12 +3781,12 @@
       const own = this[TOKEN];
       if (!own.stream && !own.bytes.length) return null;
       return (own.stream = own.stream || new ReadableStream({
-        start(controller) {
+        pull(controller) {
           own.isUsed = true;
           controller.enqueue(own.bytes.slice());
           controller.close();
         },
-      }));
+      }, { highWaterMark: 0 }));
     }
     [STATE](make) {
       const own = this[TOKEN];
@@ -3271,66 +3807,82 @@
       });
     }
   }
+  const NO_BODY = new Set([101, 204, 205, 304]);
   class Response extends Body {
     constructor(body, init = {}) {
       super();
       const [packed, kind] = packBody(body);
-      this.status = init.status === undefined ? 200 : init.status;
-      this.statusText = init.statusText || "";
-      this.ok = this.status >= 200 && this.status < 300;
-      this.headers = new Headers(init.headers);
-      if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind);
-      this.url = "";
-      this.type = "default";
-      this.redirected = false;
-      Object.defineProperty(this, TOKEN, { value: { bytes: packed === undefined ? new Uint8Array(0) : bytesOf(packed), isUsed: false } });
+      const { status = 200, statusText = "" } = init || {};
+      if (!(status >= 200 && status <= 599)) throw new RangeError("The status is out of range");
+      if (packed !== undefined && NO_BODY.has(status)) throw new TypeError("This status cannot have a body");
+      const headers = new Headers((init || {}).headers);
+      if (kind && !headers.has("content-type")) headers.set("content-type", kind);
+      const bytes = packed === undefined ? new Uint8Array(0) : bytesOf(packed);
+      Object.defineProperty(this, TOKEN, { value: { bytes, isUsed: false, status, statusText: String(statusText), headers, url: "", type: "default", redirected: false } });
     }
+    get ok() { return this[TOKEN].status >= 200 && this[TOKEN].status < 300; }
     clone() {
-      const copy = new Response(this[TOKEN].bytes, this);
-      copy.url = this.url;
+      const own = this[TOKEN];
+      if (own.isUsed) throw new TypeError("The body was already read");
+      const copy = new Response(null);
+      Object.assign(copy[TOKEN], own, { headers: new Headers(own.headers), stream: undefined });
       return copy;
     }
-    static error() { return Object.assign(new Response(null), { status: 0, ok: false, type: "error" }); }
+    static error() { return madeResponse({ status: 0, type: "error" }); }
     static json(data, init) { return new Response(JSON.stringify(data), { ...init, headers: { "content-type": "application/json" } }); }
+    static redirect(url, status = 302) { return madeResponse({ status, headers: new Headers({ location: native.url(String(url), native.base())[0] }) }); }
   }
+  const madeResponse = (parts) => {
+    const response = new Response(null);
+    Object.assign(response[TOKEN], parts);
+    return response;
+  };
   class Request extends Body {
-    constructor(input, init = {}) {
+    constructor(input, init) {
       super();
-      const from = input instanceof Request ? input : null;
+      const chosen = init || {};
+      const from = input instanceof Request ? input[TOKEN] : null;
       const parts = from ? null : native.url(String(input), native.base());
       if (!from && !parts) throw new TypeError("Invalid URL: " + input);
-      this.url = from ? from.url : parts[0];
-      this.method = String(init.method || (from && from.method) || "GET").toUpperCase();
-      this.headers = new Headers(init.headers || (from && from.headers));
-      this.signal = init.signal || (from && from.signal) || null;
-      this.mode = init.mode || "cors";
-      this.credentials = init.credentials || "same-origin";
-      this.cache = init.cache || "default";
-      this.redirect = init.redirect || "follow";
-      const [packed, kind] = packBody(init.body);
-      if (packed !== undefined && (this.method === "GET" || this.method === "HEAD")) throw new TypeError("A GET request cannot have a body");
-      if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind);
-      const bytes = packed !== undefined ? bytesOf(packed) : from ? from[TOKEN].bytes : new Uint8Array(0);
-      Object.defineProperty(this, TOKEN, { value: { bytes, isUsed: false } });
+      const method = String(chosen.method || (from && from.method) || "GET").toUpperCase();
+      const headers = new Headers(chosen.headers || (from && from.headers));
+      const [packed, kind] = packBody(chosen.body);
+      if (packed !== undefined && (method === "GET" || method === "HEAD")) throw new TypeError("A GET request cannot have a body");
+      if (kind && !headers.has("content-type")) headers.set("content-type", kind);
+      if (from && from.isUsed && packed === undefined) throw new TypeError("The body was already read");
+      const pick = (name, usual) => chosen[name] ?? (from ? from[name] : usual);
+      const bytes = packed !== undefined ? bytesOf(packed) : from ? from.bytes : new Uint8Array(0);
+      Object.defineProperty(this, TOKEN, {
+        value: {
+          bytes, isUsed: false, method, headers, url: from ? from.url : parts[0], signal: pick("signal", null) || new AbortController().signal, mode: pick("mode", "cors"),
+          credentials: pick("credentials", "same-origin"), cache: pick("cache", "default"), redirect: pick("redirect", "follow"), referrer: pick("referrer", "about:client"),
+          referrerPolicy: pick("referrerPolicy", ""), integrity: pick("integrity", ""), keepalive: Boolean(pick("keepalive", false)), destination: "",
+        },
+      });
     }
     clone() { return new Request(this); }
   }
+  const innerParts = (type, names) => {
+    for (const name of names.split(" ")) Object.defineProperty(type.prototype, name, { get() { return this[TOKEN][name]; }, enumerable: true, configurable: true });
+  };
+  innerParts(Response, "status statusText headers url type redirected");
+  innerParts(Request, "method headers url signal mode credentials cache redirect referrer referrerPolicy integrity keepalive destination");
   const fetch = (input, init) =>
     new Promise((resolve, reject) => {
-      const request = new Request(input, init);
-      const { signal } = request;
-      if (signal && signal.aborted) return reject(signal.reason);
-      const done = (status, url, headers, body) => {
+      const { method, url, headers, bytes, signal, cache } = new Request(input, init)[TOKEN];
+      if (signal.aborted) return reject(signal.reason);
+      if (url.startsWith("data:")) {
+        const found = native.dataAt(url);
+        if (!found) return reject(new TypeError("Failed to fetch"));
+        return resolve(madeResponse({ status: 200, statusText: "OK", headers: new Headers({ "content-type": found[0] }), bytes: found[1], url, type: "basic" }));
+      }
+      const done = (status, landed, list, body) => {
         if (status === undefined) return reject(new TypeError("Failed to fetch"));
-        const isEmpty = status === 204 || status === 304 || request.method === "HEAD";
-        const response = new Response(isEmpty ? null : new Uint8Array(body), { status, headers });
-        response.url = url;
-        response.type = "basic";
-        response.redirected = url !== request.url;
-        resolve(response);
+        const isEmpty = NO_BODY.has(status) || method === "HEAD";
+        resolve(madeResponse({ status, headers: new Headers(list), bytes: new Uint8Array(isEmpty ? 0 : body), url: landed, type: "basic", redirected: landed !== url }));
       };
-      const id = native.send(request.method, request.url, [...request.headers], request[TOKEN].bytes, done);
-      if (signal && id !== null) {
+      const id = native.send(method, url, [...headers], bytes, done, ["no-store", "reload", "no-cache"].includes(cache));
+      if (id !== null) {
         signal.addEventListener("abort", () => {
           native.abort(id);
           reject(signal.reason);
@@ -3624,6 +4176,10 @@
     }
     building = null;
   };
+  const grown = (root) => {
+    for (const element of native.customs(root)) if (registry.has(element.localName)) upgrade(element, registry.get(element.localName));
+    return root;
+  };
   const connect = (element, isAdded) => {
     const type = registry.get(element.localName);
     if (!type || (isAdded && !element.isConnected)) return;
@@ -3659,7 +4215,7 @@
       }
       return waiting.get(name).promise;
     },
-    upgrade(root) { for (const element of [root, ...root.querySelectorAll("*")]) if (registry.has(element.localName)) upgrade(element, registry.get(element.localName)); },
+    upgrade(root) { grown(root); },
   };
 
   mix(Document, adopting);
@@ -3740,7 +4296,7 @@
     const id = ++frames.next;
     frames.waiting.set(id, callback);
     if (frames.timer === null) {
-      frames.timer = native.timer(() => {
+      frames.timer = native.frame(() => {
         const ready = [...frames.waiting.values()];
         frames.waiting.clear();
         frames.timer = null;
@@ -3752,7 +4308,7 @@
             failed(error);
           }
         }
-      }, 16);
+      });
     }
     return id;
   };
@@ -4061,11 +4617,17 @@
 
   const refused = (text, name = "NotAllowedError") => Promise.reject(new DOMException(text, name));
   const agent = native.agent();
+  const IDLE_SLICE = 12;
+  const activation = { at: null };
+  const activating = new Set(["pointerdown", "mousedown", "pointerup", "click", "keydown"]);
   const navigator = {
     userAgent: agent, appVersion: agent.slice(8), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", platform: /\(X11; (.*?)\)/.exec(agent)[1],
     vendor: "", vendorSub: "", language: "en-US", languages: ["en-US", "en"], onLine: true, cookieEnabled: true, doNotTrack: "1", hardwareConcurrency: 4,
     maxTouchPoints: 0, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false,
-    javaEnabled: () => false, sendBeacon: () => true, userActivation: { hasBeenActive: false, isActive: false },
+    javaEnabled: () => false, sendBeacon: () => true, userActivation: {
+      get hasBeenActive() { return activation.at !== null; },
+      get isActive() { return activation.at !== null && performance.now() - activation.at < 5000; },
+    },
     storage: { estimate: () => Promise.resolve({ usage: 0, quota: 5242880 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }, vibrate: () => false,
     clipboard: { writeText: () => Promise.reject(new DOMException("The clipboard is not available", "NotAllowedError")) },
     permissions: { query: ({ name }) => Promise.resolve({ name, state: "denied", onchange: null, addEventListener() {}, removeEventListener() {} }) },
@@ -4288,13 +4850,19 @@
     document, history, navigator, performance, crypto, console, screen: plainScreen, customElements, CSS,
     setTimeout: timers(false), setInterval: timers(true), clearTimeout: untimer, clearInterval: untimer,
     requestAnimationFrame, cancelAnimationFrame(id) { frames.waiting.delete(id); },
-    requestIdleCallback(callback) { return native.timer(() => callback({ didTimeout: false, timeRemaining: () => 20 }), 20); },
+    requestIdleCallback(callback) {
+      if (typeof callback !== "function") throw new TypeError("The callback is not a function");
+      return native.timer(() => {
+        const end = performance.now() + IDLE_SLICE;
+        callback({ didTimeout: false, timeRemaining: () => Math.max(0, end - performance.now()) });
+      }, 0);
+    },
     cancelIdleCallback: untimer,
     queueMicrotask(callback) {
       if (typeof callback !== "function") throw new TypeError("The callback is not a function");
       native.job(callback);
     },
-    structuredClone, fetch,
+    structuredClone, fetch, createImageBitmap,
     reportError: failed,
     matchMedia: (query) => new MediaQueryList(query),
     getComputedStyle: (element) => new CSSStyleDeclaration(element, true),
@@ -4347,7 +4915,7 @@
     AbortController, AbortSignal, CryptoKey, MediaError, MediaSource, NamedNodeMap, SourceBuffer, SourceBufferList, TimeRanges, SubtleCrypto, Worker, CSSRule, CSSStyleRule, Attr, Audio, Blob, BroadcastChannel, CSSStyleDeclaration, CSSStyleSheet: ConstructedSheet, CharacterData, Comment, CustomEvent,
     DOMException, DOMParser, DOMRect, DOMRectReadOnly, DOMTokenList, Document, HTMLDocument: Document, DocumentFragment, DocumentType, Element, ElementInternals, ErrorEvent, Event,
     EventTarget, File, FocusEvent, FormData, HTMLAnchorElement, HTMLAudioElement, HTMLBRElement, HTMLBaseElement, HTMLBodyElement,
-    HTMLAllCollection, HTMLButtonElement, HTMLCanvasElement, WebGLRenderingContext, WebGLBuffer, WebGLTexture, WebGLShader, WebGLProgram, WebGLUniformLocation, WebGLFramebuffer, WebGLRenderbuffer, HTMLCollection, HTMLDetailsElement, HTMLDialogElement, HTMLDivElement, HTMLElement,
+    HTMLAllCollection, HTMLButtonElement, HTMLCanvasElement, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, TextMetrics, Path2D, ImageData, ImageBitmap, ImageBitmapRenderingContext, OffscreenCanvas, DOMMatrix, DOMMatrixReadOnly, WebGLRenderingContext, WebGLBuffer, WebGLTexture, WebGLShader, WebGLProgram, WebGLUniformLocation, WebGLFramebuffer, WebGLRenderbuffer, HTMLCollection, HTMLDetailsElement, HTMLDialogElement, HTMLDivElement, HTMLElement,
     HTMLFieldSetElement, HTMLFormElement, HTMLHRElement, HTMLHeadElement, HTMLHeadingElement, HTMLHtmlElement, HTMLIFrameElement,
     HTMLImageElement, HTMLInputElement, HTMLLIElement, HTMLLabelElement, HTMLLegendElement, HTMLLinkElement, HTMLMediaElement,
     HTMLMetaElement, HTMLOListElement, HTMLOptGroupElement, HTMLOptionElement, HTMLOutputElement, HTMLParagraphElement,
@@ -4573,6 +5141,8 @@
         ...init,
       });
       event.isTrusted = true;
+      if (activating.has(type)) activation.at = performance.now();
+      if (event instanceof MouseEvent && target instanceof Element) placeInside(event, target);
       if (type === "scroll" || type === "resize" || type === "load") viewChanged();
       return send(target === undefined ? global : target, event);
     },

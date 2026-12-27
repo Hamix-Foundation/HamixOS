@@ -17,6 +17,7 @@ pub struct Sampler {
     pub name: String,
     pub count: u32,
     pub first: usize,
+    pub is_cube: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -112,8 +113,8 @@ impl Linked {
     fn add_uniform(&mut self, name: &str, ty: &Ty) -> Result<(), String> {
         if ty.has_sampler() {
             let count = match ty {
-                Ty::Sampler => 1,
-                Ty::Array(inner, count) if **inner == Ty::Sampler => *count,
+                Ty::Sampler | Ty::Cube => 1,
+                Ty::Array(inner, count) if matches!(**inner, Ty::Sampler | Ty::Cube) => *count,
                 _ => return Err("textures inside structures are not supported".into()),
             };
             if self.samplers.iter().all(|s| s.name != name) {
@@ -121,6 +122,7 @@ impl Linked {
                     name: name.into(),
                     count,
                     first: self.sampler_count,
+                    is_cube: matches!(ty, Ty::Cube) || matches!(ty, Ty::Array(inner, _) if **inner == Ty::Cube),
                 });
                 self.sampler_count += count as usize;
             }
@@ -169,6 +171,12 @@ impl Linked {
             }
         }
         Ok(())
+    }
+
+    pub fn cubes(&self) -> u32 {
+        let own = self.samplers.iter().filter(|s| s.is_cube);
+        own.flat_map(|s| s.first..s.first + s.count as usize)
+            .fold(0, |all, unit| all | 1 << unit)
     }
 
     pub fn slot_of(&self, name: &str) -> u32 {

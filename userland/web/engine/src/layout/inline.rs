@@ -4,6 +4,7 @@ use super::frame::{Frame, FrameId, Kind};
 use super::{Layouter, font_style};
 use crate::css::{Position, Style, TextAlign, VerticalAlign};
 
+const CLAMP_REACH: usize = 3;
 const TAB_SPACES: f32 = 8.0;
 const SLACK: f32 = 0.02;
 const X_HEIGHT: f32 = 0.27;
@@ -91,6 +92,7 @@ struct Flow {
     left: f32,
     width: f32,
     wrap: f32,
+    basis: Option<f32>,
     origin: (f32, f32),
     y: f32,
     cursor: f32,
@@ -358,6 +360,20 @@ impl Layouter<'_> {
         self.wrapped_flow(id, place, (width, high), origin, basis)
     }
 
+    fn line_limit(&self, id: FrameId) -> Option<u32> {
+        let mut at = Some(id);
+        for _ in 0..CLAMP_REACH {
+            let frame = self.frame(at?);
+            if frame.style.line_clamp.is_some() {
+                return frame.style.line_clamp.filter(|_| frame.style.clips());
+            }
+            at = frame
+                .parent
+                .filter(|_| frame.is_container() && !frame.style.is_out_of_flow());
+        }
+        None
+    }
+
     fn wrapped_flow(
         &mut self,
         id: FrameId,
@@ -379,6 +395,7 @@ impl Layouter<'_> {
             left,
             width,
             wrap,
+            basis,
             origin,
             y: top,
             cursor: indent,
@@ -401,9 +418,8 @@ impl Layouter<'_> {
         }
         self.settle_waiting(&mut flow);
         let mut bottom = flow.y;
-        if let Some(limit) = self.frame(id).style.line_clamp
+        if let Some(limit) = self.line_limit(id)
             && flow.lines.len() > limit as usize
-            && self.frame(id).style.clips()
         {
             flow.lines.truncate(limit as usize);
             if let Some(last) = flow.lines.last_mut() {
@@ -647,7 +663,7 @@ impl Layouter<'_> {
         if !self.frame(child).is_floating() {
             return;
         }
-        self.size_float(child, flow.width);
+        self.size_float(child, flow.width, flow.basis);
         let (l, r) = self.limits(flow, flow.y);
         let width = self.frame(child).width + self.side_margins(child, flow.width);
         match flow.solid && flow.cursor + width > r - l {

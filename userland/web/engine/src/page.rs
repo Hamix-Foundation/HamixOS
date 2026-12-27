@@ -1,5 +1,5 @@
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -9,7 +9,7 @@ use hximage::Bitmap;
 use hxweb_wire::{Destination, Drawn, Failure, Hardware, Reply, Request, Response, Url};
 use nook_scene::{Matrix, Scene, Typefaces};
 
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls::{self, ControlKind};
 use crate::css::{
     Cascade, ContentPart, ElementState, Keyframe, Medium, Position, Scopes, Sheet, Size, StyleStore, Stylesheet,
@@ -25,6 +25,7 @@ use crate::motion::{Fresh, Happening, Motions, Slot as Place, Spot, Timing};
 use crate::paint::{Canvas, Focus, Painted, matrix_of};
 use crate::pictures::{self, Pictures};
 use crate::resources::{self, Artwork, Resources, Slot};
+use crate::script::natives::Asked;
 use crate::script::{Machine, Web, policy::Policy};
 use crate::svg::Looks;
 use crate::tab::Work;
@@ -111,6 +112,7 @@ pub struct Home {
     pub inherited: Option<Policy>,
     pub able: Rc<Cell<Option<Hardware>>>,
     pub paints: Rc<Cell<bool>>,
+    pub is_hidden: Rc<Cell<bool>>,
     pub used: Rc<Cell<bool>>,
 }
 
@@ -130,13 +132,14 @@ impl Home {
             inherited: None,
             able: Rc::default(),
             paints: Rc::default(),
+            is_hidden: Rc::default(),
             used: Rc::default(),
         }
     }
 }
 
-pub type Blobs = Rc<RefCell<HashMap<String, BlobData>>>;
-pub type Storage = Rc<RefCell<HashMap<String, BTreeMap<String, String>>>>;
+pub type Blobs = Rc<RefCell<QuickMap<String, BlobData>>>;
+pub type Storage = Rc<RefCell<QuickMap<String, BTreeMap<String, String>>>>;
 
 pub struct Page {
     pub url: Url,
@@ -149,33 +152,33 @@ pub struct Page {
     pub frames: Vec<Frame>,
     pub done: u32,
     pub total: u32,
-    fonts: Rc<Fonts>,
+    pub fonts: Rc<Fonts>,
     motions: Motions,
     clock: Instant,
-    sprites: HashSet<Rc<str>>,
+    sprites: QuickSet<Rc<str>>,
     pub looks: Looks,
     is_unpainted: bool,
     sheets: Vec<Style>,
     default: Rc<Stylesheet>,
     cascade: Option<Rc<Scopes>>,
-    built: HashMap<SheetList, Rc<Cascade>>,
-    adopted: HashMap<NodeId, Vec<u32>>,
+    built: QuickMap<SheetList, Rc<Cascade>>,
+    adopted: QuickMap<NodeId, Vec<u32>>,
     constructed: Vec<Rc<Stylesheet>>,
-    parsed: HashMap<String, Rc<Stylesheet>>,
+    parsed: QuickMap<String, Rc<Stylesheet>>,
     pictures: Pictures,
-    wanted: HashMap<u32, Wanted>,
+    wanted: QuickMap<u32, Wanted>,
     queue: Vec<Request>,
     sheet_version: u64,
     store: StyleStore,
     laid_version: u64,
     is_measured: bool,
-    places: OnceCell<HashMap<NodeId, Bounds>>,
+    places: OnceCell<QuickMap<NodeId, Bounds>>,
     pub home: Home,
     pub cookies: BTreeMap<String, String>,
     pub new_cookies: Vec<String>,
-    pub embeds: HashMap<NodeId, u32>,
+    pub embeds: QuickMap<NodeId, u32>,
     pub job: Option<WorkerJob>,
-    pub imports: HashMap<String, Option<String>>,
+    pub imports: QuickMap<String, Option<String>>,
     pub missing: Option<Url>,
     pub early_mail: Vec<(u32, String)>,
     pub web: Option<Box<Web>>,
@@ -218,18 +221,18 @@ impl Page {
             fonts: Rc::new(Fonts::new(fonts)),
             motions: Motions::default(),
             clock: Instant::now(),
-            sprites: HashSet::new(),
+            sprites: QuickSet::default(),
             looks: Looks::default(),
             is_unpainted: false,
             sheets: Vec::new(),
             default: Rc::new(parse_stylesheet(DEFAULT_SHEET, &|_| None)),
             cascade: None,
-            built: HashMap::new(),
-            adopted: HashMap::new(),
+            built: QuickMap::default(),
+            adopted: QuickMap::default(),
             constructed: Vec::new(),
-            parsed: HashMap::new(),
+            parsed: QuickMap::default(),
             pictures: Pictures::default(),
-            wanted: HashMap::new(),
+            wanted: QuickMap::default(),
             queue: Vec::new(),
             sheet_version: u64::MAX,
             store: StyleStore::default(),
@@ -239,9 +242,9 @@ impl Page {
             home: Home::new(),
             cookies: BTreeMap::new(),
             new_cookies: Vec::new(),
-            embeds: HashMap::new(),
+            embeds: QuickMap::default(),
             job: None,
-            imports: HashMap::new(),
+            imports: QuickMap::default(),
             missing: None,
             early_mail: Vec::new(),
             web: None,
@@ -307,12 +310,13 @@ impl Page {
         self.ask(Destination::Script, url, Wanted::Script(node));
     }
 
-    pub fn ask_data(&mut self, url: &str, method: String, headers: Vec<(String, String)>, body: Vec<u8>) -> u32 {
+    pub fn ask_data(&mut self, url: &str, asked: Asked) -> u32 {
         let id = next_number();
         let mut request = Request::get(id, Destination::Data, url.into(), Some(self.url.to_string()));
-        request.method = method;
-        request.headers = headers;
-        request.body = body;
+        request.method = asked.method;
+        request.headers = asked.headers;
+        request.body = asked.body;
+        request.fresh = asked.fresh;
         self.wanted.insert(id, Wanted::Data);
         self.queue.push(request);
         id
@@ -610,7 +614,7 @@ impl Page {
                 self.document.restyle();
             }
             (Wanted::Sprite(address), Some(response)) => {
-                if let Slot::Ready(loaded) = resources::load(response.body)
+                if let Slot::Ready(loaded) = resources::load(response.body, true)
                     && let Artwork::Vector(sprite) = loaded.artwork
                 {
                     self.document.add_sprite(address, &sprite);
@@ -622,14 +626,24 @@ impl Page {
                 return false;
             }
             (Wanted::Image(url), response) => {
-                self.resources
-                    .settle(&url, response.map_or(Slot::Failed, |r| resources::load(r.body)));
+                let slot = response.map_or(Slot::Failed, |r| {
+                    let is_readable = self.may_read(&r);
+                    resources::load(r.body, is_readable)
+                });
+                self.resources.settle(&url, slot);
                 let is_resized = self.is_resized_by(&url);
                 self.image_settled(&url);
                 return is_resized;
             }
         }
         true
+    }
+
+    fn may_read(&self, response: &Response) -> bool {
+        let own = self.url.origin();
+        let allowed = response.header("access-control-allow-origin").map(str::trim);
+        let is_own = Url::parse(&response.url).is_some_and(|u| u.origin() == own);
+        is_own && !self.home.is_opaque || allowed.is_some_and(|o| o == "*" || o == own.to_string())
     }
 
     fn is_resized_by(&self, url: &Rc<str>) -> bool {
@@ -955,7 +969,7 @@ impl Page {
     }
 
     fn restyle(&mut self, fresh: &[Fresh]) {
-        let by_spot: HashMap<Spot, &Fresh> = fresh.iter().map(|f| (f.spot, f)).collect();
+        let by_spot: QuickMap<Spot, &Fresh> = fresh.iter().map(|f| (f.spot, f)).collect();
         for frame in &mut self.frames {
             let spot = frame.node.zip(frame.slot);
             if let Some(own) = spot.and_then(|s| by_spot.get(&s)) {
@@ -976,7 +990,7 @@ impl Page {
 
     fn tint(&mut self, own: &Fresh) {
         let (old, new) = (&own.old, &own.style);
-        let mut known: HashMap<*const crate::css::Style, Rc<crate::css::Style>> = HashMap::new();
+        let mut known: QuickMap<*const crate::css::Style, Rc<crate::css::Style>> = QuickMap::default();
         let mut tinted = |style: &Rc<crate::css::Style>| {
             let is_same = style.color != old.color && style.visibility != old.visibility;
             if is_same || Rc::ptr_eq(style, new) {
@@ -1126,7 +1140,7 @@ impl Page {
 
     pub fn bounds(&self, node: NodeId) -> Option<Bounds> {
         let places = self.places.get_or_init(|| {
-            let mut places: HashMap<NodeId, Bounds> = HashMap::new();
+            let mut places: QuickMap<NodeId, Bounds> = QuickMap::default();
             let moves: Vec<Option<Matrix>> = self.frames.iter().map(matrix_of).collect();
             let has_moves = moves.iter().any(Option::is_some);
             for frame in self.frames.iter().filter(|f| !f.anonymous) {

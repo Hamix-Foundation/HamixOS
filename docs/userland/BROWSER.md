@@ -30,7 +30,11 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 | `nook-media` (лише Linux) | відео й звук через FFmpeg (LGPL), VA-API або процесор | seccomp і Landlock: без мережі й запису файлів |
 | `nook-gpu` (лише Linux) | WebGL через `wgpu` (Vulkan або OpenGL) | seccomp і Landlock: без мережі й запису файлів |
 
-`cargo xtask nook-web` поки що тримає рушій сторінки й мережу потоками одного процесу без пісочниці: він потрібен для розробки.
+На Linux (`cargo xtask nook-web`) поділ такий самий: вікно запускає себе ще раз у ролі сторінки або мережі, а `nook-confine`
+(`userland/web/confine`) обмежує пам'ять процесу, ховає файли через Landlock і дозволяє лише потрібні системні виклики через seccomp.
+
+Рушій не малює, доки попередній кадр не показано: `nook-gpu`, `nook-media` і вікно відповідають `Painted`. Прихована вкладка
+отримує `Visible(false)` і зупиняє `requestAnimationFrame` та анімації.
 
 Процес сторінки не має ні файлів, ні мережі, ні екрана. Він просить `nook-fetch` завантажити адресу, а `nook-browser`
 віддає сцену (прямокутники, текст, малюнки), яку той перевіряє під час читання.
@@ -53,8 +57,9 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 | `hxinflate` | `userland/inflate` | `gzip`, `deflate`, `zlib` |
 | `hxbrotli` | `userland/brotli` | `br` |
 | `hxgl` | `userland/web/gl` | WebGL 1 |
+| `nook-confine` | `userland/web/confine` | пісочниця процесів браузера на Linux |
 | `hximage` | `userland/image` | PNG, JPEG, GIF, WebP |
-| `hxfetch` | `userland/web/fetch` | HTTP/1.1, перенаправлення, cookies, кеш, правила походження |
+| `hxfetch` | `userland/web/fetch` | HTTP/1.1, перенаправлення, cookies, кеш, правила походження, черга запитів (`pool.rs`) |
 | `hxweb` | `userland/web/engine` | HTML, CSS, розкладка, SVG, форми, прив'язки DOM |
 | `hxjs` | `userland/js` | JavaScript: байткод-машина без JIT |
 | `nook-scene` | `userland/nook/scene` | сцена і її малювання |
@@ -72,7 +77,14 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 - є GPU: шейдери перекладаються на WGSL, а список дій малює `nook-gpu`;
 - GPU немає або `nook-gpu` впав: той самий список малює власний растеризатор на процесорі (згладжування 4×). Так працює HamixOS.
 
-Цикл шейдера, що не закінчується, зупиняється. Немає WebGL 2, framebuffer'ів, кубічних текстур, текстур із `<img>` і `canvas` 2D.
+Цикл шейдера, що не закінчується, зупиняється. Текстури бувають плоскі й кубічні; джерело — байти, `<img>`,
+`canvas` або `ImageBitmap`. Mip-рівні рахує `nook-gpu` з нульового рівня, надіслані сторінкою рівні не беруться; растеризатор
+на процесорі їх не використовує. Немає WebGL 2, framebuffer'ів, `readPixels` і текстур із `<video>`.
+
+## Canvas 2D
+
+`easel.rs` малює на процесорі: шляхи, градієнти, візерунки, тіні, режими змішування, текст, малюнки, `ImageData`,
+`OffscreenCanvas`. Полотно, на яке потрапив малюнок іншого сайту без дозволу CORS, не віддає пікселі скрипту.
 
 ## JavaScript
 
@@ -81,8 +93,9 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 `history`, Web Animations, Worker, `crypto.subtle`, Media Source Extensions, WebGL 1.
 Прив'язки: нативна частина — `script/natives.rs` і `script/nodes.rs`, решта — `script/dom.js`.
 
-Стилі перераховуються лише в гілках документа, яких стосується зміна (`css/restyle.rs`). Правила з `:has` можуть
-спричинити повний перерахунок.
+Стилі перераховуються лише в гілках документа, яких стосується зміна (`css/restyle.rs`). Для правил з `:has`
+рушій пам'ятає, які елементи їм відповідали, і перераховує гілку лише тоді, коли відповідь змінилася. Зміна наведення чи
+фокуса, від якої залежить `:has`, досі перераховує всю сторінку. Розкладка завжди повна.
 
 Один скрипт або обробник має 6 секунд, після чого його зупинено. Обмежено також глибину викликів, кількість об'єктів,
 вузлів і таймерів та кроки регулярних виразів.
@@ -99,7 +112,7 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 ## Чого ще немає
 
 - Мережа: HTTP/2, `WebSocket`; cookies і `localStorage` зникають із закриттям вкладки.
-- Малюнки й медіа: AVIF, `canvas` 2D; у HamixOS ще немає відео й звуку.
+- Малюнки й медіа: AVIF; у HamixOS ще немає відео й звуку.
 - Скрипти: WebAssembly, `indexedDB`.
 - Вигляд: кернінг; системні шрифти мають лише латиницю, грецьку й кирилицю.
 - Програма: виділення тексту, завантаження файлів, закладки. `history.back()` зі скрипта ходить лише в межах сторінки.

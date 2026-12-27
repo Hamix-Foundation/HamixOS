@@ -562,6 +562,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-confine"
+version = "0.1.0"
+
+[[package]]
 name = "nook-dialog"
 version = "0.1.0"
 dependencies = [
@@ -661,6 +665,7 @@ dependencies = [
  "hxweb",
  "hxweb-wire",
  "nook-browser-core",
+ "nook-confine",
  "nook-scene",
 ]
 

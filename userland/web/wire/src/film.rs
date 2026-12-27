@@ -97,6 +97,9 @@ pub enum Notice {
     Painter {
         works: bool,
     },
+    Painted {
+        film: u32,
+    },
     Known {
         film: u32,
         length: u32,
@@ -302,6 +305,10 @@ impl Notice {
                 w.byte(7);
                 w.flag(*works);
             }
+            Self::Painted { film } => {
+                w.byte(8);
+                w.number(*film);
+            }
             Self::Known {
                 film,
                 length,
@@ -411,6 +418,7 @@ impl Notice {
                 }
             }
             7 => Self::Painter { works: r.flag()? },
+            8 => Self::Painted { film: r.number()? },
             _ => return None,
         })
     }

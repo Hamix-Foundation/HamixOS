@@ -1,189 +1,145 @@
-use std::fs::File;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::process::{Child, Command as Program, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
-use hxfetch::Fetcher;
-use hxtls::TrustStore;
-use hxweb::{STACK_SIZE, Tab};
-use hxweb_wire::{Command, Notice, Order, Pointer, Reply, Report, Request};
+use hxweb_wire::{Command, Notice, Order, Report};
 use nook_browser_core::Link;
-use nook_scene::Typefaces;
 
 use crate::Event;
+use crate::pipes::{read_all, widen, write_all};
 use crate::player::{self, Helper, Player};
+use crate::roles::{OWN_PROGRAM, PAGE};
 
-const WORKERS: usize = 8;
-const IDLE: Duration = Duration::from_secs(3600);
-const ROOTS: &str = include_str!("../../../userland/web/roots/cert.pem");
-
-enum Input {
-    Command(Command),
-    Reply(Reply),
-    Close,
+#[derive(Default)]
+struct Crew {
+    player: Option<Player>,
+    painter: Option<Player>,
+    films: HashSet<u32>,
 }
 
 pub struct Engine {
-    input: Sender<Input>,
+    child: Child,
+    commands: Sender<Command>,
     reports: Arc<Mutex<Vec<Report>>>,
-    thread: std::thread::JoinHandle<()>,
-    player: Mutex<Option<Player>>,
-    painter: Mutex<Option<Player>>,
+    is_closed: Arc<AtomicBool>,
+    crew: RefCell<Crew>,
     events: Sender<Event>,
 }
 
-fn is_superseded(input: &Input, next: Option<&Input>) -> bool {
-    use Command::{Pointer as Point, Resize, Scrolled};
-    const MOVE: Pointer = Pointer::Move;
-    match (input, next) {
-        (Input::Command(first), Some(Input::Command(second))) => matches!(
-            (first, second),
-            (Resize { .. }, Resize { .. })
-                | (Scrolled { .. }, Scrolled { .. })
-                | (Point { action: MOVE, .. }, Point { action: MOVE, .. })
-        ),
-        _ => false,
-    }
-}
-
-fn serve(
-    faces: &'static Typefaces<'static>,
-    inputs: &Receiver<Input>,
-    jobs: &Sender<Request>,
-    shown: &impl Fn(Vec<Report>) -> bool,
-) {
-    let mut tab = Tab::new(faces, Instant::now());
-    if let Some(hard) = player::hardware() {
-        tab.command(Command::Film(Notice::Able { hard }));
-    }
-    loop {
-        let wait = tab
-            .deadline()
-            .map_or(IDLE, |d| d.saturating_duration_since(Instant::now()));
-        let first = match inputs.recv_timeout(wait) {
-            Ok(input) => Some(input),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        let mut pending = first.into_iter().chain(inputs.try_iter()).peekable();
-        while let Some(input) = pending.next() {
-            match input {
-                input if is_superseded(&input, pending.peek()) => {}
-                Input::Command(command) => tab.command(command),
-                Input::Reply(reply) => tab.reply(reply),
-                Input::Close => return,
-            }
-        }
-        tab.advance(Instant::now());
-        if tab.take_requests().into_iter().any(|r| jobs.send(r).is_err()) || !shown(tab.take_reports()) {
-            return;
-        }
-    }
-}
-
 impl Engine {
-    pub fn start(faces: fn() -> Option<&'static Typefaces<'static>>, events: Sender<Event>) -> io::Result<Self> {
-        let fetcher = Fetcher::new(TrustStore::from_pem(ROOTS), Box::new(File::open("/dev/urandom")?));
-        let fetcher = Arc::new(fetcher);
-        let (input, inputs) = mpsc::channel();
-        let (jobs, queue) = mpsc::channel::<Request>();
-        let queue = Arc::new(Mutex::new(queue));
-        for _ in 0..WORKERS {
-            let (fetcher, queue, replies) = (fetcher.clone(), queue.clone(), input.clone());
-            std::thread::spawn(move || {
-                loop {
-                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    let Ok(request) = next else {
-                        return;
-                    };
-                    if replies.send(Input::Reply(fetcher.fetch(&request))).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
+    pub fn start(events: Sender<Event>) -> io::Result<Self> {
+        let broken = || io::Error::from(io::ErrorKind::BrokenPipe);
+        let mut child = Program::new(OWN_PROGRAM)
+            .arg(PAGE)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take().ok_or_else(broken)?;
+        let output = child.stdout.take().ok_or_else(broken)?;
+        widen(&output);
+        let (commands, waiting) = mpsc::channel();
         let reports = Arc::new(Mutex::new(Vec::new()));
-        let own_events = events.clone();
-        let filled = reports.clone();
-        let work = move || {
-            let shown = |new: Vec<Report>| {
-                if new.is_empty() {
-                    return true;
-                }
-                filled.lock().unwrap_or_else(PoisonError::into_inner).extend(new);
-                events.send(Event::Page).is_ok()
-            };
-            if let Some(faces) = faces() {
-                serve(faces, &inputs, &jobs, &shown);
+        let is_closed = Arc::new(AtomicBool::new(false));
+        let (filled, closed, waker) = (reports.clone(), is_closed.clone(), events.clone());
+        std::thread::Builder::new().spawn(move || write_all(input, &waiting, Command::encode))?;
+        std::thread::Builder::new().spawn(move || {
+            read_all(output, Report::decode, |report| {
+                filled.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+                waker.send(Event::Page).is_ok()
+            });
+            closed.store(true, Ordering::Release);
+            let _ = waker.send(Event::Page);
+        })?;
+        let able = commands.clone();
+        std::thread::Builder::new().spawn(move || {
+            if let Some(hard) = player::hardware() {
+                let _ = able.send(Command::Film(Notice::Able { hard }));
             }
-            let _ = events.send(Event::Page);
-        };
-        let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(work)?;
+        })?;
         Ok(Self {
-            input,
+            child,
+            commands,
             reports,
-            thread,
-            player: Mutex::default(),
-            painter: Mutex::default(),
-            events: own_events,
+            is_closed,
+            crew: RefCell::default(),
+            events,
         })
+    }
+
+    fn paint(&self, order: Order) {
+        let crew = &mut self.crew.borrow_mut();
+        if crew.painter.is_none() {
+            crew.painter = Player::start(Helper::Gpu, self.events.clone()).ok();
+        }
+        match &crew.painter {
+            Some(painter) => painter.play(order),
+            None => self.send(Command::Film(Notice::Painter { works: false })),
+        }
     }
 }
 
 impl Link for Engine {
     fn send(&self, command: Command) {
-        let _ = self.input.send(Input::Command(command));
+        let _ = self.commands.send(command);
     }
 
     fn take_reports(&self) -> (Vec<Report>, bool) {
+        let is_closed = self.is_closed.load(Ordering::Acquire);
         let mut reports = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
-        (std::mem::take(&mut reports), self.thread.is_finished())
+        (std::mem::take(&mut reports), is_closed)
     }
 
     fn play(&self, order: Order) {
-        if let Order::Render { .. } | Order::Close { .. } = order {
-            let mut painter = self.painter.lock().unwrap_or_else(PoisonError::into_inner);
-            let is_render = matches!(order, Order::Render { .. });
-            if painter.is_none() && is_render {
-                *painter = Player::start(Helper::Gpu, self.events.clone());
+        if let Order::Render { .. } = order {
+            return self.paint(order);
+        }
+        let crew = &mut self.crew.borrow_mut();
+        match order {
+            Order::Open { film, .. } => {
+                crew.films.insert(film);
+                if crew.player.is_none() {
+                    crew.player = Player::start(Helper::Media, self.events.clone()).ok();
+                }
             }
-            if painter.as_ref().is_none_or(|p| p.play(&order).is_err()) {
-                *painter = None;
-            }
-            if is_render {
-                if painter.is_none() {
-                    self.send(Command::Film(Notice::Painter { works: false }));
+            Order::Close { film } if !crew.films.remove(&film) => {
+                if let Some(painter) = &crew.painter {
+                    painter.play(order);
                 }
                 return;
             }
+            _ => {}
         }
-        let mut player = self.player.lock().unwrap_or_else(PoisonError::into_inner);
-        if player.is_none() && matches!(order, Order::Open { .. }) {
-            *player = Player::start(Helper::Media, self.events.clone());
-        }
-        let is_lost = player.as_ref().is_none_or(|p| p.play(&order).is_err());
-        if is_lost {
-            *player = None;
-            if let Order::Open { film, .. } | Order::Play { film } | Order::Feed { film, .. } = order {
-                self.send(Command::Film(Notice::Failed { film }));
-            }
+        match (&crew.player, order) {
+            (Some(player), order) => player.play(order),
+            (None, Order::Open { film, .. }) => self.send(Command::Film(Notice::Failed { film })),
+            (None, _) => {}
         }
     }
 
     fn take_notices(&self) -> Vec<Notice> {
-        let of = |helper: &Mutex<Option<Player>>| {
-            let helper = helper.lock().unwrap_or_else(PoisonError::into_inner);
-            helper.as_ref().map(Player::take_notices).unwrap_or_default()
-        };
-        let mut notices = of(&self.player);
-        notices.extend(of(&self.painter));
+        let crew = &mut self.crew.borrow_mut();
+        let mut notices = Vec::new();
+        for player in crew.player.iter().chain(&crew.painter) {
+            notices.extend(player.take_notices());
+        }
+        if crew.player.take_if(|p| p.is_lost()).is_some() {
+            notices.extend(crew.films.drain().map(|film| Notice::Failed { film }));
+        }
+        if crew.painter.take_if(|p| p.is_lost()).is_some() {
+            notices.push(Notice::Painter { works: false });
+        }
         notices
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.input.send(Input::Close);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

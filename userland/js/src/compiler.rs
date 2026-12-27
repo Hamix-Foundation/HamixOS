@@ -1384,7 +1384,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn object(&mut self, items: &'a [Property]) -> Result<()> {
-        self.emit(Op::NewObject);
+        self.emit(Op::NewObject(items.len() as u32));
         for item in items {
             match item {
                 Property::Pair(Key::Name(name), value, role @ (Role::Value | Role::Method)) => {
@@ -1420,6 +1420,23 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
+    }
+
+    fn yield_each(&mut self) {
+        let walker = self.local();
+        self.local();
+        self.emit(Op::IterateAsync);
+        self.emit(Op::PopLocal(walker + 1));
+        self.emit(Op::PopLocal(walker));
+        let top = self.here();
+        self.emit(Op::IterCallNext(walker));
+        self.emit(Op::Await);
+        let end = self.emit(Op::IterResult(0));
+        self.emit(Op::Yield);
+        self.emit(Op::Pop);
+        self.emit(Op::Jump(top));
+        self.patch(end);
+        self.emit(Op::Undefined);
     }
 
     fn logical(&mut self, operator: Logical, left: &'a Expr, right: &'a Expr) -> Result<()> {
@@ -1597,11 +1614,17 @@ impl<'a> Compiler<'a> {
                     Some(value) => self.expr(value)?,
                     None => drop(self.emit(Op::Undefined)),
                 }
-                if *delegates {
+                let is_async = self.state().is_async;
+                if *delegates && is_async {
+                    self.yield_each();
+                } else if *delegates {
                     self.emit(Op::Iterate);
                     self.emit(Op::Undefined);
                     self.emit(Op::YieldAll);
                 } else {
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::Yield);
                 }
             }

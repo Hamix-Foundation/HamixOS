@@ -391,6 +391,8 @@ void film_speaker_prepare(void)
     loop = pa_threaded_mainloop_new();
     context = loop ? pa_context_new(pa_threaded_mainloop_get_api(loop), "Nook Browser") : NULL;
     if (!context || pa_threaded_mainloop_start(loop) < 0) {
+        if (context)
+            pa_context_unref(context);
         context = NULL;
         return;
     }
@@ -402,9 +404,11 @@ void film_speaker_prepare(void)
         if (is_fine)
             pa_threaded_mainloop_wait(loop);
     }
-    pa_threaded_mainloop_unlock(loop);
-    if (!is_fine)
+    if (!is_fine) {
+        pa_context_unref(context);
         context = NULL;
+    }
+    pa_threaded_mainloop_unlock(loop);
 }
 
 void film_speaker_close(void *speaker)

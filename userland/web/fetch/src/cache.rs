@@ -52,7 +52,7 @@ impl Cache {
         let Some(age) = lifetime(response) else {
             return;
         };
-        if response.status != 200 || size > MAX_ENTRY || (varies && response.header("set-cookie").is_some()) {
+        if response.status != 200 || size > MAX_ENTRY || varies {
             return;
         }
         self.clock += 1;

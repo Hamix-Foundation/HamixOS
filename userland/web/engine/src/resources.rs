@@ -1,8 +1,8 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use hxweb_wire::Url;
 
+use crate::atom::QuickMap;
 use crate::css::Medium;
 use crate::dom::{Document, NodeId};
 use crate::html;
@@ -21,6 +21,7 @@ pub struct Loaded {
     pub artwork: Artwork,
     pub width: f32,
     pub height: f32,
+    pub is_readable: bool,
 }
 
 pub enum Slot {
@@ -33,7 +34,7 @@ pub struct Resources {
     pub base: Url,
     pub reels: Reels,
     pub surfaces: Surfaces,
-    images: HashMap<Rc<str>, Slot>,
+    images: QuickMap<Rc<str>, Slot>,
 }
 
 pub fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
@@ -92,12 +93,13 @@ pub fn decode_base64(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn load(bytes: Vec<u8>) -> Slot {
+pub fn load(bytes: Vec<u8>, is_readable: bool) -> Slot {
     if let Ok((width, height)) = hximage::size(&bytes) {
         return Slot::Ready(Loaded {
             artwork: Artwork::Encoded(bytes),
             width: width as f32,
             height: height as f32,
+            is_readable,
         });
     }
     let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
@@ -112,6 +114,7 @@ pub fn load(bytes: Vec<u8>) -> Slot {
     Slot::Ready(Loaded {
         width: width.unwrap_or(300.0),
         height: height.unwrap_or(150.0),
+        is_readable,
         artwork: Artwork::Vector(Box::new(document)),
     })
 }
@@ -122,7 +125,7 @@ impl Resources {
             base,
             reels: Reels::default(),
             surfaces: Surfaces::default(),
-            images: HashMap::new(),
+            images: QuickMap::default(),
         }
     }
 
@@ -156,7 +159,7 @@ impl Resources {
             return false;
         }
         if url.starts_with("data:") {
-            let slot = decode_data_url(url).map_or(Slot::Failed, |(_, bytes)| load(bytes));
+            let slot = decode_data_url(url).map_or(Slot::Failed, |(_, bytes)| load(bytes, true));
             self.images.insert(url.clone(), slot);
             return false;
         }

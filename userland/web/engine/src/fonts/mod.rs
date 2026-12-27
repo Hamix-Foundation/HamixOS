@@ -7,7 +7,6 @@ mod tests;
 mod variation;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -15,7 +14,7 @@ use hxdraw::ImageMut;
 use hxweb_wire::Drawn;
 use nook_scene::{FontStyle, Sketch, Sketches, TextRun, Typefaces};
 
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickMap};
 use crate::css::{FaceRule, Style};
 use sfnt::Font;
 
@@ -56,7 +55,7 @@ struct Face {
     parts: Vec<Part>,
     wanted: [([u8; 4], f32); 2],
     ascii: [f32; ASCII],
-    others: HashMap<char, f32>,
+    others: QuickMap<char, f32>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -70,9 +69,9 @@ struct FaceKey {
 #[derive(Default)]
 struct Web {
     rules: Vec<FaceRule>,
-    sources: HashMap<Rc<str>, Source>,
-    keys: HashMap<FaceKey, u32>,
-    faces: HashMap<u32, Face>,
+    sources: QuickMap<Rc<str>, Source>,
+    keys: QuickMap<FaceKey, u32>,
+    faces: QuickMap<u32, Face>,
     asked: Vec<Rc<str>>,
     sketches: Sketches,
     fresh: Vec<(u32, char)>,
@@ -130,7 +129,7 @@ impl Web {
             parts: parts.collect(),
             wanted,
             ascii: [UNKNOWN; ASCII],
-            others: HashMap::new(),
+            others: QuickMap::default(),
         };
         let id = LAST_FACE.fetch_add(1, Ordering::Relaxed) + 1;
         self.faces.insert(id, face);

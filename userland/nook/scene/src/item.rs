@@ -184,7 +184,7 @@ pub enum Item {
         corners: Radii,
         image: u32,
     },
-    PushClip(Rect),
+    PushClip(Rect, Radii),
     PushLayer(Layer),
     PushGroup(Box<Group>),
     Pop,
@@ -301,12 +301,12 @@ impl Item {
                 (run.width + 2.0 * run.size + 1.0) as u32,
                 (2.5 * run.size + 1.0) as u32,
             )),
-            Self::PushClip(_) | Self::PushLayer(_) | Self::PushGroup(_) | Self::Pop => None,
+            Self::PushClip(..) | Self::PushLayer(_) | Self::PushGroup(_) | Self::Pop => None,
         }
     }
 
     pub const fn is_push(&self) -> bool {
-        matches!(self, Self::PushClip(_) | Self::PushLayer(_) | Self::PushGroup(_))
+        matches!(self, Self::PushClip(..) | Self::PushLayer(_) | Self::PushGroup(_))
     }
 
     fn write(&self, w: &mut Writer) {
@@ -384,9 +384,10 @@ impl Item {
                 write_corners(w, corners);
                 w.number(*image);
             }
-            Self::PushClip(area) => {
+            Self::PushClip(area, corners) => {
                 w.byte(6);
                 w.rect(*area);
+                write_corners(w, corners);
             }
             Self::PushLayer(Layer::Fixed) => w.byte(7),
             Self::PushLayer(Layer::Sticky { top, from, limit }) => {
@@ -489,7 +490,7 @@ impl Item {
                 corners: corners(r)?,
                 image: r.number()?,
             },
-            6 => Self::PushClip(r.rect()?),
+            6 => Self::PushClip(r.rect()?, corners(r)?),
             7 => Self::PushLayer(Layer::Fixed),
             8 => Self::PushLayer(Layer::Sticky {
                 top: r.coordinate()?,

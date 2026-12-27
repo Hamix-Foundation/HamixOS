@@ -10,7 +10,7 @@ mod parser;
 mod soft;
 mod wgsl;
 
-pub use acts::{Act, Area, Blend, Code, Look, Stream, decode, encode};
+pub use acts::{Act, Area, Blend, Code, Look, Mips, Stream, decode, encode};
 pub use context::{Answer, Context, Data, Shown};
 pub use soft::Picture;
 

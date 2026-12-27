@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
+use hxdraw::{Damage, Image, ImageMut, Rect};
 use wayland_wire::{Args, HEADER_BYTES, Message, Writer, header};
 
 use crate::Event;
+use crate::memory::Mapping;
 use crate::socket::send_with_descriptor;
 
 const DISPLAY: u32 = 1;
@@ -39,6 +41,7 @@ enum Object {
     Buffer,
     Ready,
     Pool,
+    Frame,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,13 +71,14 @@ pub enum Input {
 struct Buffer {
     id: u32,
     is_busy: bool,
+    stale: Damage,
 }
 
 struct Pool {
-    file: File,
+    memory: Mapping,
     size: (u32, u32),
     buffers: [Buffer; BUFFERS],
-    bytes: Vec<u8>,
+    pending: Damage,
 }
 
 pub struct Display {
@@ -82,6 +86,7 @@ pub struct Display {
     writer: Writer,
     objects: HashMap<u32, Object>,
     next: u32,
+    unused: Vec<u32>,
     pool: Option<Pool>,
     serial: u32,
     pointer_serial: u32,
@@ -89,6 +94,7 @@ pub struct Display {
     wanted: (u32, u32),
     title: String,
     is_ready: bool,
+    asked: Option<Instant>,
     events: Sender<Event>,
 }
 
@@ -139,6 +145,7 @@ impl Display {
             writer: Writer::default(),
             objects: HashMap::new(),
             next: FIRST_FREE,
+            unused: Vec::new(),
             pool: None,
             serial: 0,
             pointer_serial: 0,
@@ -146,6 +153,7 @@ impl Display {
             wanted: (0, 0),
             title: String::new(),
             is_ready: false,
+            asked: None,
             events,
         };
         display.request(DISPLAY, 1).uint(REGISTRY);
@@ -160,8 +168,10 @@ impl Display {
     }
 
     fn create(&mut self, object: Object) -> u32 {
-        let id = self.next;
-        self.next += 1;
+        let id = self.unused.pop().unwrap_or_else(|| {
+            self.next += 1;
+            self.next - 1
+        });
         self.objects.insert(id, object);
         id
     }
@@ -280,7 +290,11 @@ impl Display {
         let sent = send_with_descriptor(&self.socket, self.writer.bytes(), &file)?;
         self.writer.consume(sent);
         let mut buffers = <[Buffer; BUFFERS]>::default();
+        let whole = Rect::sized(size.0, size.1);
+        let mut pending = Damage::new();
+        pending.add(whole);
         for (index, buffer) in buffers.iter_mut().enumerate() {
+            buffer.stale.add(whole);
             buffer.id = self.create(Object::Buffer);
             let (width, height) = (size.0 as i32, size.1 as i32);
             self.request(pool, 0)
@@ -293,17 +307,28 @@ impl Display {
         }
         self.request(pool, 1);
         Ok(Pool {
-            file,
+            memory: Mapping::new(&file, bytes / PIXEL * BUFFERS)?,
             size,
             buffers,
-            bytes: Vec::with_capacity(bytes),
+            pending,
         })
     }
 
-    pub fn show(&mut self, pixels: &[u32], size: (u32, u32)) -> io::Result<bool> {
+    pub fn can_show(&self) -> bool {
+        let has_room = self.pool.as_ref().is_none_or(|p| p.buffers.iter().any(|b| !b.is_busy));
+        self.is_ready && self.asked.is_none() && has_room
+    }
+
+    pub fn waits_for(&self) -> Option<Duration> {
+        self.asked.map(|asked| asked.elapsed())
+    }
+
+    pub fn show(&mut self, image: &Image, damage: &Damage) -> io::Result<()> {
         let Some(surface) = self.find(Object::Surface).filter(|_| self.is_ready) else {
-            return Ok(false);
+            return Ok(());
         };
+        let whole = image.bounds();
+        let size = (whole.width, whole.height);
         let mut pool = match self.pool.take() {
             Some(pool) if pool.size == size => pool,
             old => {
@@ -311,23 +336,38 @@ impl Display {
                 self.make_pool(size)?
             }
         };
+        for rect in damage.rects() {
+            pool.pending.add(*rect);
+            pool.buffers.iter_mut().for_each(|b| b.stale.add(*rect));
+        }
         let free = pool.buffers.iter().position(|b| !b.is_busy);
         if let Some(index) = free {
-            pool.bytes.clear();
-            pool.bytes.extend(pixels.iter().flat_map(|p| p.to_ne_bytes()));
-            pool.file.write_all_at(&pool.bytes, (index * pool.bytes.len()) as u64)?;
-            pool.buffers[index].is_busy = true;
-            self.request(surface, 1).uint(pool.buffers[index].id).int(0).int(0);
-            self.request(surface, 2)
-                .int(0)
-                .int(0)
-                .int(size.0 as i32)
-                .int(size.1 as i32);
+            let buffer = &mut pool.buffers[index];
+            let length = size.0 as usize * size.1 as usize;
+            let pixels = &mut pool.memory.pixels()[index * length..(index + 1) * length];
+            if let Ok(mut target) = ImageMut::new(pixels, size.0, size.1, size.0 as usize) {
+                for rect in buffer.stale.rects() {
+                    target.copy(image, *rect, rect.x, rect.y);
+                }
+            }
+            buffer.stale.clear();
+            buffer.is_busy = true;
+            self.request(surface, 1).uint(buffer.id).int(0).int(0);
+            for rect in pool.pending.rects() {
+                self.request(surface, 2)
+                    .int(rect.x)
+                    .int(rect.y)
+                    .int(rect.width as i32)
+                    .int(rect.height as i32);
+            }
+            pool.pending.clear();
+            let frame = self.create(Object::Frame);
+            self.request(surface, 3).uint(frame);
             self.request(surface, 6);
+            self.asked = Some(Instant::now());
         }
         self.pool = Some(pool);
-        self.flush()?;
-        Ok(free.is_some())
+        self.flush()
     }
 
     fn bind(&mut self, name: u32, interface: &str, version: u32) {
@@ -379,7 +419,9 @@ impl Display {
                 return Err(io::Error::other(format!("the Wayland server says: {text}")));
             }
             (DISPLAY, _, 1) => {
-                self.objects.remove(&args.uint().map_err(bad)?);
+                let id = args.uint().map_err(bad)?;
+                self.objects.remove(&id);
+                self.unused.push(id);
                 None
             }
             (REGISTRY, _, 0) => {
@@ -413,6 +455,10 @@ impl Display {
             (_, Some(Object::Buffer), 0) => {
                 let buffers = self.pool.iter_mut().flat_map(|p| &mut p.buffers);
                 buffers.filter(|b| b.id == object).for_each(|b| b.is_busy = false);
+                Some(Input::Drawn)
+            }
+            (_, Some(Object::Frame), 0) => {
+                self.asked = None;
                 Some(Input::Drawn)
             }
             (_, Some(Object::Pointer), 0) => {

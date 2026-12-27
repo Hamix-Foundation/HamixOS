@@ -518,6 +518,62 @@
       return new Promise((resolve) => resolve(f(...rest)));
     },
   });
+  const resumeGenerator = globalThis["\0resume"];
+  const generatorStates = new WeakMap();
+  const advanceGenerator = (state, mode, value) => {
+    const { resolve, reject } = state.queue[0];
+    const finish = (settle, result) => {
+      state.queue.shift();
+      settle(result);
+      if (state.queue.length) startGenerator(state);
+      else state.isRunning = false;
+    };
+    let step, result;
+    try {
+      [step, result] = resumeGenerator(state.inner, mode, value);
+    } catch (error) {
+      return finish(reject, error);
+    }
+    if (step === "yield") return finish(resolve, { value: result, done: false });
+    if (step === "return") return finish(resolve, { value: result, done: true });
+    Promise.resolve(result).then(
+      (value) => advanceGenerator(state, "next", value),
+      (error) => advanceGenerator(state, "throw", error),
+    );
+  };
+  const startGenerator = (state) => {
+    state.isRunning = true;
+    const { mode, value } = state.queue[0];
+    if (mode !== "return") return advanceGenerator(state, mode, value);
+    Promise.resolve(value).then(
+      (value) => advanceGenerator(state, "return", value),
+      (error) => advanceGenerator(state, "throw", error),
+    );
+  };
+  const askGenerator = (generator, mode, value) =>
+    new Promise((resolve, reject) => {
+      const state = generatorStates.get(generator);
+      if (!state) throw new TypeError(mode + " method called on an incompatible receiver");
+      state.queue.push({ mode, value, resolve, reject });
+      if (!state.isRunning) startGenerator(state);
+    });
+  globalThis["\0asyncGenerator"] = (inner, outer) => {
+    generatorStates.set(outer, { inner, queue: [], isRunning: false });
+  };
+  hide(globalThis["\0asyncGenerators"], {
+    next(value) {
+      return askGenerator(this, "next", value);
+    },
+    throw(error) {
+      return askGenerator(this, "throw", error);
+    },
+    return(value) {
+      return askGenerator(this, "return", value);
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+  });
   globalThis["\0asyncFromSync"] = (source) => {
     const walker = source[Symbol.iterator]();
     return {

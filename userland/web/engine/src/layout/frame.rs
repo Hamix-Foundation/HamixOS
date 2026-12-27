@@ -159,9 +159,13 @@ impl Frame {
 
     pub fn is_blank_text(&self) -> bool {
         match &self.kind {
-            Kind::Text(text) => !self.style.keeps_spaces() && text.bytes().all(|b| b.is_ascii_whitespace()),
+            Kind::Text(_) => !self.style.keeps_spaces() && self.is_only_spaces(),
             _ => false,
         }
+    }
+
+    pub fn is_only_spaces(&self) -> bool {
+        matches!(&self.kind, Kind::Text(text) if text.bytes().all(|b| b.is_ascii_whitespace()))
     }
 
     pub fn is_inline_level(&self) -> bool {

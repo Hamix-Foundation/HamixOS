@@ -1,13 +1,12 @@
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use hxtls::{Config, Session, TlsError, Transport};
 use hxweb_wire::{Failure, Url};
 
-use crate::policy::is_private;
-
 const TIMEOUT: Duration = Duration::from_secs(25);
+const PATIENCE: Duration = Duration::from_secs(8);
 
 pub type Problem = (Failure, String);
 
@@ -37,19 +36,15 @@ fn unreachable(e: &io::Error) -> Problem {
     (Failure::Unreachable, e.to_string())
 }
 
-pub fn resolve(url: &Url, public_only: bool) -> Result<Vec<SocketAddr>, Problem> {
-    let found = (url.host.as_str(), url.effective_port())
-        .to_socket_addrs()
-        .map_err(|e| (Failure::NoSuchHost, e.to_string()))?;
-    let mut addresses: Vec<SocketAddr> = found.collect();
-    if addresses.is_empty() {
-        return Err((Failure::NoSuchHost, url.host.clone()));
+fn reach(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+    let mut last = io::Error::from(io::ErrorKind::AddrNotAvailable);
+    for address in addresses {
+        match TcpStream::connect_timeout(address, PATIENCE) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => last = e,
+        }
     }
-    if public_only && addresses.iter().any(|a| is_private(a.ip())) {
-        return Err((Failure::Blocked, "a public page asked for a private address".into()));
-    }
-    addresses.sort_by_key(SocketAddr::is_ipv6);
-    Ok(addresses)
+    Err(last)
 }
 
 impl Stream {
@@ -60,7 +55,7 @@ impl Stream {
         entropy: [u8; 96],
         now: u64,
     ) -> Result<Self, Problem> {
-        let socket = TcpStream::connect(addresses).map_err(|e| unreachable(&e))?;
+        let socket = reach(addresses).map_err(|e| unreachable(&e))?;
         let _ = socket.set_nodelay(true);
         socket.set_read_timeout(Some(TIMEOUT)).map_err(|e| unreachable(&e))?;
         socket.set_write_timeout(Some(TIMEOUT)).map_err(|e| unreachable(&e))?;

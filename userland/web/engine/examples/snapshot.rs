@@ -88,6 +88,7 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
         let mut waiting = 0;
         let mut documents = Vec::new();
         let mut calm = Instant::now();
+        let mut is_scrolled = scroll == 0;
         while started.elapsed() < LONGEST && (waiting > 0 || calm.elapsed() < CALM) {
             for request in tab.take_requests() {
                 if request.destination == Destination::Document {
@@ -153,6 +154,15 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
                     Report::Finished => eprintln!("{:?} finished", started.elapsed()),
                     _ => {}
                 }
+            }
+            if !is_scrolled && calm.elapsed() > CALM / 2 {
+                is_scrolled = true;
+                calm = Instant::now();
+                eprintln!("{:?} scrolled", started.elapsed());
+                tab.command(Command::Scrolled {
+                    top: scroll,
+                    offsets: Vec::new(),
+                });
             }
             let wait = tab
                 .deadline()

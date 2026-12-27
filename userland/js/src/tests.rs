@@ -655,3 +655,55 @@ fn delegation_passes_values_errors_and_results() {
         ),
     ]);
 }
+
+#[test]
+fn a_write_after_an_inherited_read_makes_an_own_property() {
+    let source = "function f(o) { const a = o.x; o.x = 1; return a + ':' + o.x + ':' + Object.keys(o) }
+        class A { constructor() { this.y = 2 } } A.prototype.x = 5;
+        const out = [f(new A), f(new A)]; out.push(new A().y); out.join()";
+    assert_eq!(roomy(move || run(source)), "5:1:y,x,5:1:y,x,2");
+}
+
+#[test]
+fn async_generators() {
+    let source = "var out = 'pending'; const wait = (v) => new Promise((r) => r(v));
+        async function* inner() { yield wait(1); try { yield 2 } finally { log.push('closed') } }
+        async function* outer() { const got = yield 0; log.push(got); yield* inner(); const x = await wait(3); yield x; return 9 }
+        const log = [];
+        (async () => {
+            const g = outer();
+            await g.next(); log.push((await g.next('sent')).value);
+            for await (const v of g) log.push(v);
+            const early = inner(); await early.next(); await early.next();
+            log.push((await early.return(7)).value);
+            async function* failing() { yield 1; throw new Error('bad') }
+            try { for await (const v of failing()) log.push('f' + v) } catch (e) { log.push(e.message) }
+            const both = inner(); const pair = await Promise.all([both.next(), both.next()]);
+            log.push(pair.map((p) => p.value).join('+'), Object.prototype.toString.call(both));
+            out = log.join();
+        })()";
+    let wanted = "sent,1,2,closed,3,closed,7,f1,bad,1+2,[object AsyncGenerator]";
+    assert_eq!(roomy(move || run(source)), wanted);
+}
+
+#[test]
+fn properties_added_by_the_same_code() {
+    check(&[
+        (
+            "function P(a) { this.a = a; this.b = 2 } const l = []; for (let i = 0; i < 4; i++) l.push(new P(i)); l.map(p => p.a + p.b).join()",
+            "2,3,4,5",
+        ),
+        (
+            "function f(o) { o.v = 1; return o.v } const l = [f({}), f({})]; Object.defineProperty(Object.prototype, 'v', { set(x) { this.w = x }, get() { return 'got' }, configurable: true }); l.push(f({}), f(Object.freeze({}))); delete Object.prototype.v; l.push(f({}), f(Object.freeze({}))); l.join()",
+            "1,1,got,got,1,",
+        ),
+        (
+            "function r(o) { return o.missing } class A {} const l = [r(new A), r(new A)]; A.prototype.missing = 4; l.push(r(new A)); Object.prototype.other = 1; l.push(r({})); l.join()",
+            ",,4,",
+        ),
+        (
+            "typeof 'a' + typeof null + typeof (() => 1) + typeof 1n",
+            "stringobjectfunctionbigint",
+        ),
+    ]);
+}

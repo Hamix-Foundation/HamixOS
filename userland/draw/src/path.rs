@@ -13,6 +13,7 @@ const MIN_CIRCLE_POINTS: usize = 8;
 const MAX_CIRCLE_POINTS: usize = 64;
 const MAX_DASHES: usize = 10_000;
 const SMOOTH_TURN: f32 = 0.94;
+const ROW_SPARE: usize = 2;
 const MITER_REACH: f32 = 0.125;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,6 +174,10 @@ impl Path {
 
     pub fn is_empty(&self) -> bool {
         self.subpaths.iter().all(|s| s.points.len() < 2)
+    }
+
+    pub fn is_started(&self) -> bool {
+        !self.subpaths.is_empty()
     }
 
     fn last(&self) -> Option<(f32, f32)> {
@@ -412,38 +417,43 @@ impl Path {
     }
 
     pub fn rasterize(&self) -> Option<Mask> {
-        self.covered(|winding| winding.min(1.0))
+        self.covered(None, nonzero)
+    }
+
+    pub fn rasterize_within(&self, window: Rect, is_even_odd: bool) -> Option<Mask> {
+        self.covered(Some(window), if is_even_odd { even_odd } else { nonzero })
     }
 
     pub fn rasterize_even_odd(&self) -> Option<Mask> {
-        self.covered(|winding| {
-            let rest = winding - 2.0 * floor(winding / 2.0);
-            rest.min(2.0 - rest)
-        })
+        self.covered(None, even_odd)
     }
 
-    fn covered(&self, cover: impl Fn(f32) -> f32) -> Option<Mask> {
+    fn covered(&self, window: Option<Rect>, cover: fn(f32) -> f32) -> Option<Mask> {
         let (left, top, right, bottom) = self.bounds()?;
         if !(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite()) {
             return None;
         }
-        let (x0, y0) = (floor(left), floor(top));
-        let width = ceil(right) - x0 + 1.0;
-        let height = ceil(bottom) - y0 + 1.0;
+        let window = window.map(|w| (w.x as f32, w.y as f32, w.right() as f32, w.bottom() as f32));
+        let (least_x, least_y, most_x, most_y) = window.unwrap_or((left, top, right, bottom));
+        let (x0, y0) = (floor(left.max(least_x)), floor(top.max(least_y)));
+        let width = ceil(right.min(most_x)) - x0 + 1.0;
+        let height = ceil(bottom.min(most_y)) - y0 + 1.0;
         if width > MAX_MASK_EDGE || height > MAX_MASK_EDGE || width < 1.0 || height < 1.0 {
             return None;
         }
         let (w, h) = (width as usize, height as usize);
-        let mut accumulation = alloc::vec![0f32; w * h + 3];
+        let mut accumulation = alloc::vec![0f32; (w + ROW_SPARE) * h];
         for (a, b) in self.edges() {
             accumulate(&mut accumulation, w, h, (a.0 - x0, a.1 - y0), (b.0 - x0, b.1 - y0));
         }
         let mut alpha = Vec::with_capacity(w * h);
-        let mut sum = 0.0f32;
-        for a in &accumulation[..w * h] {
-            sum += a;
-            let winding = if sum < 0.0 { -sum } else { sum };
-            alpha.push((cover(winding) * 255.0 + 0.5) as u8);
+        for row in accumulation.chunks_exact(w + ROW_SPARE) {
+            let mut sum = 0.0f32;
+            alpha.extend(row[..w].iter().map(|a| {
+                sum += a;
+                let winding = if sum < 0.0 { -sum } else { sum };
+                (cover(winding) * 255.0 + 0.5) as u8
+            }));
         }
         Some(Mask {
             x: x0 as i32,
@@ -455,6 +465,15 @@ impl Path {
     }
 }
 
+fn nonzero(winding: f32) -> f32 {
+    winding.min(1.0)
+}
+
+fn even_odd(winding: f32) -> f32 {
+    let rest = winding - 2.0 * floor(winding / 2.0);
+    rest.min(2.0 - rest)
+}
+
 fn accumulate(a: &mut [f32], w: usize, h: usize, p0: (f32, f32), p1: (f32, f32)) {
     if p0.1 == p1.1 {
         return;
@@ -464,11 +483,8 @@ fn accumulate(a: &mut [f32], w: usize, h: usize, p0: (f32, f32), p1: (f32, f32))
         false => (-1.0f32, p1, p0),
     };
     let slope = (p1.0 - p0.0) / (p1.1 - p0.1);
-    let mut x = p0.0.max(0.0);
     let y_start = p0.1.max(0.0);
-    if p0.1 < 0.0 {
-        x = (p0.0 - p0.1 * slope).max(0.0);
-    }
+    let mut reached = p0.0 + (y_start - p0.1) * slope;
     let y_end = p1.1.min(h as f32);
     let first_row = y_start as usize;
     let last_row = (ceil(y_end) as usize).min(h);
@@ -479,10 +495,12 @@ fn accumulate(a: &mut [f32], w: usize, h: usize, p0: (f32, f32), p1: (f32, f32))
         if dy <= 0.0 {
             continue;
         }
-        let next = (x + slope * dy).max(0.0);
+        let from = reached;
+        reached += slope * dy;
+        let (x, next) = (from.clamp(0.0, w as f32), reached.clamp(0.0, w as f32));
         let d = dy * direction;
         let (lo, hi) = if x < next { (x, next) } else { (next, x) };
-        let line = row * w;
+        let line = row * (w + ROW_SPARE);
         let lo_floor = floor(lo);
         let lo_index = lo_floor as usize;
         let hi_ceil = ceil(hi);
@@ -512,7 +530,6 @@ fn accumulate(a: &mut [f32], w: usize, h: usize, p0: (f32, f32), p1: (f32, f32))
             }
             a[slot(hi_index)] += d * am;
         }
-        x = next;
     }
 }
 

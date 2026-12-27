@@ -213,6 +213,7 @@ impl<'a> Browser<'a> {
                 let mut tab = Tab::new(nodes, engine);
                 tab.open(url);
                 self.tabs.push(tab);
+                self.tell_visible();
                 if select || self.tabs.len() == 1 {
                     self.select(self.tabs.len() - 1);
                 }
@@ -233,12 +234,19 @@ impl<'a> Browser<'a> {
         if let Some(tab) = self.tab() {
             tab.seen = monotonic_ns();
         }
+        self.tell_visible();
         self.canvas.invalidate();
         self.stale = true;
         self.focus_page();
         self.refresh();
         if self.tab().is_some_and(|t| t.url == START) {
             self.focus_address();
+        }
+    }
+
+    fn tell_visible(&self) {
+        for (index, tab) in self.tabs.iter().enumerate() {
+            tab.send(Command::Visible(index == self.current));
         }
     }
 
@@ -468,10 +476,7 @@ impl<'a> Browser<'a> {
     fn scrolled(&mut self) {
         self.stale = true;
         if let Some(tab) = self.tab() {
-            tab.send(Command::Scrolled {
-                top: tab.top,
-                offsets: tab.offsets.iter().map(|(id, offset)| (*id, *offset)).collect(),
-            });
+            tab.tell_scroll();
         }
     }
 
@@ -657,9 +662,6 @@ impl<'a> Browser<'a> {
             }
             if index == self.current && (changes.scene || has_moved) {
                 self.stale = true;
-                if has_moved {
-                    self.scrolled();
-                }
             }
         }
         for url in to_open {

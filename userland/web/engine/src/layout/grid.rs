@@ -1,10 +1,8 @@
-use std::collections::HashSet;
-
 use super::Layouter;
 use super::flex::distribute;
 use super::frame::FrameId;
 use super::sizing::{HUGE, insets};
-use crate::atom::Atom;
+use crate::atom::{Atom, QuickSet};
 use crate::css::{Align, Breadth, GridFlow, GridLine, Size, Style, Track, TrackItem};
 
 const MAX_TRACKS: usize = 1000;
@@ -300,7 +298,7 @@ impl Layouter<'_> {
         let mut children: Vec<FrameId> = self.frame(id).children.clone();
         children.retain(|c| !self.frame(*c).style.is_out_of_flow());
         children.sort_by_key(|c| self.frame(*c).style.order);
-        let mut taken: HashSet<(usize, usize)> = HashSet::new();
+        let mut taken: QuickSet<(usize, usize)> = QuickSet::default();
         let mut items = Vec::new();
         let mut waiting = Vec::new();
         for child in children {
@@ -526,7 +524,7 @@ impl Layouter<'_> {
     }
 }
 
-fn fill(taken: &mut HashSet<(usize, usize)>, row: usize, column: usize, rows: usize, columns: usize) {
+fn fill(taken: &mut QuickSet<(usize, usize)>, row: usize, column: usize, rows: usize, columns: usize) {
     for r in row..(row + rows).min(MAX_TRACKS) {
         for c in column..(column + columns).min(MAX_TRACKS) {
             taken.insert((r, c));

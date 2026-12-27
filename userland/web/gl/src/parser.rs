@@ -45,6 +45,7 @@ fn named_type(name: &str) -> Option<Ty> {
         "mat3" => Ty::Matrix(3),
         "mat4" => Ty::Matrix(4),
         "sampler2D" => Ty::Sampler,
+        "samplerCube" => Ty::Cube,
         _ => return None,
     })
 }
@@ -97,7 +98,8 @@ fn known(name: &str, count: usize) -> Option<Known> {
         "any" => Known::Any,
         "all" => Known::All,
         "not" => Known::Not,
-        "texture2D" | "texture2DLodEXT" | "texture2DLod" => Known::Sample,
+        "texture2D" | "textureCube" => Known::Sample,
+        "texture2DLodEXT" | "texture2DLod" | "textureCubeLodEXT" | "textureCubeLod" => Known::SampleLevel,
         "dFdx" => Known::AcrossChange,
         "dFdy" => Known::AlongChange,
         "fwidth" => Known::Change,
@@ -126,6 +128,7 @@ const fn arity(own: Known) -> (usize, usize) {
         | Known::Unequal => (2, 2),
         Known::Clamp | Known::Mix | Known::Smoothstep | Known::FaceForward | Known::Refract => (3, 3),
         Known::Sample => (2, 3),
+        Known::SampleLevel => (3, 3),
         _ => (1, 1),
     }
 }
@@ -755,7 +758,9 @@ impl Parser {
             }
             Op::Same | Op::Differs => (a.ty == b.ty).then_some(Ty::Bool),
             Op::Add | Op::Sub | Op::Mul | Op::Div => match (&a.ty, &b.ty) {
-                (Ty::Bool | Ty::Bools(_) | Ty::Struct(_) | Ty::Array(..) | Ty::Sampler | Ty::Void, _) => None,
+                (Ty::Bool | Ty::Bools(_) | Ty::Struct(_) | Ty::Array(..) | Ty::Sampler | Ty::Cube | Ty::Void, _) => {
+                    None
+                }
                 (x, y) if x == y => Some(x.clone()),
                 (x, y) if y.is_scalar() && x.scalar() == *y => Some(x.clone()),
                 (x, y) if x.is_scalar() && y.scalar() == *x => Some(y.clone()),
@@ -927,7 +932,7 @@ impl Parser {
                 made.fields.len() == args.len() && made.fields.iter().zip(&args).all(|(f, a)| f.1 == a.ty)
             }
             Ty::Array(inner, count) => args.len() == *count as usize && args.iter().all(|a| a.ty == **inner),
-            Ty::Void | Ty::Sampler => false,
+            Ty::Void | Ty::Sampler | Ty::Cube => false,
             Ty::Matrix(_) if args.len() == 1 => args[0].ty.is_scalar() || matches!(args[0].ty, Ty::Matrix(_)),
             _ if args.len() == 1 && args[0].ty.is_scalar() => true,
             _ => is_flat && given >= ty.width() && !args.is_empty(),
@@ -961,9 +966,15 @@ impl Parser {
         if !(least..=most).contains(&args.len()) {
             return Err(format!("'{name}' takes {least} values"));
         }
-        if own == Known::Sample {
-            let is_valid = args[0].ty == Ty::Sampler && args[1].ty == Ty::Vector(2);
-            args.truncate(2);
+        if matches!(own, Known::Sample | Known::SampleLevel) {
+            let is_placed = matches!(
+                (&args[0].ty, &args[1].ty),
+                (Ty::Sampler, Ty::Vector(2)) | (Ty::Cube, Ty::Vector(3))
+            );
+            let is_valid = is_placed && args.get(2).is_none_or(|a| a.ty == Ty::Float);
+            if own == Known::Sample {
+                args.truncate(2);
+            }
             return match is_valid {
                 true => Ok(Expr::new(Kind::Known(own, args), Ty::Vector(4))),
                 false => Err("a texture is read with wrong values".into()),

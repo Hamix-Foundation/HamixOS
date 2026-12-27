@@ -66,7 +66,7 @@ pub enum Op {
     DefineComputed,
     DefineAccessor(MemberKind),
     SpreadObject,
-    NewObject,
+    NewObject(u32),
     NewArray(u32),
     Append,
     AppendHole,
@@ -146,6 +146,7 @@ pub struct Cache {
 
 pub const NO_SHAPE: u32 = u32::MAX;
 pub const OWN_HOLDER: u32 = u32::MAX;
+pub const ABSENT: u32 = u32::MAX - 1;
 
 pub struct TemplateParts {
     pub cooked: Vec<Value>,
