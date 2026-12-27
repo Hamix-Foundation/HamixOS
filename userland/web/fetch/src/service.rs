@@ -14,6 +14,7 @@ use crate::names::Names;
 use crate::policy::{allows_header, is_local_name, is_token, may_read, shares_site, site_of};
 use crate::preflight::{Permits, Preflight};
 use crate::stream::{Problem, Stream};
+use crate::strict::StrictHosts;
 
 const MAX_REDIRECTS: usize = 10;
 const MAX_IDLE: usize = 6;
@@ -33,6 +34,7 @@ pub struct Fetcher {
     permits: Mutex<Permits>,
     names: Names,
     idle: Mutex<HashMap<Origin, Vec<Idle>>>,
+    strict: Mutex<StrictHosts>,
 }
 
 fn locked<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -117,6 +119,7 @@ impl Fetcher {
             permits: Mutex::default(),
             names: Names::default(),
             idle: Mutex::default(),
+            strict: Mutex::default(),
         }
     }
 
@@ -142,8 +145,9 @@ impl Fetcher {
         if typed_plain && request.method == "GET" {
             let mut secure = url.clone();
             secure.scheme = "https".into();
-            if let Ok(response) = self.follow(request, page.as_ref(), None, secure) {
-                return Ok(response);
+            match self.follow(request, page.as_ref(), None, secure) {
+                Err((Failure::Unreachable, _)) => {}
+                outcome => return outcome,
             }
         }
         if !top && page.as_ref().is_some_and(Url::is_secure) {
@@ -179,6 +183,9 @@ impl Fetcher {
         let mut method = request.method.clone();
         let mut body = request.body.clone();
         for _ in 0..=MAX_REDIRECTS {
+            if url.scheme == "http" && locked(&self.strict).covers(&url.host, now()) {
+                url.scheme = "https".into();
+            }
             let hop = Hop {
                 request,
                 page,
@@ -279,6 +286,10 @@ impl Fetcher {
         let bytes = self.compose(hop, url, jar.as_deref(), &request.headers);
         let answer = self.exchange(hop, url, &bytes)?;
         let mut headers = answer.head.headers;
+        let strictness = headers.iter().find(|(name, _)| name == "strict-transport-security");
+        if let Some((_, rule)) = strictness.filter(|_| url.is_secure()) {
+            locked(&self.strict).learn(&url.host, rule, now());
+        }
         if let Some(name) = jar {
             let mut jars = locked(&self.jars);
             let jar = jars.entry(name).or_default();

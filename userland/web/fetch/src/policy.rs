@@ -20,6 +20,23 @@ const FORBIDDEN_HEADERS: [&str; 14] = [
     "expect",
 ];
 
+const SHARED_SUFFIXES: &[&str] = &[
+    "appspot.com",
+    "azurewebsites.net",
+    "blogspot.com",
+    "cloudfront.net",
+    "firebaseapp.com",
+    "github.io",
+    "gitlab.io",
+    "herokuapp.com",
+    "netlify.app",
+    "pages.dev",
+    "s3.amazonaws.com",
+    "vercel.app",
+    "web.app",
+    "workers.dev",
+];
+
 pub fn is_private(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
@@ -84,9 +101,14 @@ pub fn site_of(host: &str) -> &str {
     }
     let labels: Vec<&str> = host.rsplitn(4, '.').collect();
     let wide = labels.len() > 2 && labels[0].len() == 2 && labels[1].len() <= 3;
-    let keep = if wide { 3 } else { 2 };
-    let length: usize = labels.iter().take(keep).map(|l| l.len() + 1).sum();
-    &host[host.len() - (length - 1).min(host.len())..]
+    let is_under = |suffix: &&str| host.strip_suffix(*suffix).is_some_and(|rest| rest.ends_with('.'));
+    let shared = SHARED_SUFFIXES
+        .iter()
+        .find(|s| is_under(s))
+        .map(|s| s.split('.').count() + 1);
+    let keep = shared.unwrap_or(if wide { 3 } else { 2 });
+    let mut starts = host.rmatch_indices('.').map(|(at, _)| at + 1);
+    &host[starts.nth(keep - 1).unwrap_or(0)..]
 }
 
 pub fn shares_site(page: Option<&Url>, target: &Url) -> bool {
@@ -105,4 +127,19 @@ pub fn may_read(request: &Request, page: Option<&Origin>, url: &Url, response: &
     }
     let allowed = response.header("access-control-allow-origin").map(str::trim);
     allowed.is_some_and(|o| o == "*" || o == page.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::site_of;
+
+    #[test]
+    fn tenants_of_a_shared_host_are_different_sites() {
+        assert_eq!(site_of("a.b.example.com"), "example.com");
+        assert_eq!(site_of("www.bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(site_of("x.alice.github.io"), "alice.github.io");
+        assert_eq!(site_of("github.io"), "github.io");
+        assert_eq!(site_of("files.bob.s3.amazonaws.com"), "bob.s3.amazonaws.com");
+        assert_eq!(site_of("localhost"), "localhost");
+    }
 }
