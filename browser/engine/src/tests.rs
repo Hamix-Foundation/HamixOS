@@ -743,3 +743,32 @@ fn a_page_says_how_much_of_its_address_is_told() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the policy holds");
 }
+
+#[test]
+fn a_computer_without_a_touch_screen_has_no_touch_events() {
+    let work = || {
+        let html = "<div id=probe></div><script>\
+            const touch = 'ontouchstart' in window || 'ontouchstart' in document.documentElement;\
+            const mouse = 'onmousedown' in window && 'onclick' in document.documentElement;\
+            document.getElementById('probe').style.width = !touch && mouse ? '100px' : '10px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").width, 100.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}
+
+#[test]
+fn a_float_that_takes_no_width_is_still_cleared() {
+    let html = "<style>body{margin:0}#slides:after{content:'.';display:block;clear:both;height:0;visibility:hidden}\
+        #slide{float:left;width:100%;margin-right:-100%;height:300px}</style>\
+        <div id=slides><div id=slide></div></div>";
+    assert_eq!(by_id(&page(html), "slides").height, 300.0);
+}

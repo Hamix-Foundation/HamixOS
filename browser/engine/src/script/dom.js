@@ -4795,7 +4795,7 @@
     },
   };
 
-  const mouse = "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel wheel touchstart touchend touchmove touchcancel";
+  const mouse = "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel wheel";
   const others = "keydown keyup keypress input beforeinput change submit reset focus blur focusin focusout load error abort scroll select toggle close cancel invalid animationend animationstart transitionend copy cut paste drag drop dragover dragstart dragend dragenter dragleave";
   const names = (mouse + " " + others).split(" ");
   handled(HTMLElement.prototype, names);

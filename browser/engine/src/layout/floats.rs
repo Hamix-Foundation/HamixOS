@@ -71,11 +71,11 @@ impl Floats {
     }
 
     pub fn add(&mut self, left: bool, (x, y): (f32, f32), (width, height): (f32, f32)) {
-        if width > 0.0 && height > 0.0 {
+        if height > 0.0 {
             self.areas.push(Area {
                 left,
                 x0: x,
-                x1: x + width,
+                x1: x + width.max(0.0),
                 y0: y,
                 y1: y + height,
             });
