@@ -709,7 +709,20 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
     let (x, y) = reported(machine, "nook-settings: theme Nook at ")?;
     pointer_at(machine, title, screen)?;
     std::thread::sleep(HOVER_SETTLE);
-    let before = dump_screen(machine, dump, None)?;
+    let patch = |image: &Image, left: usize, top: usize| -> Vec<Colour> {
+        (0..DRAG_PATCH.0)
+            .flat_map(|dx| (0..DRAG_PATCH.1).map(move |dy| (left + dx, top + dy)))
+            .map(|(x, y)| image.at(x, y))
+            .collect()
+    };
+    let mut before = patch(&dump_screen(machine, dump, None)?, x, y);
+    for _ in 0..PICTURE_STEPS {
+        std::thread::sleep(HOVER_SETTLE);
+        let again = patch(&dump_screen(machine, dump, None)?, x, y);
+        if std::mem::replace(&mut before, again) == before {
+            break;
+        }
+    }
     send_input(machine, &[button("left", true)])?;
     for step in 1..=DRAG_STEPS {
         let at = (
@@ -723,10 +736,8 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
     for _ in 0..PICTURE_STEPS {
         std::thread::sleep(HOVER_SETTLE);
         let after = dump_screen(machine, dump, None)?;
-        differing = (0..DRAG_PATCH.0)
-            .flat_map(|dx| (0..DRAG_PATCH.1).map(move |dy| (x + dx, y + dy)))
-            .filter(|&(x, y)| before.at(x, y) != after.at(x + DRAG_BY.0, y + DRAG_BY.1))
-            .count();
+        let moved = patch(&after, x + DRAG_BY.0, y + DRAG_BY.1);
+        differing = before.iter().zip(&moved).filter(|(was, is)| was != is).count();
         if differing == 0 {
             break;
         }
