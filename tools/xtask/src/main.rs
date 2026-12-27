@@ -2,6 +2,7 @@ mod abi;
 mod board;
 mod browser;
 mod builder;
+mod changed;
 mod clean;
 mod cpio;
 mod font;
@@ -30,6 +31,7 @@ mod userland;
 mod volume;
 
 use board::Board;
+use changed::Affected;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -1532,7 +1534,105 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
+const HOST_LINTED: [&str; 34] = [
+    "xtask",
+    "nook-window",
+    "nook-browser-core",
+    "microhx-model",
+    "hxcrypt",
+    "hxsign",
+    "hxpantry",
+    "hxslots",
+    "hxmath",
+    "hxzone",
+    "hxheap",
+    "hxmem",
+    "hxfs-volume",
+    "hxinit-services",
+    "hxhid",
+    "hxnic",
+    "hxwlan",
+    "hxusbhost",
+    "hxdraw",
+    "hxfont",
+    "hxkeymap",
+    "nook-ui-framework",
+    "hxregex",
+    "hxwayland-wire",
+    "hxtls",
+    "hxinflate",
+    "hxbrotli",
+    "hxgl",
+    "hximage",
+    "nook-scene",
+    "hxweb-wire",
+    "hxfetch",
+    "hxweb",
+    "hxjs",
+];
+
+const HOST_TESTED: [&str; 31] = [
+    "xtask",
+    "hxheap",
+    "hxmem",
+    "hxfs-volume",
+    "hxinit-services",
+    "hxcrypt",
+    "hxsign",
+    "hxpantry",
+    "hxslots",
+    "hxmath",
+    "hxzone",
+    "hxhid",
+    "hxnic",
+    "hxwlan",
+    "hxusbhost",
+    "hxdraw",
+    "hxfont",
+    "hxkeymap",
+    "nook-ui-framework",
+    "hxregex",
+    "hxwayland-wire",
+    "hxtls",
+    "hxinflate",
+    "hxbrotli",
+    "hxgl",
+    "hximage",
+    "nook-scene",
+    "hxweb-wire",
+    "hxfetch",
+    "hxweb",
+    "hxjs",
+];
+
+const STD_MEMBERS: [&str; 9] = [
+    "hxlibc-link",
+    "hxposix",
+    "hxsh",
+    "hxutils",
+    "hxauth",
+    "hxtop",
+    "pantry",
+    "nook-web",
+    "hxstd-test",
+];
+const WLAN: &str = "hxwlan";
+const WLAN_FEATURE: &str = "hxwlan/access-point";
+
+fn host_step(name: &str, mut command: Command, packages: &[&str], rest: &[&str]) -> Result<(), String> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+    for package in packages {
+        command.args(["-p", package]);
+    }
+    if packages.contains(&WLAN) {
+        command.args(["--features", WLAN_FEATURE]);
+    }
+    run_step(name, command.args(rest).env("RUSTC_BOOTSTRAP", "1"))
+}
+
+fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), String> {
     run_step("rustfmt", cargo().args(["fmt", "--all", "--check"]))?;
     run_step(
         "rustfmt (std programs)",
@@ -1541,200 +1641,98 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
     abi::check(false)?;
     proto::check(false)?;
     symbols::check(false)?;
-    run_step(
-        "clippy (host)",
-        cargo()
-            .args([
-                "clippy",
-                "-p",
-                "xtask",
-                "-p",
-                "nook-window",
-                "-p",
-                "nook-browser-core",
-                "-p",
-                "microhx-model",
-                "-p",
-                "hxcrypt",
-                "-p",
-                "hxsign",
-                "-p",
-                "hxpantry",
-                "-p",
-                "hxslots",
-                "-p",
-                "hxmath",
-                "-p",
-                "hxzone",
-                "-p",
-                "hxheap",
-                "-p",
-                "hxmem",
-                "-p",
-                "hxfs-volume",
-                "-p",
-                "hxinit-services",
-                "-p",
-                "hxhid",
-                "-p",
-                "hxnic",
-                "-p",
-                "hxwlan",
-                "--features",
-                "hxwlan/access-point",
-                "-p",
-                "hxusbhost",
-                "-p",
-                "hxdraw",
-                "-p",
-                "hxfont",
-                "-p",
-                "hxkeymap",
-                "-p",
-                "nook-ui-framework",
-                "-p",
-                "hxregex",
-                "-p",
-                "hxwayland-wire",
-                "-p",
-                "hxtls",
-                "-p",
-                "hxinflate",
-                "-p",
-                "hxbrotli",
-                "-p",
-                "hxgl",
-                "-p",
-                "hximage",
-                "-p",
-                "nook-scene",
-                "-p",
-                "hxweb-wire",
-                "-p",
-                "hxfetch",
-                "-p",
-                "hxweb",
-                "-p",
-                "hxjs",
-                "--tests",
-                "--",
-                "-D",
-                "warnings",
-            ])
-            .env("RUSTC_BOOTSTRAP", "1"),
-    )?;
-    run_step(
-        "host tests",
-        cargo()
-            .args([
-                "test",
-                "-q",
-                "--release",
-                "-p",
-                "hxheap",
-                "-p",
-                "hxmem",
-                "-p",
-                "hxfs-volume",
-                "-p",
-                "hxinit-services",
-                "-p",
-                "hxcrypt",
-                "-p",
-                "hxsign",
-                "-p",
-                "hxpantry",
-                "-p",
-                "hxslots",
-                "-p",
-                "hxmath",
-                "-p",
-                "hxzone",
-                "-p",
-                "hxhid",
-                "-p",
-                "hxnic",
-                "-p",
-                "hxwlan",
-                "--features",
-                "hxwlan/access-point",
-                "-p",
-                "hxusbhost",
-                "-p",
-                "hxdraw",
-                "-p",
-                "hxfont",
-                "-p",
-                "hxkeymap",
-                "-p",
-                "nook-ui-framework",
-                "-p",
-                "hxregex",
-                "-p",
-                "hxwayland-wire",
-                "-p",
-                "hxtls",
-                "-p",
-                "hxinflate",
-                "-p",
-                "hxbrotli",
-                "-p",
-                "hxgl",
-                "-p",
-                "hximage",
-                "-p",
-                "nook-scene",
-                "-p",
-                "hxweb-wire",
-                "-p",
-                "hxfetch",
-                "-p",
-                "hxweb",
-                "-p",
-                "hxjs",
-            ])
-            .env("RUSTC_BOOTSTRAP", "1"),
-    )?;
+    let mut clippy = cargo();
+    clippy.arg("clippy");
+    let rest = ["--tests", "--", "-D", "warnings"];
+    host_step("clippy (host)", clippy, &affected.pick(&HOST_LINTED), &rest)?;
+    let mut tests = cargo();
+    tests.args(["test", "-q", "--release"]);
+    host_step("host tests", tests, &affected.pick(&HOST_TESTED), &[])?;
     for &arch in arches {
-        let mut cmd = cargo_target("clippy", arch, profile);
-        for p in TARGET_PACKAGES {
-            cmd.args(["-p", p]);
+        let kernel = affected.pick(&TARGET_PACKAGES);
+        if !kernel.is_empty() {
+            let mut cmd = cargo_target("clippy", arch, profile);
+            for p in kernel {
+                cmd.args(["-p", p]);
+            }
+            cmd.args(["--", "-D", "warnings"]);
+            run_step(&format!("clippy ({})", arch.name()), &mut cmd)?;
         }
-        cmd.args(["--", "-D", "warnings"]);
-        run_step(&format!("clippy ({})", arch.name()), &mut cmd)?;
-        let mut cmd = userland::cargo_user("clippy", arch);
-        for p in userland::PACKAGES {
-            cmd.args(["-p", p]);
+        let user = affected.pick(&userland::PACKAGES);
+        if !user.is_empty() {
+            let mut cmd = userland::cargo_user("clippy", arch);
+            for p in user {
+                cmd.args(["-p", p]);
+            }
+            cmd.args(["--", "-D", "warnings"]);
+            run_step(&format!("clippy user space ({})", arch.name()), &mut cmd)?;
         }
-        cmd.args(["--", "-D", "warnings"]);
-        run_step(&format!("clippy user space ({})", arch.name()), &mut cmd)?;
-        let mut cmd = userland::cargo_std("clippy", arch, &userland::c_abi_libc(arch, false))?;
-        cmd.args(["--", "-D", "warnings"]);
-        run_step(&format!("clippy std programs ({})", arch.name()), &mut cmd)?;
-        let mut cmd = cargo();
-        cmd.env("RUSTC_BOOTSTRAP", "1")
-            .args(["clippy", "-p", "hxboot", "--target", arch.uefi_target()])
-            .arg("--target-dir")
-            .arg(root().join("target").join("hxboot"))
-            .args([
-                "-Zbuild-std=core,compiler_builtins",
-                "-Zbuild-std-features=compiler-builtins-mem",
-                "--",
-                "-D",
-                "warnings",
-            ]);
-        if arch == Arch::Riscv64 {
-            cmd.env(
-                "CARGO_ENCODED_RUSTFLAGS",
-                "-Crelocation-model=pie\x1f-Cforce-frame-pointers=yes",
+        let std_programs = affected.pick(&STD_MEMBERS);
+        if !std_programs.is_empty() {
+            let mut cmd = userland::cargo_std("clippy", arch, &userland::c_abi_libc(arch, false))?;
+            for p in std_programs {
+                cmd.args(["-p", p]);
+            }
+            cmd.args(["--", "-D", "warnings"]);
+            run_step(&format!("clippy std programs ({})", arch.name()), &mut cmd)?;
+        }
+        if !affected.pick(&["hxboot"]).is_empty() {
+            check_loader(arch)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_changed(asked: Option<Arch>, profile: &Profile) -> Result<(), String> {
+    let files = changed::files(&root())?;
+    let affected = changed::affected(&root(), &files, &STD_MEMBERS)?;
+    let is_specific = files.iter().any(|f| f.contains("aarch64") || f.contains("riscv64"));
+    let arches = match asked {
+        Some(arch) => vec![arch],
+        None if is_specific => Arch::ACTIVE.to_vec(),
+        None => vec![Arch::X86_64],
+    };
+    match &affected {
+        Affected::Everything => println!("changed: shared build files, checking everything"),
+        Affected::Only(names) => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            println!(
+                "changed: {}",
+                if names.is_empty() {
+                    "no packages".into()
+                } else {
+                    names.join(" ")
+                }
             );
         }
-        run_step(&format!("clippy hxboot ({})", arch.name()), &mut cmd)?;
-        if arch == Arch::X86_64 {
-            let mut cmd = hxboot_bios_cargo("clippy", false);
-            cmd.args(["--", "-D", "warnings"]);
-            run_step("clippy hxboot (bios)", &mut cmd)?;
-        }
+    }
+    check(&arches, profile, &affected)
+}
+
+fn check_loader(arch: Arch) -> Result<(), String> {
+    let mut cmd = cargo();
+    cmd.env("RUSTC_BOOTSTRAP", "1")
+        .args(["clippy", "-p", "hxboot", "--target", arch.uefi_target()])
+        .arg("--target-dir")
+        .arg(root().join("target").join("hxboot"))
+        .args([
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zbuild-std-features=compiler-builtins-mem",
+            "--",
+            "-D",
+            "warnings",
+        ]);
+    if arch == Arch::Riscv64 {
+        cmd.env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-Crelocation-model=pie\x1f-Cforce-frame-pointers=yes",
+        );
+    }
+    run_step(&format!("clippy hxboot ({})", arch.name()), &mut cmd)?;
+    if arch == Arch::X86_64 {
+        let mut cmd = hxboot_bios_cargo("clippy", false);
+        cmd.args(["--", "-D", "warnings"]);
+        run_step("clippy hxboot (bios)", &mut cmd)?;
     }
     Ok(())
 }
@@ -1786,6 +1784,7 @@ fn usage() -> ExitCode {
          (-- --slots N --limit STATES; default 4 slots)\n\n\
          options:\n  \
          --arch <x86_64|aarch64|riscv64>   target architecture (default x86_64)\n  \
+         --changed                         check: only the packages changed since the upstream branch and their\n                                           users, on x86_64 unless a changed path names another architecture\n  \
          --release                         optimised build\n  \
          --smp <n>                         number of CPUs (run: 1, test: both 1 and 4)\n  \
          --memory <size>                   guest memory (default 512M, 1G for the system, 2G with --ports)\n  \
@@ -1873,6 +1872,7 @@ fn main() -> ExitCode {
     let mut smp_given = false;
     let mut tcg = false;
     let mut update = false;
+    let mut only_changed = false;
     let mut publishing = publish::Choices::default();
     let mut splash: Option<String> = None;
     let mut suites = Suites::All;
@@ -1945,6 +1945,7 @@ fn main() -> ExitCode {
             },
             "--tcg" => tcg = true,
             "--update" => update = true,
+            "--changed" => only_changed = true,
             "--chainload" => opts.chainload = true,
             "--iommu" => match args.next().as_deref().and_then(Iommu::parse) {
                 Some(i) => opts.iommu = i,
@@ -2166,7 +2167,8 @@ fn main() -> ExitCode {
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
         "nook-web" => nook_web(&own_args),
-        "check" => check(&arches, &opts.profile),
+        "check" if only_changed => check_changed((!all).then_some(opts.arch), &opts.profile),
+        "check" => check(&arches, &opts.profile, &Affected::Everything),
         "test" => {
             let runs: Vec<(u32, &str)> = if smp_given {
                 vec![(opts.smp, "")]
