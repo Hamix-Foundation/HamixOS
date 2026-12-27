@@ -513,8 +513,12 @@ static int spawn_with(const posix_spawnattr_t *attributes, char *const argv[])
 static int waited_status(pid_t child)
 {
 	int status = -1;
+	pid_t waited;
 
-	return waitpid(child, &status, 0) == child ? status : -1;
+	do
+		waited = waitpid(child, &status, 0);
+	while (waited == -1 && errno == EINTR);
+	return waited == child ? status : -1;
 }
 
 static void inheritance(void)
