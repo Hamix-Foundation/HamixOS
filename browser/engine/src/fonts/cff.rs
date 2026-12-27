@@ -6,6 +6,7 @@ const MAX_STACK: usize = 48;
 const MAX_CALLS: usize = 10;
 const MAX_STROKES: usize = 20_000;
 const MAX_STEPS: usize = 200_000;
+const MAX_FONTS: usize = 256;
 
 const CHARSTRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
@@ -133,7 +134,8 @@ impl Cff {
         let (locals, select) = match single(FONT_ARRAY) {
             Some(at) => {
                 let fonts = Index::parse(cff, at)?;
-                let own = (0..fonts.count).map(|i| local_subrs(cff, &entries(fonts.get(cff, i).unwrap_or_default())));
+                let own = (0..fonts.count.min(MAX_FONTS))
+                    .map(|i| local_subrs(cff, &entries(fonts.get(cff, i).unwrap_or_default())));
                 (own.collect(), single(FONT_SELECT))
             }
             None => (vec![local_subrs(cff, &top)], None),
@@ -499,6 +501,21 @@ mod tests {
         assert_eq!(strokes[1], Stroke::Line(110.0, 20.0));
         assert!(matches!(strokes[3], Stroke::Quad(_, _, x, y) if (x, y) == (140.0, 50.0)));
         assert_eq!(strokes.last(), Some(&Stroke::Close));
+    }
+
+    #[test]
+    fn no_changed_byte_makes_it_fail() {
+        let square = [number(100), number(0), 5, 11];
+        let data = font(&[number(-107), 29, number(1), 19, 0xff, 21, 14], &square);
+        for at in 0..data.len() {
+            for value in [0, 1, 10, 12, 19, 28, 29, 127, 247, 255] {
+                let mut changed = data.clone();
+                changed[at] = value;
+                if let Some(cff) = Cff::parse(&changed) {
+                    cff.outline(&changed, 0, 1.0);
+                }
+            }
+        }
     }
 
     #[test]
