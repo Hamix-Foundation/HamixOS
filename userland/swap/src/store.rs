@@ -9,6 +9,7 @@ pub const SEGMENT: usize = 64 * 1024;
 pub const BLOCK: usize = 4096;
 const WORTH_KEEPING: usize = SEGMENT / 4 * 3;
 pub const HEADER_BLOCKS: u64 = 1;
+const BOOKKEEPING_ROOM: usize = 64 * 1024;
 const WORD_BITS: u64 = u64::BITS as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,10 @@ fn filled(data: &[u8; SEGMENT]) -> Option<u64> {
         .then(|| u64::from_ne_bytes(words[0]))
 }
 
+fn has_room_for_bookkeeping() -> bool {
+    Vec::<u8>::new().try_reserve_exact(BOOKKEEPING_ROOM).is_ok()
+}
+
 fn context(name: Name) -> [u8; 16] {
     let mut out = [0; 16];
     out[..8].copy_from_slice(&name.owner.to_le_bytes());
@@ -291,6 +296,9 @@ impl<D: Disk> Store<D> {
 
     pub fn put(&mut self, name: Name, data: &[u8; SEGMENT]) -> Result<(), StoreError> {
         self.remove(name);
+        if !has_room_for_bookkeeping() {
+            return Err(StoreError::Full);
+        }
         let place = match filled(data) {
             Some(word) => Place::Filled(word),
             None => self.place(name, data)?,
