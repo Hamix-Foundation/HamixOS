@@ -277,10 +277,32 @@ impl<'a> Typefaces<'a> {
         }
     }
 
+    fn covering(&self, style: FontStyle, c: char) -> &Typeface<'a> {
+        let own = self.face(style);
+        match c.is_ascii() || own.has(c) || !self.mono.has(c) {
+            true => own,
+            false => &self.mono,
+        }
+    }
+
+    pub fn advance(&self, style: FontStyle, c: char, size: f32) -> f32 {
+        self.covering(style, c).advance(c, size)
+    }
+
     pub fn width(&self, style: FontStyle, size: f32, spacing: f32, text: &str) -> f32 {
-        let face = self.face(style);
-        let scale = face.scale(size);
-        text.chars().map(|c| f32::from(face.glyph(c).1) * scale + spacing).sum()
+        text.chars().map(|c| self.advance(style, c, size) + spacing).sum()
+    }
+
+    fn draw_covered(&self, target: &mut ImageMut, style: FontStyle, text: &str, line: &mut Line) -> f32 {
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let face = self.covering(style, first);
+            let end = rest.find(|c| !core::ptr::eq(self.covering(style, c), face));
+            let end = end.unwrap_or(rest.len());
+            line.x = face.draw(target, &rest[..end], line);
+            rest = &rest[end..];
+        }
+        line.x
     }
 
     pub fn draw(&self, target: &mut ImageMut, sketches: &Sketches, run: &TextRun, dx: i32, dy: i32, alpha: u32) {
@@ -296,12 +318,12 @@ impl<'a> Typefaces<'a> {
             italic: run.style.italic,
             color,
         };
-        let face = self.face(run.style);
         let Some(sketch) = sketches.get(&run.style.face) else {
-            face.draw(target, &run.text, &line);
+            let start = line.x;
+            self.draw_covered(target, run.style, &run.text, &mut line);
             if run.style.mono && run.style.bold {
-                line.x += 1.0;
-                face.draw(target, &run.text, &line);
+                line.x = start + 1.0;
+                self.draw_covered(target, run.style, &run.text, &mut line);
             }
             return;
         };
@@ -312,9 +334,38 @@ impl<'a> Typefaces<'a> {
             let end = rest.find(|c| is_known(&c) != known).unwrap_or(rest.len());
             line.x = match known {
                 true => sketch.draw(target, &rest[..end], &line),
-                false => face.draw(target, &rest[..end], &line),
+                false => self.draw_covered(target, run.style, &rest[..end], &mut line),
             };
             rest = &rest[end..];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    const NOTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../userland/font/fonts/noto/");
+
+    fn font(name: &str) -> &'static [u8] {
+        std::fs::read(alloc::format!("{NOTO}{name}.ttf"))
+            .expect("a font")
+            .leak()
+    }
+
+    #[test]
+    fn a_sign_the_text_face_lacks_comes_from_the_fixed_one() {
+        let faces = Typefaces::parse(
+            font("NotoSans-Regular"),
+            font("NotoSans-Bold"),
+            font("NotoSansMono-Regular"),
+        )
+        .expect("faces");
+        let style = FontStyle::default();
+        assert!(!faces.sans.has('≥') && faces.mono.has('≥'));
+        assert_eq!(faces.advance(style, '≥', 16.0), faces.mono.advance('≥', 16.0));
+        assert_eq!(faces.advance(style, 'a', 16.0), faces.sans.advance('a', 16.0));
     }
 }

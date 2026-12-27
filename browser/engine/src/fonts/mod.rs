@@ -300,10 +300,14 @@ impl Fonts {
             return self.base.width(style, size, spacing, text);
         }
         let mut web = self.web.borrow_mut();
-        let base = self.base.face(style);
         let each = text.chars().map(|c| {
             let own = web.advance(style.face, c);
-            spacing + if own >= 0.0 { own * size } else { base.advance(c, size) }
+            spacing
+                + if own >= 0.0 {
+                    own * size
+                } else {
+                    self.base.advance(style, c, size)
+                }
         });
         each.sum()
     }
