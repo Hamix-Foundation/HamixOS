@@ -772,3 +772,29 @@ fn a_float_that_takes_no_width_is_still_cleared() {
         <div id=slides><div id=slide></div></div>";
     assert_eq!(by_id(&page(html), "slides").height, 300.0);
 }
+
+#[test]
+fn the_features_sites_probe_for_answer() {
+    let work = || {
+        let html = "<div id=probe></div><form id=f><input id=name required><input type=email value=nobody></form><script>\
+            const [name, email] = f.elements;\
+            let passive = false;\
+            addEventListener('x', null, { get passive() { passive = true; return false; } });\
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');\
+            let passed = [passive, !!svg.createSVGRect, !f.checkValidity(), name.validity.valueMissing, email.validity.typeMismatch];\
+            name.value = 'x'; email.value = 'a@b.c'; passed.push(f.checkValidity());\
+            name.setCustomValidity('taken'); passed.push(!f.checkValidity(), name.validationMessage === 'taken');\
+            document.getElementById('probe').style.width = passed.filter(Boolean).length + 'px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").width, 8.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

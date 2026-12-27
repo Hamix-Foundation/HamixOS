@@ -222,18 +222,17 @@
 
   class EventTarget {
     addEventListener(type, callback, options) {
-      if (!callback) return;
-      const self = this === undefined || this === null ? global : this;
       const settings = typeof options === "object" && options ? options : { capture: !!options };
-      if (settings.signal && settings.signal.aborted) return;
+      const capture = !!settings.capture, once = !!settings.once, passive = !!settings.passive, signal = settings.signal;
+      if (!callback || (signal && signal.aborted)) return;
+      const self = this === undefined || this === null ? global : this;
       type = String(type);
       if (!self[LISTENERS]) Object.defineProperty(self, LISTENERS, { value: Object.create(null) });
       const list = self[LISTENERS][type] || (self[LISTENERS][type] = []);
-      const capture = !!settings.capture;
       if (list.some((item) => item.callback === callback && item.capture === capture)) return;
-      list.push({ callback, capture, once: !!settings.once, passive: !!settings.passive, removed: false });
+      list.push({ callback, capture, once, passive, removed: false });
       native.listen(type);
-      if (settings.signal) settings.signal.addEventListener("abort", () => self.removeEventListener(type, callback, capture));
+      if (signal) signal.addEventListener("abort", () => self.removeEventListener(type, callback, capture));
       if ((type === "load" || type === "error") && self instanceof HTMLImageElement) native.watch(self);
     }
     removeEventListener(type, callback, options) {
@@ -1301,7 +1300,8 @@
     get action() { return this.hasAttribute("action") ? asUrl("action").get.call(this) : document.URL; },
     set action(value) { this.setAttribute("action", value); },
     get elements() {
-      const list = document.querySelectorAll("input, select, textarea, button").filter((item) => item.form === this);
+      const scope = this.isConnected ? document : this;
+      const list = scope.querySelectorAll("input, select, textarea, button").filter((item) => item.form === this);
       for (const item of list) {
         for (const name of [item.name, item.id]) if (name && !(name in list)) list[name] = item;
       }
@@ -1320,18 +1320,65 @@
         if ("defaultChecked" in item) item.checked = item.defaultChecked;
       }
     },
-    checkValidity() { return true; },
-    reportValidity() { return true; },
+    checkValidity() { return [...this.elements].filter((item) => item.checkValidity && !item.checkValidity()).length === 0; },
+    reportValidity() { return this.checkValidity(); },
   });
+  const complaints = new WeakMap();
+  const unchecked = ["hidden", "button", "reset", "image"];
+  const addresses = {
+    email: /^[^\s@]+@[^\s@]+$/,
+    url: /^[a-z][a-z0-9+.-]*:\S*$/i,
+  };
+  const patternOf = (element) => {
+    const source = element.getAttribute("pattern");
+    if (source === null) return null;
+    try { return new RegExp("^(?:" + source + ")$", "u"); } catch { return null; }
+  };
+  const isLeftEmpty = (element, value) => {
+    if (element.type === "checkbox") return !element.checked;
+    if (element.type !== "radio") return value === "";
+    const group = (element.form || document).querySelectorAll('input[type="radio"]');
+    return ![...group].some((other) => other.name === element.name && other.checked);
+  };
+  const validityOf = (element) => {
+    const value = String(element.value ?? ""), filled = value !== "", number = Number(value);
+    const pattern = element.localName === "input" ? patternOf(element) : null;
+    const beyond = (name, is) => filled && element.hasAttribute(name) && is(Number(element.getAttribute(name)));
+    const flags = {
+      valueMissing: element.hasAttribute("required") && isLeftEmpty(element, value),
+      typeMismatch: filled && element.type in addresses && !addresses[element.type].test(value),
+      patternMismatch: filled && pattern !== null && !pattern.test(value),
+      tooLong: false,
+      tooShort: false,
+      rangeUnderflow: beyond("min", (limit) => number < limit),
+      rangeOverflow: beyond("max", (limit) => number > limit),
+      stepMismatch: false,
+      badInput: false,
+      customError: complaints.has(element),
+    };
+    return { ...flags, valid: !Object.values(flags).some(Boolean) };
+  };
   const control = {
     get form() { return native.formOf(this); },
     get labels() { return this.id ? document.querySelectorAll('label[for="' + CSS.escape(this.id) + '"]') : []; },
-    get validity() { return { valid: true }; },
-    get validationMessage() { return ""; },
-    get willValidate() { return true; },
-    checkValidity() { return true; },
-    reportValidity() { return true; },
-    setCustomValidity() {},
+    get validity() { return validityOf(this); },
+    get validationMessage() {
+      if (!this.willValidate || this.validity.valid) return "";
+      return complaints.get(this) || "Please fill in this field correctly.";
+    },
+    get willValidate() {
+      return !this.hasAttribute("disabled") && !this.hasAttribute("readonly") && !unchecked.includes(this.type);
+    },
+    checkValidity() {
+      if (!this.willValidate || this.validity.valid) return true;
+      send(this, new Event("invalid", { cancelable: true }));
+      return false;
+    },
+    reportValidity() { return this.checkValidity(); },
+    setCustomValidity(message) {
+      if (String(message)) complaints.set(this, String(message));
+      else complaints.delete(this);
+    },
   };
   const typed = {
     get value() { return native.value(this); },
@@ -2611,6 +2658,7 @@
       return { baseVal: { x, y, width, height } };
     }
     createSVGPoint() { return { x: 0, y: 0, matrixTransform() { return this; } }; }
+    createSVGRect() { return { x: 0, y: 0, width: 0, height: 0 }; }
   }
   class SVGPathElement extends SVGGeometryElement {}
   class SVGGElement extends SVGGraphicsElement {}
