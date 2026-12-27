@@ -90,16 +90,14 @@ impl Matrix {
     pub fn inverse(self) -> Option<Self> {
         let [a, b, c, d, e, f] = self.0;
         let det = a * d - b * c;
-        (!(-1e-9..=1e-9).contains(&det)).then(|| {
-            Self([
-                d / det,
-                -b / det,
-                -c / det,
-                a / det,
-                (c * f - d * e) / det,
-                (b * e - a * f) / det,
-            ])
-        })
+        (!(-1e-9..=1e-9).contains(&det)).then_some(Self([
+            d / det,
+            -b / det,
+            -c / det,
+            a / det,
+            (c * f - d * e) / det,
+            (b * e - a * f) / det,
+        ]))
     }
 
     pub fn is_shift(self) -> bool {

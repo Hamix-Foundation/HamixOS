@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rust-src, clippy, rustfmt
       - run: sudo apt-get update && sudo apt-get install -y lld
@@ -27,7 +27,7 @@ jobs:
         arch: [x86_64, aarch64, riscv64]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rust-src
       - run: |

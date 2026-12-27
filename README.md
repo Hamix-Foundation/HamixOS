@@ -117,7 +117,7 @@ Turn Secure Boot off first, because `hxboot` is not signed. The live system does
 
 | For | You need |
 |---|---|
-| Everything | Rust with `rust-src`, `ld.lld` and `llvm-objcopy` from LLVM 19 or newer |
+| Everything | Rust 1.100 (the patch of `std` is made for it) with `rust-src`, `ld.lld` and `llvm-objcopy` from LLVM 19 or newer |
 | Running and testing | QEMU for the architectures you want |
 | UEFI boot | edk2 firmware (OVMF, AAVMF, RISC-V virt) and `lld-link` |
 | ISO images and BIOS boot | dosfstools and mtools |
