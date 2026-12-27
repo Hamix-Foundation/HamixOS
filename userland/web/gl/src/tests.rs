@@ -25,7 +25,11 @@ fn reals(values: &[f32]) -> Data {
 
 impl Screen {
     fn new(vertex: &str, fragment: &str) -> Self {
-        let mut context = Context::new(SIDE, SIDE, false, false);
+        Self::sized(SIDE, vertex, fragment)
+    }
+
+    fn sized(side: u32, vertex: &str, fragment: &str) -> Self {
+        let mut context = Context::new(side, side, false, false);
         let program = number(context.call("createProgram", &[], Data::Nothing));
         for (kind, source) in [(35633.0, vertex), (35632.0, fragment)] {
             let shader = number(context.call("createShader", &[kind], Data::Nothing));
@@ -164,6 +168,16 @@ fn edges_are_smooth_and_shared_edges_are_drawn_once() {
     screen.draw(3.0);
     let pixels = screen.picture().pixels;
     assert!(pixels.iter().any(|p| *p > 0 && *p < 0x4040_4040));
+}
+
+#[test]
+fn strips_painted_side_by_side_leave_no_seams() {
+    let mut screen = Screen::sized(515, PLAIN, "void main() { gl_FragColor = vec4(0.25); }");
+    screen.fill(&[-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0]);
+    screen.context.call("enable", &[3042.0], Data::Nothing);
+    screen.context.call("blendFunc", &[1.0, 1.0, 1.0, 1.0], Data::Nothing);
+    screen.draw(6.0);
+    assert!(screen.picture().pixels.iter().all(|p| *p == 0x4040_4040));
 }
 
 #[test]

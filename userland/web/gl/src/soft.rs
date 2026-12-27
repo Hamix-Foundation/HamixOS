@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
 
 use crate::acts::{Act, Area, Blend, Look, Stream};
 use crate::lanes::{EVERY, LANES, Lane, Lanes, Machine, ROW, Textures, compile};
@@ -11,6 +13,11 @@ const FINE: i64 = 256;
 const MAX_REACH: f32 = 1_048_576.0;
 const MAX_VERTICES: usize = 1 << 22;
 const LEAST_W: f32 = 1e-6;
+const MAX_WORKERS: usize = 8;
+const STRIPS_PER_WORKER: usize = 4;
+const LEAST_STRIP: usize = 16;
+const SHARED_FROM_PIXELS: i64 = 32 * 1024;
+const BLOCK_ROWS: usize = LANES / ROW;
 
 struct Entry {
     location: u32,
@@ -68,10 +75,10 @@ pub struct Stage {
     colors: Vec<[u32; SAMPLES]>,
     depths: Vec<[f32; SAMPLES]>,
     buffers: HashMap<u32, Vec<u32>>,
-    textures: HashMap<u32, Rc<Texture>>,
+    textures: HashMap<u32, Arc<Texture>>,
 }
 
-struct Units(Vec<Option<Rc<Texture>>>);
+struct Units(Vec<Option<Arc<Texture>>>);
 
 fn wrapped(at: i32, size: i32, wrap: u8) -> i32 {
     match wrap {
@@ -217,12 +224,40 @@ impl Edge {
     }
 }
 
+struct Triangle {
+    corners: [Corner; 3],
+    edges: [Edge; 3],
+    area: f32,
+    is_front: bool,
+    bounds: (i64, i64, i64, i64),
+}
+
 struct Pass<'a> {
     program: &'a Program,
     look: &'a Look,
-    units: Units,
-    machine: Machine,
+    units: &'a Units,
+    uniforms: &'a [f32],
+    width: usize,
+    height: usize,
+}
+
+struct Strip<'a> {
+    top: i64,
+    width: usize,
+    colors: &'a mut [[u32; SAMPLES]],
+    depths: &'a mut [[f32; SAMPLES]],
+}
+
+struct Setup<'a> {
+    look: &'a Look,
+    height: usize,
     bounds: (i64, i64, i64, i64),
+    triangles: Vec<Triangle>,
+}
+
+fn workers() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| thread::available_parallelism().map_or(1, |n| n.get().min(MAX_WORKERS)))
 }
 
 fn pack(color: [f32; 4]) -> u32 {
@@ -348,7 +383,7 @@ impl Stage {
                         smooth: smooth.0,
                         is_cube,
                     };
-                    self.textures.insert(id, Rc::new(texture));
+                    self.textures.insert(id, Arc::new(texture));
                 }
                 Act::Program { .. } => {}
                 Act::Forget { id } => {
@@ -484,31 +519,41 @@ impl Stage {
         unique.dedup();
         let units = Units(textures.iter().map(|t| self.textures.get(t).cloned()).collect());
         let vertices = self.shade(program, streams, uniforms, &units, &unique);
-        let mut pass = Pass {
-            program,
+        let mut setup = Setup {
             look,
-            units,
-            machine: Machine::new(&program.fragment, uniforms),
+            height: self.height,
             bounds: self.limit(look.scissor),
+            triangles: Vec::new(),
         };
         let vertex = |i: &u32| unique.binary_search(i).ok().map(|at| &vertices[at]);
         if has_lines {
             for pair in wanted.as_chunks::<2>().0 {
                 if let (Some(a), Some(b)) = (vertex(&pair[0]), vertex(&pair[1])) {
-                    self.line(&mut pass, a, b);
+                    setup.line(a, b);
                 }
             }
         } else {
             for three in wanted.as_chunks::<3>().0 {
                 if let (Some(a), Some(b), Some(c)) = (vertex(&three[0]), vertex(&three[1]), vertex(&three[2])) {
-                    self.triangle(&mut pass, [a, b, c]);
+                    setup.triangle([a, b, c]);
                 }
             }
         }
+        let pass = Pass {
+            program,
+            look,
+            units: &units,
+            uniforms,
+            width: self.width,
+            height: self.height,
+        };
+        pass.paint(&setup.triangles, &mut self.colors, &mut self.depths);
     }
+}
 
-    fn line(&mut self, pass: &mut Pass, a: &Vertex, b: &Vertex) {
-        let view = pass.look.view;
+impl Setup<'_> {
+    fn line(&mut self, a: &Vertex, b: &Vertex) {
+        let view = self.look.view;
         let (w, h) = (view.width.max(1) as f32, view.height.max(1) as f32);
         let at = |v: &Vertex| (v.place[0] / v.place[3] * w, v.place[1] / v.place[3] * h);
         let ((ax, ay), (bx, by)) = (at(a), at(b));
@@ -521,17 +566,17 @@ impl Stage {
             out
         };
         let (p, q, r, s) = (moved(a, 1.0), moved(a, -1.0), moved(b, 1.0), moved(b, -1.0));
-        self.triangle(pass, [&p, &q, &r]);
-        self.triangle(pass, [&r, &q, &s]);
+        self.triangle([&p, &q, &r]);
+        self.triangle([&r, &q, &s]);
     }
 
-    fn triangle(&mut self, pass: &mut Pass, three: [&Vertex; 3]) {
+    fn triangle(&mut self, three: [&Vertex; 3]) {
         let height = |v: &Vertex| (v.place[2] + v.place[3]).min(v.place[3] - LEAST_W);
         if three.iter().any(|v| v.place.iter().any(|p| !p.is_finite())) {
             return;
         }
         if three.iter().all(|v| height(v) >= 0.0) {
-            return self.flat(pass, three);
+            return self.flat(three);
         }
         let mut kept: Vec<Vertex> = Vec::with_capacity(4);
         for i in 0..3 {
@@ -545,12 +590,12 @@ impl Stage {
             }
         }
         for i in 2..kept.len() {
-            self.flat(pass, [&kept[0], &kept[i - 1], &kept[i]]);
+            self.flat([&kept[0], &kept[i - 1], &kept[i]]);
         }
     }
 
-    fn flat(&mut self, pass: &mut Pass, three: [&Vertex; 3]) {
-        let look = pass.look;
+    fn flat(&mut self, three: [&Vertex; 3]) {
+        let look = self.look;
         let (near, far) = look.depth_range;
         let corner = |v: &Vertex| {
             let back = 1.0 / v.place[3].max(LEAST_W);
@@ -585,47 +630,120 @@ impl Stage {
         if is_ccw {
             c.swap(1, 2);
         }
-        self.fill(pass, &c, area.abs(), is_front);
-    }
-
-    fn fill(&mut self, pass: &mut Pass, c: &[Corner; 3], area: i64, is_front: bool) {
         let low = |pick: fn(&Corner) -> i64| c.iter().map(pick).min().unwrap_or(0).div_euclid(FINE);
         let high = |pick: fn(&Corner) -> i64| c.iter().map(pick).max().unwrap_or(0).div_euclid(FINE) + 1;
-        let (left, top, right, bottom) = pass.bounds;
-        let (left, right) = (left.max(low(|c| c.x)), right.min(high(|c| c.x)));
-        let (top, bottom) = (top.max(low(|c| c.y)), bottom.min(high(|c| c.y)));
+        let (left, top, right, bottom) = self.bounds;
+        let bounds = (
+            left.max(low(|c| c.x)),
+            top.max(low(|c| c.y)),
+            right.min(high(|c| c.x)),
+            bottom.min(high(|c| c.y)),
+        );
+        if bounds.0 >= bounds.2 || bounds.1 >= bounds.3 {
+            return;
+        }
         let edges = [
             Edge::new(&c[1], &c[2]),
             Edge::new(&c[2], &c[0]),
             Edge::new(&c[0], &c[1]),
         ];
-        let (across, along) = (ROW as i64, (LANES / ROW) as i64);
-        for y in ((top & !1)..bottom).step_by(along as usize) {
-            for x in ((left & !(across - 1))..right).step_by(across as usize) {
-                let is_away = edges.iter().any(|e| {
+        self.triangles.push(Triangle {
+            corners: c,
+            edges,
+            area: area.abs() as f32,
+            is_front,
+            bounds,
+        });
+    }
+}
+
+impl Pass<'_> {
+    fn paint(&self, triangles: &[Triangle], colors: &mut [[u32; SAMPLES]], depths: &mut [[f32; SAMPLES]]) {
+        let covered: i64 = triangles
+            .iter()
+            .map(|t| (t.bounds.2 - t.bounds.0) * (t.bounds.3 - t.bounds.1))
+            .sum();
+        let helpers = match covered >= SHARED_FROM_PIXELS {
+            true => workers() - 1,
+            false => 0,
+        };
+        let rows = match helpers {
+            0 => self.height,
+            _ => (self.height / ((helpers + 1) * STRIPS_PER_WORKER))
+                .max(LEAST_STRIP)
+                .next_multiple_of(BLOCK_ROWS),
+        };
+        let size = (rows * self.width).max(1);
+        let strips = colors.chunks_mut(size).zip(depths.chunks_mut(size)).enumerate();
+        let queue = Mutex::new(strips);
+        let work = || {
+            let mut machine = Machine::new(&self.program.fragment, self.uniforms);
+            loop {
+                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((at, (colors, depths))) = next else {
+                    return;
+                };
+                let mut strip = Strip {
+                    top: (at * rows) as i64,
+                    width: self.width,
+                    colors,
+                    depths,
+                };
+                for triangle in triangles {
+                    self.fill(&mut machine, &mut strip, triangle);
+                }
+            }
+        };
+        thread::scope(|scope| {
+            for _ in 0..helpers {
+                if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+            work();
+        });
+    }
+
+    fn fill(&self, machine: &mut Machine, strip: &mut Strip, triangle: &Triangle) {
+        let (left, top, right, bottom) = triangle.bounds;
+        let rows = (strip.colors.len() / strip.width) as i64;
+        let (top, bottom) = (top.max(strip.top), bottom.min(strip.top + rows));
+        if top >= bottom {
+            return;
+        }
+        let (across, along) = (ROW as i64, BLOCK_ROWS as i64);
+        for y in ((top - top.rem_euclid(along))..bottom).step_by(BLOCK_ROWS) {
+            for x in ((left & !(across - 1))..right).step_by(ROW) {
+                let is_away = triangle.edges.iter().any(|e| {
                     let far_x = (x + if e.dy < 0 { across } else { 0 }) * FINE;
                     let far_y = (y + if e.dx > 0 { along } else { 0 }) * FINE;
                     e.at(far_x, far_y) < 0
                 });
                 if !is_away {
                     let bounds = (left, top, right, bottom);
-                    self.block(pass, c, &edges, area as f32, (x, y), bounds, is_front);
+                    self.block(machine, strip, triangle, (x, y), bounds);
                 }
             }
         }
     }
 
     fn block(
-        &mut self,
-        pass: &mut Pass,
-        c: &[Corner; 3],
-        edges: &[Edge; 3],
-        area: f32,
+        &self,
+        machine: &mut Machine,
+        strip: &mut Strip,
+        triangle: &Triangle,
         (left, top): (i64, i64),
         bounds: (i64, i64, i64, i64),
-        is_front: bool,
     ) {
-        let look = pass.look;
+        let Triangle {
+            corners: c,
+            edges,
+            area,
+            is_front,
+            ..
+        } = triangle;
+        let (area, is_front) = (*area, *is_front);
+        let look = self.look;
         let mut covers = [0u8; LANES];
         let mut depths = [[0f32; SAMPLES]; LANES];
         let mut live = 0u16;
@@ -634,7 +752,7 @@ impl Stage {
             if x < bounds.0 || y < bounds.1 || x >= bounds.2 || y >= bounds.3 {
                 continue;
             }
-            let at = y as usize * self.width + x as usize;
+            let at = (y - strip.top) as usize * self.width + x as usize;
             for (s, spot) in SPOTS.iter().enumerate() {
                 let (fx, fy) = (x * FINE + spot.0, y * FINE + spot.1);
                 let e = [edges[0].at(fx, fy), edges[1].at(fx, fy), edges[2].at(fx, fy)];
@@ -642,7 +760,7 @@ impl Stage {
                     continue;
                 }
                 let z = (0..3).map(|k| e[k] as f32 / area * c[k].z).sum::<f32>();
-                let is_near = look.depth.is_none_or(|test| passes(test, z, self.depths[at][s]));
+                let is_near = look.depth.is_none_or(|test| passes(test, z, strip.depths[at][s]));
                 if (0.0..=1.0).contains(&z) && is_near {
                     covers[i] |= 1 << s;
                     depths[i][s] = z;
@@ -663,21 +781,20 @@ impl Stage {
                 back[i] += parts[k][i] * c[k].back;
             }
         }
-        let machine = &mut pass.machine;
-        for (v, cell) in pass
+        for (v, cell) in self
             .program
             .fragment
             .varyings
             .iter()
             .enumerate()
-            .take(pass.program.width)
+            .take(self.program.width)
         {
             if let Some(lane) = machine.cells.get_mut(*cell as usize) {
                 let [a, b, d] = [c[0].values[v], c[1].values[v], c[2].values[v]];
                 *lane = std::array::from_fn(|i| (parts[0][i] * a + parts[1][i] * b + parts[2][i] * d) / back[i]);
             }
         }
-        if let Some(place) = pass.program.fragment.place {
+        if let Some(place) = self.program.fragment.place {
             let height = self.height as i64;
             machine.cells[place[0] as usize] = std::array::from_fn(|i| (left + (i % ROW) as i64) as f32 + 0.5);
             machine.cells[place[1] as usize] = std::array::from_fn(|i| (height - top - (i / ROW) as i64) as f32 - 0.5);
@@ -685,26 +802,26 @@ impl Stage {
                 std::array::from_fn(|i| (0..3).map(|k| parts[k][i] * c[k].z).sum::<f32>());
             machine.cells[place[3] as usize] = back;
         }
-        if let Some(facing) = pass.program.fragment.facing {
+        if let Some(facing) = self.program.fragment.facing {
             machine.cells[facing as usize] = [f32::from(u8::from(is_front)); LANES];
         }
-        machine.start(&pass.program.fragment, EVERY, &pass.units);
+        machine.start(&self.program.fragment, EVERY, self.units);
         live &= !machine.killed;
-        let output = pass.program.fragment.output.map(|cell| machine.cells[cell as usize]);
+        let output = self.program.fragment.output.map(|cell| machine.cells[cell as usize]);
         let mask = spread(look.channels);
         for i in (0..LANES).filter(|i| live >> i & 1 == 1) {
-            let at = (top as usize + i / ROW) * self.width + left as usize + i % ROW;
+            let at = ((top - strip.top) as usize + i / ROW) * self.width + left as usize + i % ROW;
             let source: [f32; 4] = std::array::from_fn(|k| output[k][i]);
             let solid = pack(source);
             for s in (0..SAMPLES).filter(|s| covers[i] >> s & 1 == 1) {
-                let old = self.colors[at][s];
+                let old = strip.colors[at][s];
                 let new = match &look.blend {
                     Some(blend) => pack(blended(blend, look.blend_color, source, old)),
                     None => solid,
                 };
-                self.colors[at][s] = old & !mask | new & mask;
+                strip.colors[at][s] = old & !mask | new & mask;
                 if look.writes_depth && look.depth.is_some() {
-                    self.depths[at][s] = depths[i][s];
+                    strip.depths[at][s] = depths[i][s];
                 }
             }
         }
