@@ -719,13 +719,19 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
         pointer_at(machine, at, screen)?;
     }
     send_input(machine, &[button("left", false)])?;
-    std::thread::sleep(HOVER_SETTLE);
-    let after = dump_screen(machine, dump, None)?;
+    let mut differing = 0;
+    for _ in 0..PICTURE_STEPS {
+        std::thread::sleep(HOVER_SETTLE);
+        let after = dump_screen(machine, dump, None)?;
+        differing = (0..DRAG_PATCH.0)
+            .flat_map(|dx| (0..DRAG_PATCH.1).map(move |dy| (x + dx, y + dy)))
+            .filter(|&(x, y)| before.at(x, y) != after.at(x + DRAG_BY.0, y + DRAG_BY.1))
+            .count();
+        if differing == 0 {
+            break;
+        }
+    }
     machine.snapshot("settings-dragged")?;
-    let differing = (0..DRAG_PATCH.0)
-        .flat_map(|dx| (0..DRAG_PATCH.1).map(move |dy| (x + dx, y + dy)))
-        .filter(|&(x, y)| before.at(x, y) != after.at(x + DRAG_BY.0, y + DRAG_BY.1))
-        .count();
     if differing > 0 {
         return Err(format!(
             "the dragged window is not where the pointer left it ({differing} pixels differ)"
