@@ -40,12 +40,18 @@ const READERS: &[&str] = &[
     "which",
 ];
 
+const WRITERS: &[&str] = &[
+    "chgrp", "chmod", "chown", "cp", "csplit", "link", "ln", "mkdir", "mktemp", "mv", "patch", "rm", "rmdir", "sed",
+    "sort", "split", "tee", "touch", "uniq", "unlink",
+];
+
 const ACCOUNT_READERS: &[&str] = &["groups", "id", "whoami"];
 
 fn promises(tool: &str) -> Option<&'static str> {
     let kinds = [
         (SILENT, "stdio"),
         (READERS, "stdio rpath tty"),
+        (WRITERS, "stdio rpath wpath cpath dpath fattr chown getpw tty"),
         (ACCOUNT_READERS, "stdio rpath getpw"),
     ];
     kinds
