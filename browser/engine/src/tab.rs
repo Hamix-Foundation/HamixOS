@@ -17,6 +17,7 @@ use crate::page::{Home, Page, WorkerJob, next_number};
 use crate::paint::Focus;
 use crate::script::Effect;
 use crate::script::policy::Policy;
+use crate::selection::{Caret, Drag, Marking, Selection, word_around};
 
 const STYLE_PATIENCE: Duration = Duration::from_secs(4);
 const FIRST_PAUSE: Duration = Duration::from_millis(12);
@@ -73,6 +74,7 @@ pub struct Tab {
     offsets: QuickMap<u32, i32>,
     pub(crate) pointer: Option<(i32, i32)>,
     is_held: bool,
+    marking: Marking,
     work: Work,
     due: Instant,
     committed: Instant,
@@ -160,6 +162,7 @@ impl Tab {
             offsets: QuickMap::default(),
             pointer: None,
             is_held: false,
+            marking: Marking::default(),
             work: Work::Nothing,
             due: now,
             committed: now,
@@ -719,7 +722,9 @@ impl Tab {
         }
         let is_taken = match &command {
             Command::Pointer { action, x, y, .. } => self.point_inside(*action, (*x, *y), &command),
-            Command::Key { .. } | Command::Insert(_) => self.type_into_embed(&command),
+            Command::Key { .. } | Command::Insert(_) | Command::Copy { .. } | Command::SelectAll => {
+                self.type_into_embed(&command)
+            }
             _ => false,
         };
         if is_taken {
@@ -750,6 +755,8 @@ impl Tab {
             } => self.pointer(action, (x, y), modifiers),
             Command::Key { key, modifiers } => self.key(key, modifiers),
             Command::Insert(text) => self.insert(&text),
+            Command::Copy { cut } => self.copy(cut),
+            Command::SelectAll => self.select_all(),
             Command::Scrolled { top, offsets } => {
                 self.top = top;
                 self.scroll_embeds(&offsets);
@@ -880,6 +887,9 @@ impl Tab {
                 for kind in ["pointermove", "mousemove"] {
                     self.fire_heard(node, kind, &details);
                 }
+                if self.is_held && action == Pointer::Move {
+                    self.drag_selection(place);
+                }
             }
             Pointer::Press => {
                 self.is_held = true;
@@ -887,7 +897,7 @@ impl Tab {
                 let node = found.map(|f| f.0);
                 self.fire_heard(node, "pointerdown", &details);
                 if self.fire_heard(node, "mousedown", &details) {
-                    self.press(found);
+                    self.press(found, place, modifiers);
                 } else {
                     self.restate(|s| s.pressed = node);
                 }
@@ -899,6 +909,8 @@ impl Tab {
                     self.fire_heard(found.map(|f| f.0), kind, &details);
                 }
                 let pressed = self.page.as_ref().and_then(|p| p.state.pressed);
+                let pressed = pressed.filter(|_| !self.marking.has_dragged);
+                self.marking.drag = None;
                 self.restate(|s| s.pressed = None);
                 if let (Some(pressed), Some((released, ..)), Some(page)) = (pressed, found, &self.page) {
                     let common = page
@@ -913,7 +925,8 @@ impl Tab {
         }
     }
 
-    fn press(&mut self, found: Option<(NodeId, f32, f32)>) {
+    fn press(&mut self, found: Option<(NodeId, f32, f32)>, place: (i32, i32), modifiers: Modifiers) {
+        let clicks = self.marking.press(Instant::now(), place);
         let Some(page) = &mut self.page else {
             return;
         };
@@ -940,10 +953,143 @@ impl Tab {
             (Some(control), Some((_, x, y))) => page.caret_at(control, x, y),
             _ => 0,
         };
+        let held = self.page.as_ref().and_then(|p| p.focus);
         self.focus(control, caret);
+        match control.filter(|c| self.page.as_ref().is_some_and(|p| p.is_editable(*c))) {
+            Some(control) => {
+                let kept = held.filter(|f| f.node == control && modifiers.shift).map(|f| f.anchor);
+                self.mark_typed(control, caret, kept, clicks);
+            }
+            None => {
+                let at = control.is_none().then(|| self.caret_near(place)).flatten();
+                self.mark_page(at, modifiers.shift, clicks);
+            }
+        }
         let is_select = control.is_some_and(|c| self.kind(c) == Some(ControlKind::Select));
         if let Some(focus) = self.page.as_mut().and_then(|p| p.focus.as_mut()).filter(|_| is_select) {
             focus.popup = true;
+        }
+    }
+
+    fn caret_near(&self, place: (i32, i32)) -> Option<Caret> {
+        let offsets = |id: u32| self.offset(id);
+        self.page.as_ref()?.caret_near(place, self.top, &offsets)
+    }
+
+    fn mark_page(&mut self, at: Option<Caret>, extends: bool, clicks: u8) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let before = page.selection;
+        page.selection = at.and_then(|caret| match (clicks, before.filter(|_| extends)) {
+            (1, Some(held)) => Some(Selection { focus: caret, ..held }),
+            (1, None) => Some(Selection {
+                anchor: caret,
+                focus: caret,
+            }),
+            (2, _) => page.word_at(caret),
+            _ => page.block_at(caret),
+        });
+        self.marking.drag = page.selection.map(|_| Drag::Page);
+        let is_seen = |s: Option<Selection>| s.is_some_and(|s| !s.is_empty());
+        if is_seen(before) || is_seen(page.selection) {
+            self.need(Work::Paint, Instant::now());
+        }
+    }
+
+    fn mark_typed(&mut self, control: NodeId, caret: usize, kept: Option<usize>, clicks: u8) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.selection = None;
+        let value = controls::value(&page.document, control);
+        let (anchor, caret) = match clicks {
+            1 => (kept.unwrap_or(caret), caret),
+            2 => {
+                let byte = value.char_indices().nth(caret).map_or(value.len(), |(i, _)| i);
+                let (start, end) = word_around(&value, byte);
+                (value[..start].chars().count(), value[..end].chars().count())
+            }
+            _ => (0, value.chars().count()),
+        };
+        if let Some(focus) = &mut page.focus {
+            (focus.anchor, focus.caret) = (anchor, caret);
+        }
+        self.marking.drag = Some(Drag::Typed(control));
+        self.need(Work::Paint, Instant::now());
+    }
+
+    fn drag_selection(&mut self, place: (i32, i32)) {
+        if !self.marking.moves_to(place) {
+            return;
+        }
+        match self.marking.drag {
+            Some(Drag::Page) => {
+                let Some(caret) = self.caret_near(place) else {
+                    return;
+                };
+                if let Some(selection) = self.page.as_mut().and_then(|p| p.selection.as_mut())
+                    && selection.focus != caret
+                {
+                    selection.focus = caret;
+                    self.need(Work::Paint, Instant::now());
+                }
+                let beyond = place.1.min(0) + (place.1 - self.medium.height as i32).max(0);
+                if beyond != 0 {
+                    self.reports.push(Report::ScrollTo((self.top + beyond).max(0)));
+                }
+            }
+            Some(Drag::Typed(control)) => {
+                let found = self.find(place).filter(|f| f.0 == control);
+                let Some(page) = &mut self.page else {
+                    return;
+                };
+                if let Some((_, x, y)) = found {
+                    let caret = page.caret_at(control, x, y);
+                    if let Some(focus) = page.focus.as_mut().filter(|f| f.node == control && f.caret != caret) {
+                        focus.caret = caret;
+                        self.need(Work::Paint, Instant::now());
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn select_all(&mut self) {
+        if let Some((node, _, value, _)) = self.editing() {
+            let end = value.chars().count();
+            self.mark_typed(node, end, Some(0), 1);
+            self.marking.drag = None;
+            return;
+        }
+        if let Some(page) = &mut self.page {
+            page.selection = page.everything();
+            self.need(Work::Paint, Instant::now());
+        }
+    }
+
+    fn copy(&mut self, cut: bool) {
+        let typed = self.editing().and_then(|(node, caret, value, _)| {
+            let anchor = self.page.as_ref()?.focus?.anchor;
+            (anchor != caret).then_some((node, caret, anchor, value))
+        });
+        let text = match typed {
+            Some((node, caret, anchor, value)) => {
+                let element = self.page.as_ref().and_then(|p| p.document.element(node));
+                if element.is_some_and(|e| e.get("type") == Some("password")) {
+                    return;
+                }
+                let text = String::from(edit::between(&value, anchor, caret));
+                if cut {
+                    self.edited(node, edit::erase(&value, anchor, caret));
+                }
+                text
+            }
+            None => self.page.as_ref().map_or_else(String::new, Page::selected_text),
+        };
+        if !text.is_empty() {
+            self.reports.push(Report::Copied(text));
         }
     }
 
@@ -960,6 +1106,7 @@ impl Tab {
         page.focus = node.map(|node| Focus {
             node,
             caret,
+            anchor: caret,
             popup: false,
         });
         let editing = node
@@ -1171,6 +1318,7 @@ impl Tab {
         page.focus = Some(Focus {
             node,
             caret: change.caret,
+            anchor: change.caret,
             popup: false,
         });
         let changed = before != change.text;
@@ -1199,6 +1347,8 @@ impl Tab {
             .page
             .as_ref()
             .and_then(|p| p.document.attribute(node, "maxlength")?.trim().parse().ok());
+        let anchor = self.page.as_ref().and_then(|p| p.focus).map_or(caret, |f| f.anchor);
+        let Edited { text: value, caret } = edit::erase(&value, anchor, caret);
         self.edited(
             node,
             edit::insert(&value, caret, &text, limit.unwrap_or(MAX_TEXT).min(MAX_TEXT)),
@@ -1243,7 +1393,19 @@ impl Tab {
         let Some((node, caret, value, is_area)) = self.editing() else {
             return;
         };
+        let anchor = focus.anchor.min(value.chars().count());
         match key {
+            Key::Backspace | Key::Delete if anchor != caret => {
+                self.edited(node, edit::erase(&value, anchor, caret));
+            }
+            Key::Left | Key::Right if anchor != caret && !modifiers.shift => {
+                let caret = if key == Key::Left {
+                    anchor.min(caret)
+                } else {
+                    anchor.max(caret)
+                };
+                self.edited(node, Edited { text: value, caret });
+            }
             Key::Char(c) if !modifiers.control && !modifiers.alt => self.insert(c.encode_utf8(&mut [0; 4])),
             Key::Enter if is_area => self.insert("\n"),
             Key::Enter => {
@@ -1259,7 +1421,14 @@ impl Tab {
             }
             _ => {
                 if let Some(change) = edit::apply(&value, caret, key, modifiers) {
+                    let moved = change.text == value;
                     self.edited(node, change);
+                    if let Some(held) = self.page.as_mut().and_then(|p| p.focus.as_mut())
+                        && moved
+                        && modifiers.shift
+                    {
+                        held.anchor = anchor;
+                    }
                 }
             }
         }

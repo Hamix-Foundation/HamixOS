@@ -595,3 +595,88 @@ fn new_words_in_an_option_widen_the_list() {
     changed.update();
     assert!(by_id(&changed, "s").width > narrow);
 }
+
+const MARKED_PAGE: &str = "<body style='margin:0;font-size:16px'><p id=one style='margin:0'>Alpha beta gamma</p>\
+    <p id=two style='margin:0'>delta epsilon</p><input id=field value='hello world' style='width:300px'>";
+
+fn mouse(tab: &mut Tab, action: Pointer, (x, y): (f32, f32), shift: bool) {
+    tab.command(Command::Pointer {
+        action,
+        x: x as i32,
+        y: y as i32,
+        modifiers: Modifiers {
+            shift,
+            ..Modifiers::default()
+        },
+    });
+}
+
+fn copied(tab: &mut Tab, cut: bool) -> Option<String> {
+    tab.take_reports();
+    tab.command(Command::Copy { cut });
+    tab.take_reports().into_iter().find_map(|r| match r {
+        Report::Copied(text) => Some(text),
+        _ => None,
+    })
+}
+
+#[test]
+fn page_text_is_selected_with_the_mouse_and_copied() {
+    let work = || {
+        let mut tab = opened(MARKED_PAGE);
+        settle(&mut tab);
+        let one = by_id(tab.page().expect("page"), "one");
+        let two = by_id(tab.page().expect("page"), "two");
+        let start = (1.0, one.y + one.height / 2.0);
+        assert_eq!(copied(&mut tab, false), None);
+        mouse(&mut tab, Pointer::Press, start, false);
+        mouse(&mut tab, Pointer::Move, (600.0, two.y + two.height / 2.0), false);
+        mouse(&mut tab, Pointer::Release, (600.0, two.y + two.height / 2.0), false);
+        assert_eq!(
+            copied(&mut tab, false).as_deref(),
+            Some("Alpha beta gamma\ndelta epsilon")
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..2 {
+            mouse(&mut tab, Pointer::Press, start, false);
+            mouse(&mut tab, Pointer::Release, start, false);
+        }
+        assert_eq!(copied(&mut tab, false).as_deref(), Some("Alpha"));
+        mouse(&mut tab, Pointer::Press, start, false);
+        mouse(&mut tab, Pointer::Release, start, false);
+        assert_eq!(copied(&mut tab, false).as_deref(), Some("Alpha beta gamma"));
+        tab.command(Command::SelectAll);
+        let all = copied(&mut tab, false).expect("everything");
+        assert!(all.starts_with("Alpha beta gamma\ndelta epsilon"), "{all:?}");
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the text is selected");
+}
+
+#[test]
+fn a_field_replaces_cuts_and_copies_its_selection() {
+    let work = || {
+        let mut tab = opened(MARKED_PAGE);
+        settle(&mut tab);
+        click(&mut tab, "field");
+        tab.command(Command::SelectAll);
+        assert_eq!(copied(&mut tab, true).as_deref(), Some("hello world"));
+        assert_eq!(copied(&mut tab, false), None);
+        tab.command(Command::Insert("one two".into()));
+        for key in [Key::Left, Key::Left, Key::Left] {
+            tab.command(Command::Key {
+                key,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            });
+        }
+        assert_eq!(copied(&mut tab, false).as_deref(), Some("two"));
+        tab.command(Command::Insert("six".into()));
+        tab.command(Command::SelectAll);
+        assert_eq!(copied(&mut tab, false).as_deref(), Some("one six"));
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the field is edited");
+}

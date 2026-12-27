@@ -92,6 +92,10 @@ pub enum Command {
     Stop,
     Film(Notice),
     Visible(bool),
+    Copy {
+        cut: bool,
+    },
+    SelectAll,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +192,7 @@ pub enum Report {
     Renamed(String),
     Film(Order),
     Drawn(Drawn),
+    Copied(String),
 }
 
 fn write_modifiers(w: &mut Writer, m: Modifiers) {
@@ -266,6 +271,11 @@ impl Command {
                 w.byte(8);
                 w.flag(*is_visible);
             }
+            Self::Copy { cut } => {
+                w.byte(9);
+                w.flag(*cut);
+            }
+            Self::SelectAll => w.byte(10),
         }
         w.bytes
     }
@@ -311,6 +321,8 @@ impl Command {
             6 => Self::Stop,
             7 => Self::Film(Notice::decode(r.block()?)?),
             8 => Self::Visible(r.flag()?),
+            9 => Self::Copy { cut: r.flag()? },
+            10 => Self::SelectAll,
             _ => return None,
         })
     }
@@ -400,6 +412,10 @@ impl Report {
                 w.byte(15);
                 w.block(&order.encode());
             }
+            Self::Copied(text) => {
+                w.byte(17);
+                w.text(text);
+            }
             Self::Drawn(drawn) => {
                 w.byte(16);
                 drawn.write(&mut w);
@@ -454,6 +470,7 @@ impl Report {
             13 => Self::Renamed(r.text()?),
             15 => Self::Film(Order::decode(r.block()?)?),
             16 => Self::Drawn(Drawn::read(&mut r)?),
+            17 => Self::Copied(r.text()?),
             _ => return None,
         })
     }

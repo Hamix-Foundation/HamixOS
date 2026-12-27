@@ -341,6 +341,9 @@ impl<'a> Browser<'a> {
             }
             chrome::RELOAD => self.reload(),
             chrome::PASTE => self.paste(),
+            chrome::COPY => self.edit_command('c'),
+            chrome::CUT => self.edit_command('x'),
+            chrome::SELECT_ALL => self.edit_command('a'),
             chrome::COPY_ADDRESS => {
                 if let Some(url) = self.tabs.get(self.current).map(|t| t.url.as_str())
                     && url != START
@@ -382,6 +385,26 @@ impl<'a> Browser<'a> {
         self.refresh();
     }
 
+    fn edit_command(&mut self, letter: char) {
+        if !self.is_page_focused() {
+            let address = self.chrome.address;
+            match letter {
+                'a' => self.window.ui().select_all(address),
+                _ => {
+                    self.window.clipboard_command(letter);
+                }
+            }
+            return;
+        }
+        let Some(tab) = self.tab() else {
+            return;
+        };
+        match letter {
+            'a' => tab.send(Command::SelectAll),
+            _ => tab.copy(letter == 'x'),
+        }
+    }
+
     fn paste(&mut self) {
         if !self.is_page_focused() {
             self.window.clipboard_command('v');
@@ -402,6 +425,9 @@ impl<'a> Browser<'a> {
             'l' => chrome::ADDRESS,
             'r' => chrome::RELOAD,
             'v' => chrome::PASTE,
+            'c' => chrome::COPY,
+            'x' => chrome::CUT,
+            'a' => chrome::SELECT_ALL,
             _ => return false,
         };
         self.perform(command);
@@ -647,6 +673,7 @@ impl<'a> Browser<'a> {
     fn collect(&mut self) {
         let height = self.size.1;
         let mut to_open = Vec::new();
+        let mut copied = None;
         let mut changed_chrome = false;
         let mut failed = false;
         for index in 0..self.tabs.len() {
@@ -671,12 +698,17 @@ impl<'a> Browser<'a> {
             }
             changed_chrome |= changes.chrome || closed;
             to_open.extend(changes.open);
+            copied = changes.copied.or(copied);
             if index == self.current && changes.hint {
                 self.stale = true;
             }
             if index == self.current && (changes.scene || has_moved) {
                 self.stale = true;
             }
+        }
+        if let Some(text) = copied {
+            println!("nook-browser: copied {} characters", text.chars().count());
+            self.copy(&text);
         }
         for url in to_open {
             self.new_tab(&url, false);

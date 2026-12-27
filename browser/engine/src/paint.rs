@@ -13,6 +13,7 @@ use crate::layout::{Bounds, Fonts, Frame, FrameId, Kind, Line, Marker, PartKind,
 use crate::pictures::{PictureKey, PictureSource, Pictures};
 use crate::reels::{BAR_EDGE, Reel, bar_of};
 use crate::resources::Resources;
+use crate::selection::{Caret, Selection, Spot, covered};
 use crate::svg::Looks;
 
 const PAPER: Color = Color(0xffff_ffff);
@@ -41,6 +42,7 @@ pub struct Hit {
 pub struct Focus {
     pub node: NodeId,
     pub caret: usize,
+    pub anchor: usize,
     pub popup: bool,
 }
 
@@ -51,7 +53,10 @@ pub struct Painted {
     pub spaces: Vec<(usize, Space)>,
     pub caret: Option<Bounds>,
     pub films: Vec<(u32, (u32, u32))>,
+    pub spots: Vec<Spot>,
 }
+
+const HIGHLIGHT: Color = Color::rgb(0xb3, 0xd4, 0xfc);
 
 fn fitted(style: &Style, fit: ObjectFit, natural: (f32, f32), area: &Bounds) -> Bounds {
     let (across, along) = (area.width / natural.0, area.height / natural.1);
@@ -80,6 +85,7 @@ pub struct Canvas<'a> {
     pub focus: Option<Focus>,
     pub root: FrameId,
     looks: &'a Looks,
+    selection: Option<(Caret, Caret)>,
     out: Painted,
     space: usize,
     clips: usize,
@@ -226,6 +232,7 @@ impl<'a> Canvas<'a> {
         focus: Option<Focus>,
         root: FrameId,
         looks: &'a Looks,
+        selection: Option<Selection>,
     ) -> Self {
         Self {
             document,
@@ -236,6 +243,7 @@ impl<'a> Canvas<'a> {
             focus,
             root,
             looks,
+            selection: selection.map(Selection::range),
             out: Painted::default(),
             space: 0,
             clips: 0,
@@ -1453,6 +1461,16 @@ impl<'a> Canvas<'a> {
                             self.hit(bounds, node, &owner.style);
                         }
                         if owner.style.visibility == Visibility::Visible {
+                            let (from, to) = (start as usize, end as usize);
+                            self.out.spots.push(Spot {
+                                frame: id,
+                                owner: part.owner,
+                                start: from,
+                                end: to,
+                                area: bounds,
+                                space: self.space,
+                            });
+                            self.highlight(id, &owner.style, &bounds, (from, to));
                             let run = &text[start as usize..end as usize];
                             let own = owner.style.color;
                             let middle = bounds.x + part.width / 2.0;
@@ -1468,6 +1486,52 @@ impl<'a> Canvas<'a> {
             }
             self.ellipsis(line);
         }
+    }
+
+    fn typed_selection(&self, id: FrameId) -> Option<(Caret, Caret)> {
+        let frame = self.frame(id);
+        let focus = self
+            .focus
+            .filter(|f| Some(f.node) == frame.node && f.anchor != f.caret)?;
+        let value = controls::value(self.document, focus.node);
+        let element = self.document.element(focus.node)?;
+        let is_hidden = element.get("type") == Some("password");
+        let place = |index: usize| {
+            let byte = value.char_indices().nth(index).map_or(value.len(), |(i, _)| i);
+            let at = match is_hidden {
+                true => index.min(value.chars().count()) * '•'.len_utf8(),
+                false => Self::offset_in(&value, byte),
+            };
+            Caret { frame: id, at }
+        };
+        let (from, to) = (focus.anchor.min(focus.caret), focus.anchor.max(focus.caret));
+        Some((place(from), place(to)))
+    }
+
+    fn highlight(&mut self, id: FrameId, style: &Style, bounds: &Bounds, (start, end): (usize, usize)) {
+        let Some(range) = self.typed_selection(id).or(self.selection) else {
+            return;
+        };
+        let Some((from, to)) = covered(range, id, start, end) else {
+            return;
+        };
+        let text = self.frame(id).text();
+        let width = |upto: usize| {
+            let part = text.get(start..upto).unwrap_or("");
+            self.fonts
+                .width(font_style(style), style.font_size, style.letter_spacing, part)
+        };
+        let (left, right) = (width(from), width(to));
+        let area = Bounds {
+            x: bounds.x + left,
+            width: right - left,
+            ..*bounds
+        };
+        self.push(Item::Box {
+            area: snapped(&area),
+            corners: Radii::default(),
+            fill: Fill::Solid(HIGHLIGHT),
+        });
     }
 
     fn ellipsis(&mut self, line: &Line) {
@@ -1780,6 +1844,20 @@ impl Painted {
                 inside.then(|| (px, py + offsets(id).clamp(0, limit) as f32))
             }
         }
+    }
+
+    pub fn nearest(&self, x: f32, y: f32, top: i32, offsets: &dyn Fn(u32) -> i32) -> Option<(Spot, f32)> {
+        let mut known: Vec<Option<Option<(f32, f32)>>> = vec![None; self.spaces.len()];
+        let outside = |at: f32, low: f32, high: f32| (low - at).max(at - high).max(0.0);
+        let placed = self.spots.iter().filter_map(|spot| {
+            let place = *known[spot.space].get_or_insert_with(|| self.to_space(spot.space, (x, y), top, offsets));
+            let (px, py) = place?;
+            let across = outside(px, spot.area.x, spot.area.right());
+            let along = outside(py, spot.area.y, spot.area.bottom());
+            Some(((along, across), *spot, px))
+        });
+        let best = placed.min_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+        best.map(|(_, spot, px)| (spot, px))
     }
 
     pub fn find(&self, x: f32, y: f32, top: i32, offsets: &dyn Fn(u32) -> i32) -> Option<(NodeId, f32, f32)> {

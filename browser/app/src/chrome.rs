@@ -26,6 +26,9 @@ pub const ADDRESS: u32 = 9;
 pub const ABOUT: u32 = 10;
 pub const OPEN_LINK: u32 = 11;
 pub const COPY_LINK: u32 = 12;
+pub const COPY: u32 = 13;
+pub const CUT: u32 = 14;
+pub const SELECT_ALL: u32 = 15;
 
 pub struct Chrome {
     pub tabs: NodeId,
@@ -46,8 +49,12 @@ fn menus() -> Vec<Menu> {
             .separator()
             .item(MenuItem::action("Quit", QUIT).shortcut('q').icon(&icons::CLOSE)),
         Menu::new("Edit")
-            .item(MenuItem::action("Copy Address", COPY_ADDRESS).icon(&icons::COPY))
-            .item(MenuItem::action("Paste", PASTE).icon(&icons::PASTE)),
+            .item(MenuItem::action("Cut", CUT).shortcut('x'))
+            .item(MenuItem::action("Copy", COPY).shortcut('c').icon(&icons::COPY))
+            .item(MenuItem::action("Paste", PASTE).shortcut('v').icon(&icons::PASTE))
+            .item(MenuItem::action("Select All", SELECT_ALL).shortcut('a'))
+            .separator()
+            .item(MenuItem::action("Copy Address", COPY_ADDRESS)),
         Menu::new("Go")
             .item(MenuItem::action("Back", BACK).icon(&icons::BACK))
             .item(MenuItem::action("Forward", FORWARD).icon(&icons::FORWARD))
@@ -69,14 +76,17 @@ pub fn link_menu() -> [MenuItem; 2] {
     ]
 }
 
-pub fn page_menu(back: bool, forward: bool) -> [MenuItem; 4] {
+pub fn page_menu(back: bool, forward: bool) -> [MenuItem; 7] {
     [
         MenuItem::action("Back", BACK).icon(&icons::BACK).enabled(back),
         MenuItem::action("Forward", FORWARD)
             .icon(&icons::FORWARD)
             .enabled(forward),
         MenuItem::action("Reload", RELOAD).icon(&icons::REFRESH),
+        MenuItem::action("Copy", COPY).icon(&icons::COPY),
+        MenuItem::action("Cut", CUT),
         MenuItem::action("Paste", PASTE).icon(&icons::PASTE),
+        MenuItem::action("Select All", SELECT_ALL),
     ]
 }
 

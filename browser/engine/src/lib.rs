@@ -21,6 +21,7 @@ mod png;
 mod reels;
 mod resources;
 mod script;
+mod selection;
 mod surfaces;
 mod svg;
 mod tab;

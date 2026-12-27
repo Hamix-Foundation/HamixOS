@@ -49,6 +49,7 @@ pub struct Tab<L> {
     pub link: Option<String>,
     pub over_text: bool,
     pub editing: bool,
+    copying: bool,
     visits: Vec<Visit>,
     at: usize,
     travelling: Option<usize>,
@@ -64,6 +65,7 @@ pub struct Changes {
     pub chrome: bool,
     pub open: Vec<String>,
     pub log: Vec<String>,
+    pub copied: Option<String>,
     pub committed: bool,
     pub finished: bool,
 }
@@ -89,6 +91,7 @@ impl<L: Link> Tab<L> {
             link: None,
             over_text: false,
             editing: false,
+            copying: false,
             visits: Vec::new(),
             at: 0,
             travelling: None,
@@ -127,6 +130,11 @@ impl<L: Link> Tab<L> {
                 "This page stopped working. Press Ctrl+R to load it again.",
             ));
         }
+    }
+
+    pub fn copy(&mut self, cut: bool) {
+        self.copying = true;
+        self.send(Command::Copy { cut });
     }
 
     pub fn send(&self, command: Command) {
@@ -371,6 +379,11 @@ impl<L: Link> Tab<L> {
                     news.scene = true;
                 }
                 Report::Editing(editing) => self.editing = editing,
+                Report::Copied(text) => {
+                    if core::mem::take(&mut self.copying) {
+                        news.copied = Some(text);
+                    }
+                }
                 Report::OpenTab(url) => news.open.push(url),
                 Report::Log(text) => news.log.push(text),
                 Report::Film(order) => {

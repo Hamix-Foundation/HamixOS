@@ -919,22 +919,36 @@ fn page_stays_painted(machine: &mut Machine, dump: &Path) -> Result<(), String> 
     Ok(())
 }
 
+const HIGHLIGHT: Colour = Colour(0xb3, 0xd4, 0xfc);
+const HIGHLIGHT_PIXELS: usize = 200;
+
+fn text_is_selected_and_copied(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    machine.press("ctrl-a")?;
+    appears(machine, dump, HIGHLIGHT, HIGHLIGHT_PIXELS, "the selection")?;
+    machine.press("ctrl-c")?;
+    machine.expect("nook-browser: copied 8 characters", STEP_BUDGET)
+}
+
 const PICTURE_STEP: Duration = Duration::from_millis(500);
 const PICTURE_STEPS: usize = 120;
 
-fn picture_appears(machine: &mut Machine, dump: &Path) -> Result<(), String> {
-    let (r, g, b) = crate::browser::PICTURE_COLOR;
+fn appears(machine: &mut Machine, dump: &Path, colour: Colour, least: usize, what: &str) -> Result<(), String> {
     let mut shown = 0;
     for _ in 0..PICTURE_STEPS {
         let image = dump_screen(machine, dump, None)?;
         let all = (0..image.height()).flat_map(|y| (0..image.width()).map(move |x| (x, y)));
-        shown = all.filter(|(x, y)| image.at(*x, *y) == Colour(r, g, b)).count();
-        if shown >= 64 * 64 {
+        shown = all.filter(|(x, y)| image.at(*x, *y) == colour).count();
+        if shown >= least {
             return Ok(());
         }
         std::thread::sleep(PICTURE_STEP);
     }
-    Err(format!("the browser shows {shown} pixels of the picture"))
+    Err(format!("the browser shows {shown} pixels of {what}"))
+}
+
+fn picture_appears(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    appears(machine, dump, Colour(r, g, b), 64 * 64, "the picture")
 }
 
 const PLAYER_FILE: &str = "usr/libexec/hxweb-media";
@@ -969,6 +983,7 @@ fn browser(machine: &mut Machine, arch: Arch, (width, height): (usize, usize), d
     open_page(machine, &site)?;
     type_text(machine, "hx\n")?;
     machine.expect(&format!("nook-browser: loaded {site}found?q=hx (Found)"), PAGE_BUDGET)?;
+    text_is_selected_and_copied(machine, dump)?;
     for wanted in ["/style.css", "/script.js", "/data.json", "/picture.svg", "/found?q=hx"] {
         if !visits.contains(wanted) {
             return Err(format!("the browser never asked for {wanted}"));

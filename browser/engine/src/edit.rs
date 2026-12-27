@@ -42,6 +42,17 @@ fn word_after(chars: &[char], caret: usize) -> usize {
         .map_or(chars.len(), |i| word + i)
 }
 
+pub fn between(text: &str, one: usize, other: usize) -> &str {
+    &text[byte_at(text, one.min(other))..byte_at(text, one.max(other))]
+}
+
+pub fn erase(text: &str, one: usize, other: usize) -> Edited {
+    let mut out = String::from(text);
+    let caret = one.min(other).min(text.chars().count());
+    out.replace_range(byte_at(text, caret)..byte_at(text, one.max(other)), "");
+    Edited { caret, text: out }
+}
+
 pub fn insert(text: &str, caret: usize, added: &str, limit: usize) -> Edited {
     let room = limit.saturating_sub(text.chars().count());
     let added: String = added.chars().take(room).collect();

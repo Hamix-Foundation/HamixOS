@@ -446,6 +446,25 @@ impl Window {
             Key::Ctrl('r') => self.reload()?,
             Key::Ctrl('q') => self.closing = true,
             Key::Ctrl('v') => self.display.paste()?,
+            Key::Ctrl(letter @ ('c' | 'x')) if self.is_typing => {
+                if self.is_all_selected {
+                    self.display.copy(&self.typed)?;
+                    if letter == 'x' {
+                        self.typed.clear();
+                        self.stale = true;
+                    }
+                }
+            }
+            Key::Ctrl(letter @ ('c' | 'x')) => {
+                if let Some(tab) = self.tab() {
+                    tab.copy(letter == 'x');
+                }
+            }
+            Key::Ctrl('a') if !self.is_typing => {
+                if let Some(tab) = self.tab() {
+                    tab.send(Command::SelectAll);
+                }
+            }
             Key::Tab if self.keys.ctrl() && self.keys.shift() => self.select((self.current + tabs - 1) % tabs),
             Key::Tab if self.keys.ctrl() => self.select((self.current + 1) % tabs),
             Key::Left if self.keys.alt() => self.travel(false),
@@ -585,6 +604,7 @@ impl Window {
         self.show_films();
         let height = self.page.1;
         let mut to_open = Vec::new();
+        let mut copied = None;
         let mut has_new_title = false;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let (reports, closed) = tab.take_reports();
@@ -596,6 +616,7 @@ impl Window {
                 tab.fail();
             }
             to_open.extend(changes.open);
+            copied = changes.copied.or(copied);
             if index != self.current {
                 self.stale |= changes.chrome;
                 continue;
@@ -604,6 +625,9 @@ impl Window {
             self.stale |= changes.scene || changes.hint || changes.chrome || closed || tab.top != before;
         }
         self.rouse();
+        if let Some(text) = copied {
+            self.display.copy(&text)?;
+        }
         for url in to_open {
             self.new_tab(&url, false)?;
         }
@@ -711,6 +735,10 @@ impl Window {
                 None => Ok(()),
             },
             Event::Input(input) => self.input(input),
+            Event::Descriptor(descriptor) => {
+                self.display.keep_descriptor(descriptor);
+                Ok(())
+            }
             Event::Page => Ok(()),
             Event::Gone => Err(io::Error::other("the Wayland server closed the connection")),
         }

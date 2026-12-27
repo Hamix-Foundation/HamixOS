@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -11,7 +14,7 @@ use wayland_wire::{Args, HEADER_BYTES, Message, Writer, header};
 
 use crate::Event;
 use crate::memory::Mapping;
-use crate::socket::send_with_descriptor;
+use crate::socket::{receive, send_with_descriptor};
 
 const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
@@ -35,6 +38,7 @@ enum Object {
     ShapeDevice,
     Clipboard,
     Offer,
+    Source,
     Surface,
     ShellSurface,
     Toplevel,
@@ -91,6 +95,8 @@ pub struct Display {
     serial: u32,
     pointer_serial: u32,
     offer: Option<u32>,
+    descriptors: VecDeque<OwnedFd>,
+    copied: Arc<str>,
     wanted: (u32, u32),
     title: String,
     is_ready: bool,
@@ -106,14 +112,19 @@ fn socket_path() -> Option<PathBuf> {
     }
 }
 
-fn listen(mut socket: UnixStream, events: &Sender<Event>) {
+fn listen(socket: &UnixStream, events: &Sender<Event>) {
     let mut bytes = Vec::new();
     let mut part = vec![0; READ_BYTES];
     loop {
-        let Ok(count @ 1..) = socket.read(&mut part) else {
+        let Ok((count @ 1.., descriptors)) = receive(socket, &mut part) else {
             let _ = events.send(Event::Gone);
             return;
         };
+        for descriptor in descriptors {
+            if events.send(Event::Descriptor(descriptor)).is_err() {
+                return;
+            }
+        }
         bytes.extend_from_slice(&part[..count]);
         let mut at = 0;
         while let Ok(Some(head)) = header(&bytes[at..]) {
@@ -139,7 +150,7 @@ impl Display {
         let path = socket_path().ok_or_else(|| missing("socket"))?;
         let socket = UnixStream::connect(path)?;
         let (source, listener) = (socket.try_clone()?, events.clone());
-        std::thread::spawn(move || listen(source, &listener));
+        std::thread::spawn(move || listen(&source, &listener));
         let mut display = Self {
             socket,
             writer: Writer::default(),
@@ -150,6 +161,8 @@ impl Display {
             serial: 0,
             pointer_serial: 0,
             offer: None,
+            descriptors: VecDeque::new(),
+            copied: Arc::from(""),
             wanted: (0, 0),
             title: String::new(),
             is_ready: false,
@@ -249,6 +262,23 @@ impl Display {
         if let Some(toplevel) = self.find(Object::Toplevel) {
             self.request(toplevel, 13);
         }
+    }
+
+    pub fn keep_descriptor(&mut self, descriptor: OwnedFd) {
+        self.descriptors.push_back(descriptor);
+    }
+
+    pub fn copy(&mut self, text: &str) -> io::Result<()> {
+        let (Some(manager), Some(device)) = (self.find(Object::Clipboards), self.find(Object::Clipboard)) else {
+            return Ok(());
+        };
+        self.copied = Arc::from(text);
+        let source = self.create(Object::Source);
+        self.request(manager, 0).uint(source);
+        self.request(source, 0).string(TEXT);
+        let serial = self.serial;
+        self.request(device, 1).uint(source).uint(serial);
+        self.flush()
     }
 
     pub fn paste(&mut self) -> io::Result<()> {
@@ -487,6 +517,22 @@ impl Display {
                 let is_vertical = args.uint().map_err(bad)? == 0;
                 let amount = args.int().map_err(bad)? as f32 / 256.0;
                 is_vertical.then_some(Input::Wheel(amount))
+            }
+            (_, Some(Object::Keyboard), 0) => {
+                self.descriptors.pop_front();
+                None
+            }
+            (_, Some(Object::Source), 1) => {
+                if let Some(descriptor) = self.descriptors.pop_front() {
+                    let text = self.copied.clone();
+                    std::thread::spawn(move || File::from(descriptor).write_all(text.as_bytes()));
+                }
+                None
+            }
+            (_, Some(Object::Source), 2) => {
+                self.request(object, 1);
+                self.objects.remove(&object);
+                None
             }
             (_, Some(Object::Keyboard), 1) => Some(Input::Focus(true)),
             (_, Some(Object::Keyboard), 2) => Some(Input::Focus(false)),

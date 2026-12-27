@@ -28,6 +28,7 @@ use crate::resources::{self, Artwork, Resources, Slot};
 use crate::script::natives::Asked;
 use crate::script::policy::{has_acceptable_type, is_script_type, is_style_type, matches_integrity};
 use crate::script::{Machine, Web, policy::Policy};
+use crate::selection::{Caret, Selection, text_of, word_around};
 use crate::svg::Looks;
 use crate::tab::Work;
 
@@ -148,6 +149,7 @@ pub struct Page {
     pub resources: Resources,
     pub state: ElementState,
     pub focus: Option<Focus>,
+    pub selection: Option<Selection>,
     pub medium: Medium,
     pub painted: Painted,
     pub frames: Vec<Frame>,
@@ -217,6 +219,7 @@ impl Page {
             resources: Resources::new(base),
             state: ElementState::default(),
             focus: None,
+            selection: None,
             medium,
             painted: Painted::default(),
             frames: Vec::new(),
@@ -688,6 +691,63 @@ impl Page {
         self.queue.clear();
     }
 
+    pub fn caret_near(&self, (x, y): (i32, i32), top: i32, offsets: &dyn Fn(u32) -> i32) -> Option<Caret> {
+        let (spot, x) = self.painted.nearest(x as f32, y as f32, top, offsets)?;
+        let text = self
+            .frames
+            .get(spot.frame.0 as usize)?
+            .text()
+            .get(spot.start..spot.end)?;
+        let style = &self.frames.get(spot.owner.0 as usize)?.style;
+        let mut pen = spot.area.x;
+        let past = text.char_indices().find(|(at, c)| {
+            let one = &text[*at..*at + c.len_utf8()];
+            let advance = self
+                .fonts
+                .width(font_style(style), style.font_size, style.letter_spacing, one);
+            let is_here = x < pen + advance / 2.0;
+            pen += advance;
+            is_here
+        });
+        Some(Caret {
+            frame: spot.frame,
+            at: spot.start + past.map_or(text.len(), |(at, _)| at),
+        })
+    }
+
+    pub fn word_at(&self, caret: Caret) -> Option<Selection> {
+        let text = self.frames.get(caret.frame.0 as usize)?.text();
+        let (start, end) = word_around(text, caret.at);
+        Some(Selection {
+            anchor: Caret { at: start, ..caret },
+            focus: Caret { at: end, ..caret },
+        })
+    }
+
+    pub fn block_at(&self, caret: Caret) -> Option<Selection> {
+        let end = self.frames.get(caret.frame.0 as usize)?.text().len();
+        Some(Selection {
+            anchor: Caret { at: 0, ..caret },
+            focus: Caret { at: end, ..caret },
+        })
+    }
+
+    pub fn everything(&self) -> Option<Selection> {
+        let spots = &self.painted.spots;
+        let first = spots.iter().map(|s| (s.frame, s.start)).min()?;
+        let last = spots.iter().map(|s| (s.frame, s.end)).max()?;
+        let caret = |(frame, at)| Caret { frame, at };
+        Some(Selection {
+            anchor: caret(first),
+            focus: caret(last),
+        })
+    }
+
+    pub fn selected_text(&self) -> String {
+        let selection = self.selection.filter(|s| s.is_within(&self.frames));
+        selection.map_or_else(String::new, |s| text_of(s.range(), &self.frames, &self.painted.spots))
+    }
+
     pub fn caret_at(&self, control: NodeId, x: f32, y: f32) -> usize {
         let Some(frame) = self.frames.iter().find(|f| f.node == Some(control) && !f.anonymous) else {
             return 0;
@@ -1119,6 +1179,7 @@ impl Page {
             self.focus,
             FrameId(0),
             &self.looks,
+            self.selection.filter(|s| s.is_within(&self.frames)),
         );
         self.painted = canvas.run(self.medium.width, self.medium.height);
         for (film, room) in std::mem::take(&mut self.painted.films) {
@@ -1288,6 +1349,10 @@ impl Page {
 
     pub fn title(&self) -> String {
         self.document.title().unwrap_or_else(|| self.url.to_string())
+    }
+
+    pub fn is_editable(&self, node: NodeId) -> bool {
+        self.document.element(node).is_some_and(controls::is_editable)
     }
 
     pub fn is_control(&self, node: NodeId) -> Option<NodeId> {

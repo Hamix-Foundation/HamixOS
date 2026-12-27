@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use nook_browser_core::{START, resolve};
 
 pub enum Event {
+    Descriptor(std::os::fd::OwnedFd),
     Display(u32, u16, Vec<u8>),
     Input(display::Input),
     Page,
