@@ -1,12 +1,16 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use nook_scene::Scene;
 use nook_scene::codec::{Reader, Writer};
+use nook_scene::{Glyph, Scene, Stroke};
+
+use crate::film::{Notice, Order};
 
 const MAX_OFFSETS: u32 = 4096;
 const MAX_EDGE: u32 = 1 << 14;
 const MAX_LINK: usize = 1 << 16;
+const MAX_GLYPHS: u32 = 1 << 16;
+const MAX_STROKES: u32 = 1 << 18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -86,6 +90,67 @@ pub enum Command {
         offsets: Vec<(u32, i32)>,
     },
     Stop,
+    Film(Notice),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    pub face: u32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub glyphs: Vec<(char, Glyph)>,
+}
+
+impl Drawn {
+    fn write(&self, w: &mut Writer) {
+        w.number(self.face);
+        w.real(self.ascent);
+        w.real(self.descent);
+        w.number(self.glyphs.len() as u32);
+        for (c, glyph) in &self.glyphs {
+            w.number(u32::from(*c));
+            w.real(glyph.advance);
+            w.number(glyph.strokes.len() as u32);
+            for stroke in &glyph.strokes {
+                let (kind, values): (u8, &[f32]) = match stroke {
+                    Stroke::Move(x, y) => (0, &[*x, *y]),
+                    Stroke::Line(x, y) => (1, &[*x, *y]),
+                    Stroke::Quad(a, b, x, y) => (2, &[*a, *b, *x, *y]),
+                    Stroke::Close => (3, &[]),
+                };
+                w.byte(kind);
+                values.iter().for_each(|v| w.real(*v));
+            }
+        }
+    }
+
+    fn read(r: &mut Reader) -> Option<Self> {
+        let face = r.number()?;
+        let (ascent, descent) = (r.real()?, r.real()?);
+        let count = r.number().filter(|n| *n <= MAX_GLYPHS)?;
+        let glyphs = (0..count).map(|_| {
+            let c = char::from_u32(r.number()?)?;
+            let advance = r.real()?;
+            let count = r.number().filter(|n| *n <= MAX_STROKES)?;
+            let strokes = (0..count).map(|_| {
+                Some(match r.byte()? {
+                    0 => Stroke::Move(r.real()?, r.real()?),
+                    1 => Stroke::Line(r.real()?, r.real()?),
+                    2 => Stroke::Quad(r.real()?, r.real()?, r.real()?, r.real()?),
+                    3 => Stroke::Close,
+                    _ => return None,
+                })
+            });
+            let strokes = strokes.collect::<Option<Vec<_>>>()?;
+            Some((c, Glyph { advance, strokes }))
+        });
+        Some(Self {
+            face,
+            ascent,
+            descent,
+            glyphs: glyphs.collect::<Option<_>>()?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,10 +180,13 @@ pub enum Report {
     },
     Finished,
     ScrollTo(i32),
+    ScrollPart(u32, i32),
     Editing(bool),
     OpenTab(String),
     Log(String),
     Renamed(String),
+    Film(Order),
+    Drawn(Drawn),
 }
 
 fn write_modifiers(w: &mut Writer, m: Modifiers) {
@@ -189,6 +257,10 @@ impl Command {
                 }
             }
             Self::Stop => w.byte(6),
+            Self::Film(notice) => {
+                w.byte(7);
+                w.block(&notice.encode());
+            }
         }
         w.bytes
     }
@@ -232,6 +304,7 @@ impl Command {
                 }
             }
             6 => Self::Stop,
+            7 => Self::Film(Notice::decode(r.block()?)?),
             _ => return None,
         })
     }
@@ -292,6 +365,11 @@ impl Report {
                 w.number(*total);
             }
             Self::Finished => w.byte(8),
+            Self::ScrollPart(id, offset) => {
+                w.byte(14);
+                w.number(*id);
+                w.signed(*offset);
+            }
             Self::ScrollTo(top) => {
                 w.byte(9);
                 w.signed(*top);
@@ -311,6 +389,14 @@ impl Report {
             Self::Renamed(url) => {
                 w.byte(13);
                 w.text(url);
+            }
+            Self::Film(order) => {
+                w.byte(15);
+                w.block(&order.encode());
+            }
+            Self::Drawn(drawn) => {
+                w.byte(16);
+                drawn.write(&mut w);
             }
         }
         w.bytes
@@ -355,10 +441,13 @@ impl Report {
             },
             8 => Self::Finished,
             9 => Self::ScrollTo(r.coordinate()?),
+            14 => Self::ScrollPart(r.number()?, r.coordinate()?),
             10 => Self::Editing(r.flag()?),
             11 => Self::OpenTab(r.text()?),
             12 => Self::Log(r.text()?),
             13 => Self::Renamed(r.text()?),
+            15 => Self::Film(Order::decode(r.block()?)?),
+            16 => Self::Drawn(Drawn::read(&mut r)?),
             _ => return None,
         })
     }

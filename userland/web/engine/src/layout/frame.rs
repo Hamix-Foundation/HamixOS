@@ -3,6 +3,7 @@ use std::rc::Rc;
 use super::inline::{Line, Pieces};
 use crate::css::{Display, Float, Style};
 use crate::dom::NodeId;
+use crate::motion::Slot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FrameId(pub u32);
@@ -49,6 +50,9 @@ impl Bounds {
 pub enum Source {
     Image(Rc<str>),
     Svg(NodeId),
+    Window(NodeId),
+    Film(NodeId),
+    Surface(NodeId),
     Blank,
 }
 
@@ -81,6 +85,7 @@ pub enum Marker {
 pub struct Frame {
     pub node: Option<NodeId>,
     pub anonymous: bool,
+    pub slot: Option<Slot>,
     pub style: Rc<Style>,
     pub kind: Kind,
     pub parent: Option<FrameId>,
@@ -108,6 +113,7 @@ impl Frame {
         Self {
             node,
             anonymous: node.is_none(),
+            slot: node.map(|_| Slot::Own),
             style,
             kind,
             parent: None,
@@ -128,6 +134,18 @@ impl Frame {
             hollow: None,
             opening: None,
             cached: None,
+        }
+    }
+
+    pub fn content_box(&self) -> Bounds {
+        let (outer, border, style) = (self.bounds(), self.style.border_widths(), &self.style);
+        let across = border[1] + border[3] + style.padding_left.px + style.padding_right.px;
+        let along = border[0] + border[2] + style.padding_top.px + style.padding_bottom.px;
+        Bounds {
+            x: outer.x + border[3] + style.padding_left.px,
+            y: outer.y + border[0] + style.padding_top.px,
+            width: (outer.width - across).max(0.0),
+            height: (outer.height - along).max(0.0),
         }
     }
 

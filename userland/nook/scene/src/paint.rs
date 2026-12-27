@@ -1,13 +1,16 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use hxdraw::math::floor;
 use hxdraw::{Color, Image, ImageMut, Path, Radii, Rect, Shape};
 
-use crate::item::{Fill, Item, Layer, Scene, Stop};
-use crate::typeface::Typefaces;
+use crate::item::{Fill, Group, Item, Layer, Matrix, Scene, Veil};
+use crate::typeface::{Sketches, Typefaces};
 
 const FULL_COVER: u32 = 255;
 const MAX_MITRE: u32 = 256;
+const MAX_GROUP: u64 = 4096 * 4096;
+const MAX_NESTING: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bitmap {
@@ -30,33 +33,43 @@ pub struct Painter<'a> {
     pub faces: &'a Typefaces<'a>,
     pub pictures: &'a Picture,
     pub offsets: &'a Offsets,
+    pub sketches: &'a Sketches,
 }
 
+#[derive(Clone, Copy)]
 struct Level {
     clip: Rect,
     shift: (i32, i32),
     alpha: u32,
+    window: Rect,
+    origin: (i32, i32),
 }
 
 pub fn sticky_shift(position: i32, top: i32, from: i32, limit: i32) -> i32 {
     position.saturating_add(top).saturating_sub(from).clamp(0, limit)
 }
 
-fn gradient_at(stops: &[Stop], at: f32) -> Color {
-    let after = stops.iter().position(|s| s.at >= at);
-    match after {
-        Some(0) => stops[0].color,
-        Some(i) => {
-            let (a, b) = (stops[i - 1], stops[i]);
-            let span = (b.at - a.at).max(1e-6);
-            a.color.mix(b.color, ((at - a.at) / span * 256.0) as u32)
-        }
-        None => stops.last().map_or(Color::TRANSPARENT, |s| s.color),
-    }
+fn rounded(area: Rect, corners: Radii) -> Shape {
+    Shape::new(area, corners)
 }
 
-fn rounded(area: Rect, radius: u32) -> Shape {
-    Shape::new(area, Radii::all(radius))
+fn whole(value: f32) -> i32 {
+    floor(value + 0.5) as i32
+}
+
+fn end_of(items: &[Item]) -> usize {
+    let mut depth = 1;
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Item::Pop => depth -= 1,
+            push if push.is_push() => depth += 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i;
+        }
+    }
+    items.len()
 }
 
 impl Painter<'_> {
@@ -67,26 +80,29 @@ impl Painter<'_> {
         }
         let outside = target.set_clip(clip);
         target.fill(clip, scene.background);
-        let base = (view.area.x, view.area.y);
-        let mut levels = alloc::vec![Level {
+        let level = Level {
             clip,
-            shift: (base.0, base.1.saturating_sub(view.scroll)),
+            shift: (view.area.x, view.area.y.saturating_sub(view.scroll)),
             alpha: FULL_COVER,
-        }];
-        let mut skipped = 0u32;
-        for item in &scene.items {
-            let Some(top) = levels.last() else {
-                break;
-            };
-            if skipped > 0 {
-                match item {
-                    Item::Pop => skipped -= 1,
-                    push if push.is_push() => skipped += 1,
-                    _ => {}
-                }
-                continue;
-            }
-            let (clip, shift, alpha) = (top.clip, top.shift, top.alpha);
+            window: view.area.intersect(&outside),
+            origin: (view.area.x, view.area.y),
+        };
+        self.run(target, &scene.items, level, 0);
+        target.set_clip(outside);
+    }
+
+    fn run(&self, target: &mut ImageMut, items: &[Item], level: Level, depth: usize) {
+        let mut levels = alloc::vec![level];
+        let mut at = 0;
+        while let (Some(item), Some(top)) = (items.get(at), levels.last()) {
+            at += 1;
+            let Level {
+                clip,
+                shift,
+                alpha,
+                window,
+                origin,
+            } = *top;
             let next = match item {
                 Item::Pop => {
                     if levels.len() > 1 {
@@ -101,23 +117,51 @@ impl Painter<'_> {
                     clip: clip.intersect(&area.offset(shift.0, shift.1)),
                     shift,
                     alpha,
+                    window,
+                    origin,
                 },
-                Item::PushOpacity(value) => Level {
-                    clip,
-                    shift,
-                    alpha: alpha * u32::from(*value) / FULL_COVER,
-                },
+                Item::PushGroup(group) => {
+                    let inside = &items[at..];
+                    let inside = &inside[..end_of(inside)];
+                    let is_plain = group.blur == 0 && group.veil.is_none();
+                    let is_single = matches!(inside, [only] if !only.is_push());
+                    let is_flat = group.opacity == u8::MAX || is_single;
+                    match is_plain && is_flat && group.matrix.is_shift() {
+                        true => {
+                            let [.., x, y] = group.matrix.0;
+                            Level {
+                                clip,
+                                shift: (shift.0 + whole(x), shift.1 + whole(y)),
+                                alpha: alpha * u32::from(group.opacity) / FULL_COVER,
+                                window,
+                                origin,
+                            }
+                        }
+                        false => {
+                            let (is_seen, level) = (group.opacity > 0 && depth < MAX_NESTING, *top);
+                            if is_seen {
+                                self.group(target, group, inside, level, depth);
+                            }
+                            at += inside.len() + 1;
+                            continue;
+                        }
+                    }
+                }
                 Item::PushLayer(Layer::Fixed) => Level {
-                    clip: view.area.intersect(&outside),
-                    shift: base,
+                    clip: window,
+                    shift: origin,
                     alpha,
+                    window,
+                    origin,
                 },
                 Item::PushLayer(Layer::Sticky { top, from, limit }) => {
-                    let position = base.1.saturating_sub(shift.1);
+                    let position = origin.1.saturating_sub(shift.1);
                     Level {
                         clip,
                         shift: (shift.0, shift.1 + sticky_shift(position, *top, *from, *limit)),
                         alpha,
+                        window,
+                        origin,
                     }
                 }
                 Item::PushLayer(Layer::Scroller { id, area, content }) => {
@@ -127,6 +171,20 @@ impl Painter<'_> {
                         clip: clip.intersect(&area.offset(shift.0, shift.1)),
                         shift: (shift.0, shift.1 - offset),
                         alpha,
+                        window,
+                        origin,
+                    }
+                }
+                Item::PushLayer(Layer::Frame { id, area, content }) => {
+                    let place = area.offset(shift.0, shift.1);
+                    let limit = content.saturating_sub(area.height) as i32;
+                    let offset = self.offsets.get(id).map_or(0, |o| (*o).clamp(0, limit));
+                    Level {
+                        clip: clip.intersect(&place),
+                        shift: (place.x, place.y - offset),
+                        alpha,
+                        window: clip.intersect(&place),
+                        origin: (place.x, place.y),
                     }
                 }
                 _ => {
@@ -138,63 +196,116 @@ impl Painter<'_> {
                 }
             };
             match next.clip.is_empty() || next.alpha == 0 {
-                true => skipped = 1,
+                true => at += end_of(&items[at..]) + 1,
                 false => {
                     target.set_clip(next.clip);
                     levels.push(next);
                 }
             }
         }
-        target.set_clip(outside);
+    }
+
+    fn group(&self, target: &mut ImageMut, group: &Group, items: &[Item], level: Level, depth: usize) {
+        let on_screen = Matrix::shift(level.shift.0 as f32, level.shift.1 as f32).then(group.matrix);
+        let Some(back) = on_screen.inverse() else {
+            return;
+        };
+        let reach = 2 * group.blur;
+        let shown = on_screen.cover(grown(group.area, reach)).intersect(&level.clip);
+        if shown.is_empty() {
+            return;
+        }
+        let source = grown(back.cover(shown), reach).intersect(&grown(group.area, reach));
+        if source.is_empty() || source.area() > MAX_GROUP {
+            return;
+        }
+        let mut pixels = alloc::vec![0u32; source.area() as usize];
+        let Ok(mut layer) = ImageMut::new(&mut pixels, source.width, source.height, source.width as usize) else {
+            return;
+        };
+        let shift = (-source.x, -source.y);
+        let apart = (level.origin.0 - level.shift.0, level.origin.1 - level.shift.1);
+        let inner = Level {
+            clip: layer.bounds(),
+            shift,
+            alpha: FULL_COVER,
+            window: layer.bounds(),
+            origin: (shift.0 + apart.0, shift.1 + apart.1),
+        };
+        self.run(&mut layer, items, inner, depth + 1);
+        layer.set_clip(inner.clip);
+        if group.blur > 0 {
+            smear(
+                &mut pixels,
+                (source.width as usize, source.height as usize),
+                group.blur as usize,
+            );
+        }
+        if let Some(veil) = &group.veil {
+            cover(&mut pixels, source, veil);
+        }
+        let alpha = level.alpha * u32::from(group.opacity) / FULL_COVER;
+        let clip = target.set_clip(level.clip);
+        spread(target, &pixels, source, &on_screen, &back, shown, alpha);
+        target.set_clip(clip);
     }
 
     fn item(&self, target: &mut ImageMut, item: &Item, (dx, dy): (i32, i32), alpha: u32) {
         let fade = |c: Color| if alpha == FULL_COVER { c } else { c.fade(alpha) };
         match item {
-            Item::Box { area, radius, fill } => {
+            Item::Box { area, corners, fill } => {
                 let area = area.offset(dx, dy);
-                match (fill, radius) {
-                    (Fill::Solid(color), 0) => target.fill(area, fade(*color)),
-                    (Fill::Solid(color), _) => {
+                match fill {
+                    Fill::Solid(color) if corners.is_square() => target.fill(area, fade(*color)),
+                    Fill::Solid(color) => {
                         let color = fade(*color);
-                        target.fill_shape(rounded(area, *radius), None, |_, _| color);
+                        target.fill_shape(rounded(area, *corners), None, |_, _| color);
                     }
-                    (Fill::Linear { x, y, stops }, _) => {
-                        let (w, h) = (area.width as f32, area.height as f32);
-                        let length = (w * x.abs() + h * y.abs()).max(1.0);
-                        let (cx, cy) = (area.x as f32 + w / 2.0, area.y as f32 + h / 2.0);
-                        target.fill_shape(rounded(area, *radius), None, |px, py| {
-                            let along = (px as f32 + 0.5 - cx) * x + (py as f32 + 0.5 - cy) * y;
-                            fade(gradient_at(stops, along / length + 0.5))
-                        });
-                    }
+                    Fill::Blend(blend) => blend.paint(target, area, *corners, alpha),
                 }
             }
             Item::Ring {
                 area,
-                radius,
+                corners,
                 widths,
                 colors,
-            } => ring(target, area.offset(dx, dy), *radius, *widths, colors.map(fade)),
+            } => ring(target, area.offset(dx, dy), *corners, *widths, colors.map(fade)),
             Item::Shadow {
                 area,
-                radius,
+                corners,
                 blur,
                 color,
                 hole,
+                hole_corners,
             } => {
-                let shape = rounded(area.offset(dx, dy), *radius);
-                let hole = rounded(hole.offset(dx, dy), *radius);
+                let shape = rounded(area.offset(dx, dy), *corners);
+                let hole = rounded(hole.offset(dx, dy), *hole_corners);
                 let color = fade(*color);
                 match blur {
                     0 => target.fill_shape(shape, Some(hole), |_, _| color),
                     blur => target.soft_shadow(shape, *blur, color, hole),
                 }
             }
-            Item::Text(run) => self.faces.draw(target, run, dx, dy, alpha),
-            Item::Picture { area, radius, image } => {
+            Item::Inset {
+                area,
+                corners,
+                blur,
+                color,
+                hole,
+                hole_corners,
+            } => {
+                let shape = rounded(area.offset(dx, dy), *corners);
+                let hole = rounded(hole.offset(dx, dy), *hole_corners);
+                let color = fade(*color);
+                match blur {
+                    0 => target.fill_shape(shape, Some(hole), |_, _| color),
+                    blur => target.inner_shadow(shape, *blur, color, hole),
+                }
+            }
+            Item::Text(run) => self.faces.draw(target, self.sketches, run, dx, dy, alpha),
+            Item::Picture { area, corners, image } => {
                 if let Some(bitmap) = self.pictures.get(image) {
-                    picture(target, bitmap, area.offset(dx, dy), *radius, alpha);
+                    picture(target, bitmap, area.offset(dx, dy), *corners, alpha);
                 }
             }
             _ => {}
@@ -202,7 +313,7 @@ impl Painter<'_> {
     }
 }
 
-fn ring(target: &mut ImageMut, area: Rect, radius: u32, widths: [u32; 4], colors: [Color; 4]) {
+fn ring(target: &mut ImageMut, area: Rect, corners: Radii, widths: [u32; 4], colors: [Color; 4]) {
     let [top, right, bottom, left] = widths;
     let uniform = widths.iter().all(|w| *w == top) && colors.iter().all(|c| *c == colors[0]);
     let inner = Rect::new(
@@ -211,10 +322,10 @@ fn ring(target: &mut ImageMut, area: Rect, radius: u32, widths: [u32; 4], colors
         area.width.saturating_sub(left + right),
         area.height.saturating_sub(top + bottom),
     );
-    if radius > 0 {
-        let hole = rounded(inner, radius.saturating_sub(top.min(left)));
+    if !corners.is_square() {
+        let hole = rounded(inner, corners.shrink(top.min(left)));
         let (right_edge, bottom_edge) = (inner.right() as i32, inner.bottom() as i32);
-        target.fill_shape(rounded(area, radius), Some(hole), |x, y| match (x, y) {
+        target.fill_shape(rounded(area, corners), Some(hole), |x, y| match (x, y) {
             _ if uniform => colors[0],
             _ if y < inner.y && top > 0 => colors[0],
             _ if y >= bottom_edge && bottom > 0 => colors[2],
@@ -263,12 +374,12 @@ fn mitred(target: &mut ImageMut, area: Rect, inner: &Rect, colors: [Color; 4]) {
     }
 }
 
-fn picture(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, radius: u32, alpha: u32) {
+fn picture(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, corners: Radii, alpha: u32) {
     if area.is_empty() || bitmap.width == 0 || bitmap.height == 0 {
         return;
     }
     let exact = (bitmap.width, bitmap.height) == (area.width, area.height);
-    if exact && radius == 0 && alpha == FULL_COVER {
+    if exact && corners.is_square() && alpha == FULL_COVER {
         let Ok(image) = Image::new(&bitmap.pixels, bitmap.width, bitmap.height, bitmap.width as usize) else {
             return;
         };
@@ -285,5 +396,130 @@ fn picture(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, radius: u32, alph
         let color = bitmap.pixels.get(index).map_or(Color::TRANSPARENT, |p| Color(*p));
         if alpha == FULL_COVER { color } else { color.fade(alpha) }
     };
-    target.fill_shape(rounded(area, radius), None, sample);
+    target.fill_shape(rounded(area, corners), None, sample);
+}
+
+pub(crate) fn grown(area: Rect, by: u32) -> Rect {
+    let reach = by as i32;
+    Rect::new(
+        area.x - reach,
+        area.y - reach,
+        area.width + 2 * by,
+        area.height + 2 * by,
+    )
+}
+
+fn cover(pixels: &mut [u32], source: Rect, veil: &Veil) {
+    let area = veil.area.offset(-source.x, -source.y);
+    let width = source.width as usize;
+    let inside = area.intersect(&Rect::sized(source.width, source.height));
+    for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+        let is_inside = y as i32 >= inside.y && (y as i32) < inside.y + inside.height as i32;
+        let (from, to) = match is_inside {
+            true => (inside.x as usize, inside.x as usize + inside.width as usize),
+            false => (width, width),
+        };
+        row[..from].fill(0);
+        row[to..].fill(0);
+    }
+    veil.blend.each_row(area, inside, |line, colors| {
+        let start = line as usize * width + inside.x as usize;
+        for (pixel, color) in pixels[start..start + colors.len()].iter_mut().zip(colors) {
+            *pixel = Color(*pixel).fade(color.alpha()).0;
+        }
+    });
+}
+
+fn channels(pixel: u32) -> [u32; 4] {
+    [pixel >> 24, (pixel >> 16) & 0xff, (pixel >> 8) & 0xff, pixel & 0xff]
+}
+
+fn smear_line(line: &mut [u32], scratch: &mut Vec<u32>, reach: usize) {
+    scratch.clear();
+    scratch.extend_from_slice(line);
+    let span = 2 * reach as u32 + 1;
+    let mut sums = [0u32; 4];
+    let at = |i: usize| scratch.get(i).map_or([0; 4], |p| channels(*p));
+    for i in 0..reach {
+        let next = at(i);
+        (0..4).for_each(|c| sums[c] += next[c]);
+    }
+    for (i, pixel) in line.iter_mut().enumerate() {
+        let next = at(i + reach);
+        (0..4).for_each(|c| sums[c] += next[c]);
+        let [a, r, g, b] = sums.map(|s| (s + span / 2) / span);
+        *pixel = a << 24 | r << 16 | g << 8 | b;
+        if let Some(gone) = i.checked_sub(reach) {
+            let gone = at(gone);
+            (0..4).for_each(|c| sums[c] -= gone[c]);
+        }
+    }
+}
+
+fn smear(pixels: &mut [u32], (width, height): (usize, usize), blur: usize) {
+    const PASSES: usize = 3;
+    let reach = blur.div_ceil(2).max(1);
+    let mut scratch = Vec::with_capacity(width.max(height));
+    let mut column = Vec::with_capacity(height);
+    for row in pixels.chunks_exact_mut(width) {
+        (0..PASSES).for_each(|_| smear_line(row, &mut scratch, reach));
+    }
+    for x in 0..width {
+        column.clear();
+        column.extend(pixels[x..].iter().step_by(width));
+        (0..PASSES).for_each(|_| smear_line(&mut column, &mut scratch, reach));
+        for (pixel, value) in pixels[x..].iter_mut().step_by(width).zip(&column) {
+            *pixel = *value;
+        }
+    }
+}
+
+fn spread(
+    target: &mut ImageMut,
+    pixels: &[u32],
+    source: Rect,
+    on_screen: &Matrix,
+    back: &Matrix,
+    shown: Rect,
+    alpha: u32,
+) {
+    let width = source.width as usize;
+    if on_screen.is_shift() {
+        let [.., x, y] = on_screen.0;
+        let place = source.offset(whole(x), whole(y));
+        let clip = place.intersect(&target.clip());
+        for line in clip.y..clip.y + clip.height as i32 {
+            let start = (line - place.y) as usize * width + (clip.x - place.x) as usize;
+            let row = &mut target.row_mut(line as u32)[clip.x as usize..][..clip.width as usize];
+            for (pixel, color) in row.iter_mut().zip(&pixels[start..]) {
+                if *color != 0 {
+                    *pixel = Color(*color).fade(alpha).over(Color(*pixel)).0;
+                }
+            }
+        }
+        return;
+    }
+    let clip = shown.intersect(&target.clip());
+    let [step_x, step_y, ..] = back.0;
+    let at = |x: i32, y: i32| match x >= 0 && y >= 0 && x < source.width as i32 && y < source.height as i32 {
+        true => Color(pixels[y as usize * width + x as usize]),
+        false => Color::TRANSPARENT,
+    };
+    for line in clip.y..clip.y + clip.height as i32 {
+        let (x, y) = back.apply(clip.x as f32 + 0.5, line as f32 + 0.5);
+        let (mut x, mut y) = (x - source.x as f32 - 0.5, y - source.y as f32 - 0.5);
+        let row = &mut target.row_mut(line as u32)[clip.x as usize..][..clip.width as usize];
+        for pixel in row {
+            let (left, top) = (floor(x), floor(y));
+            let (wx, wy) = (((x - left) * 256.0) as u32, ((y - top) * 256.0) as u32);
+            let (column, line) = (left as i32, top as i32);
+            let is_near = column >= -1 && line >= -1 && column < source.width as i32 && line < source.height as i32;
+            if is_near {
+                let upper = at(column, line).mix(at(column + 1, line), wx);
+                let lower = at(column, line + 1).mix(at(column + 1, line + 1), wx);
+                *pixel = upper.mix(lower, wy).fade(alpha).over(Color(*pixel)).0;
+            }
+            (x, y) = (x + step_x, y + step_y);
+        }
+    }
 }

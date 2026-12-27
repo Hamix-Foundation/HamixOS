@@ -3,12 +3,11 @@
 
 extern crate alloc;
 
-mod address;
 mod browser;
 mod chrome;
 mod engine;
 mod error;
-mod tab;
+mod tabs;
 mod view;
 
 use alloc::string::String;

@@ -57,6 +57,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxbrotli"
+version = "0.1.0"
+
+[[package]]
 name = "hxcon"
 version = "0.1.0"
 dependencies = [
@@ -120,6 +124,7 @@ dependencies = [
 name = "hxfetch"
 version = "0.1.0"
 dependencies = [
+ "hxbrotli",
  "hxinflate",
  "hxtls",
  "hxweb-wire",
@@ -142,6 +147,13 @@ dependencies = [
 [[package]]
 name = "hxfs-volume"
 version = "0.1.0"
+
+[[package]]
+name = "hxgl"
+version = "0.1.0"
+dependencies = [
+ "nook-scene",
+]
 
 [[package]]
 name = "hxgpu"
@@ -434,9 +446,12 @@ version = "0.1.0"
 name = "hxweb"
 version = "0.1.0"
 dependencies = [
+ "hxbrotli",
  "hxdraw",
  "hxfetch",
+ "hxgl",
  "hximage",
+ "hxinflate",
  "hxjs",
  "hxsign",
  "hxtls",
@@ -532,8 +547,18 @@ dependencies = [
  "hxproto",
  "hxrt",
  "hxweb-wire",
+ "nook-browser-core",
  "nook-scene",
  "nook-ui-framework",
+]
+
+[[package]]
+name = "nook-browser-core"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxweb-wire",
+ "nook-scene",
 ]
 
 [[package]]
@@ -622,6 +647,21 @@ dependencies = [
  "hxproto",
  "hxrt",
  "hxzone",
+]
+
+[[package]]
+name = "nook-window"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxfetch",
+ "hxkeymap",
+ "hxtls",
+ "hxwayland-wire",
+ "hxweb",
+ "hxweb-wire",
+ "nook-browser-core",
+ "nook-scene",
 ]
 
 [[package]]

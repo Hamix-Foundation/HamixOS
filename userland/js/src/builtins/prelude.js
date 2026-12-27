@@ -265,6 +265,21 @@
           },
         });
       }
+      const low = (at, little) => (little ? at : at + 4);
+      const high = (at, little) => (little ? at + 4 : at);
+      for (const [kind, wrap] of [["BigInt64", BigInt.asIntN], ["BigUint64", BigInt.asUintN]]) {
+        hide(DataView.prototype, {
+          ["get" + kind](at, little) {
+            const top = BigInt(this.getUint32(high(at, little), little));
+            return wrap(64, (top << 32n) | BigInt(this.getUint32(low(at, little), little)));
+          },
+          ["set" + kind](at, value, little) {
+            const whole = BigInt.asUintN(64, value);
+            this.setUint32(high(at, little), Number(whole >> 32n), little);
+            this.setUint32(low(at, little), Number(whole & 0xffffffffn), little);
+          },
+        });
+      }
     }
   }
   hide(globalThis, { DataView });
@@ -622,6 +637,12 @@
     hide(type, { supportedLocalesOf: (list) => [].concat(list || []) });
     return type;
   };
+  const likely = {
+    ar: "Arab-EG", be: "Cyrl-BY", bg: "Cyrl-BG", bn: "Beng-BD", cs: "Latn-CZ", da: "Latn-DK", el: "Grek-GR", en: "Latn-US", et: "Latn-EE",
+    fa: "Arab-IR", he: "Hebr-IL", hi: "Deva-IN", hy: "Armn-AM", ja: "Jpan-JP", ka: "Geor-GE", kk: "Cyrl-KZ", ko: "Kore-KR", mk: "Cyrl-MK",
+    mr: "Deva-IN", nb: "Latn-NO", pt: "Latn-BR", ru: "Cyrl-RU", sl: "Latn-SI", sq: "Latn-AL", sr: "Cyrl-RS", sv: "Latn-SE", ta: "Taml-IN",
+    te: "Telu-IN", th: "Thai-TH", uk: "Cyrl-UA", ur: "Arab-PK", vi: "Latn-VN", zh: "Hans-CN",
+  };
   const Intl = {};
   hide(Intl, {
     getCanonicalLocales: (list) => [].concat(list || []),
@@ -671,9 +692,38 @@
     }),
     DisplayNames: service("DisplayNames", { of: (o, code) => code }),
     Locale: class Locale {
-      constructor(tag) {
-        this.baseName = String(tag);
-        this.language = this.baseName.split("-")[0];
+      constructor(tag, options) {
+        const parts = String(tag).split("-u-")[0].split(/[-_]/);
+        this.language = parts.shift().toLowerCase();
+        if (!/^[a-z]{2,8}$/.test(this.language)) throw new RangeError("Incorrect locale information provided");
+        for (const part of parts) {
+          if (/^[a-z]{4}$/i.test(part)) this.script = part[0].toUpperCase() + part.slice(1).toLowerCase();
+          else if (/^([a-z]{2}|\d{3})$/i.test(part)) this.region = part.toUpperCase();
+        }
+        Object.assign(this, options);
+        this.baseName = [this.language, this.script, this.region].filter(Boolean).join("-");
+      }
+      maximize() {
+        const [script, region] = (likely[this.language] || "Latn-" + this.language.toUpperCase()).split("-");
+        return new Locale([this.language, this.script || script, this.region || region].join("-"));
+      }
+      minimize() {
+        const full = this.maximize();
+        const short = new Locale(this.language).maximize();
+        const parts = [this.language, full.script !== short.script && full.script, full.region !== short.region && full.region];
+        return new Locale(parts.filter(Boolean).join("-"));
+      }
+      getTextInfo() {
+        return { direction: /^(ar|arc|ckb|dv|fa|he|ks|ps|sd|ug|ur|yi)$/.test(this.language) ? "rtl" : "ltr" };
+      }
+      get textInfo() {
+        return this.getTextInfo();
+      }
+      getWeekInfo() {
+        return { firstDay: /^(US|CA|JP|IL|BR|MX)$/.test(this.maximize().region) ? 7 : 1, weekend: [6, 7], minimalDays: 1 };
+      }
+      get weekInfo() {
+        return this.getWeekInfo();
       }
       toString() {
         return this.baseName;
@@ -691,6 +741,163 @@
       },
     });
   }
+  const named = (names) => {
+    for (const name of names) {
+      if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol("Symbol." + name) });
+    }
+  };
+  named(["match", "matchAll", "replace", "search", "split", "dispose", "asyncDispose"]);
+  function Iterator() {}
+  Iterator.prototype = iterators;
+  hide(Iterator, {
+    from(source) {
+      if (source instanceof Iterator) return source;
+      const walk = typeof source[Symbol.iterator] === "function" ? source[Symbol.iterator]() : source;
+      if (walk instanceof Iterator) return walk;
+      return (function* () {
+        for (let step = walk.next(); !step.done; step = walk.next()) yield step.value;
+      })();
+    },
+  });
+  hide(iterators, {
+    constructor: Iterator,
+    [Symbol.toStringTag]: "Iterator",
+    flatMap: function* (f) {
+      let i = 0;
+      for (const v of this) yield* f(v, i++);
+    },
+  });
+  class DisposableStack {
+    #tasks = [];
+    disposed = false;
+    use(value) {
+      if (value) this.#tasks.push(() => value[Symbol.dispose]());
+      return value;
+    }
+    adopt(value, f) {
+      this.#tasks.push(() => f(value));
+      return value;
+    }
+    defer(f) {
+      this.#tasks.push(f);
+    }
+    dispose() {
+      this.disposed = true;
+      while (this.#tasks.length) this.#tasks.pop()();
+    }
+    [Symbol.dispose]() {
+      this.dispose();
+    }
+  }
+  hide(globalThis, { Iterator, DisposableStack });
+  hide(Error, {
+    isError(value) {
+      return Object(value) === value && Object.prototype.toString.call(value) === "[object Error]" || value instanceof Error;
+    },
+  });
+  hide(Proxy, {
+    revocable(target, handler) {
+      const own = {};
+      let isRevoked = false;
+      for (const name of Object.getOwnPropertyNames(Reflect)) {
+        own[name] = (...args) => {
+          if (isRevoked) throw new TypeError("The proxy has been revoked");
+          return typeof handler[name] === "function" ? handler[name](...args) : Reflect[name](...args);
+        };
+      }
+      return { proxy: new Proxy(target, own), revoke: () => void (isRevoked = true) };
+    },
+  });
+  hide(Array, {
+    async fromAsync(source, f = (v) => v) {
+      const out = [];
+      if (source[Symbol.asyncIterator] || source[Symbol.iterator]) for await (const v of source) out.push(await f(v, out.length));
+      else for (let i = 0; i < source.length; i++) out.push(await f(await source[i], i));
+      return out;
+    },
+  });
+  hide(RegExp, {
+    escape(text) {
+      return text.replace(/[\^$\\.*+?()[\]{}|\/]/g, "\\$&").replace(/^[0-9a-zA-Z]|[-,=<>#&!%:;@~'`"\s]/g, (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"));
+    },
+  });
+  hide(Set.prototype, {
+    symmetricDifference(other) {
+      return this.difference(other).union(new Set([...other.keys()].filter((v) => !this.has(v))));
+    },
+  });
+  hide(Map.prototype, {
+    getOrInsert(key, value) {
+      if (!this.has(key)) this.set(key, value);
+      return this.get(key);
+    },
+    getOrInsertComputed(key, f) {
+      if (!this.has(key)) this.set(key, f(key));
+      return this.get(key);
+    },
+  });
+  const lonely = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  hide(String.prototype, {
+    trimLeft: String.prototype.trimStart,
+    trimRight: String.prototype.trimEnd,
+    isWellFormed() {
+      return !lonely.test(this);
+    },
+    toWellFormed() {
+      return this.replace(new RegExp(lonely, "g"), "\ufffd");
+    },
+  });
+  const accessor = (object, key, side) => {
+    for (let at = object; at; at = Object.getPrototypeOf(at)) {
+      const found = Object.getOwnPropertyDescriptor(at, key);
+      if (found) return found[side];
+    }
+  };
+  hide(Object.prototype, {
+    __lookupGetter__(key) {
+      return accessor(this, key, "get");
+    },
+    __lookupSetter__(key) {
+      return accessor(this, key, "set");
+    },
+  });
+  hide(typed, {
+    toReversed() {
+      return this.slice().reverse();
+    },
+    toSorted(compare) {
+      return this.slice().sort(compare);
+    },
+    with(at, value) {
+      const copy = this.slice();
+      copy[at < 0 ? at + this.length : at] = value;
+      return copy;
+    },
+  });
+  hide(Uint8Array.prototype, {
+    toHex() {
+      return Array.from(this, (v) => v.toString(16).padStart(2, "0")).join("");
+    },
+  });
+  hide(Uint8Array, {
+    fromHex(text) {
+      if (text.length % 2 || /[^0-9a-f]/i.test(text)) throw new SyntaxError("Invalid hex string");
+      return Uint8Array.from(text.match(/../g) || [], (pair) => parseInt(pair, 16));
+    },
+  });
+  const isTyped = ArrayBuffer.isView;
+  hide(ArrayBuffer, {
+    isView(value) {
+      return isTyped(value) || value instanceof DataView;
+    },
+  });
+  hide(ArrayBuffer.prototype, {
+    transfer(length = this.byteLength) {
+      const next = new Uint8Array(length);
+      next.set(new Uint8Array(this, 0, Math.min(length, this.byteLength)));
+      return next.buffer;
+    },
+  });
   delete globalThis["\0hide"];
   delete globalThis["\0iterator"];
   delete globalThis["\0typed"];

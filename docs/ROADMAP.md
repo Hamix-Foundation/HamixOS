@@ -921,8 +921,14 @@ HamixOS — Unix-подібна операційна система на Rust, �
   Reddit, BBC, Steam, The Guardian, GitHub і fsf.org
 - [x] Нестача пам'яті: фонові вкладки засинають, вкладка після збою запускається сама; `hxswap` більше не падає, коли
   не може виділити пам'ять для свого обліку
-- [ ] Мережа: HTTP/2, brotli, попередній запит CORS, `WebSocket`, постійні cookies і `localStorage`
-- [ ] Рушій: вебшрифти, `transform`, плавні анімації, `canvas`, `@container`, Worker, шрифти інших писемностей
+- [x] `cargo xtask nook-web`: браузер у вікні Wayland на Linux (`tools/nook-window`)
+- [ ] Перевірити в HamixOS у QEMU: brotli, попередній запит CORS, вебшрифти, `transform`, плавні анімації, `@container`, Worker, WebGL
+  на процесорі (`hxgl`); код є, перевірено на Linux
+- [ ] WebGL: framebuffer'и, текстури з `<img>`, WebGL 2; `canvas` 2D
+- [ ] Відео й звук у HamixOS: порт FFmpeg і `nook-media` (на Linux працює, з GPU через VA-API)
+- [ ] Пісочниця для рушія в `nook-web` на Linux
+- [ ] Мережа: HTTP/2, `WebSocket`, постійні cookies і `localStorage`
+- [ ] Рушій: шрифти інших писемностей, кернінг
 - [ ] Перерахунок стилів для `:has` лише в потрібних гілках; часткова розкладка
 - [ ] Ізоляція: новий процес вкладки при переході на інший сайт
 - [ ] Програма: виділення тексту, завантаження файлів, закладки, пошук на сторінці

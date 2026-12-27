@@ -2,22 +2,28 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{Duration, Instant};
 
 use hxjs::{Call, Obj, Outcome, Str, Value};
-use hxweb_wire::{Url, decode_percent, encode_form};
+use hxweb_wire::{Order, Url, decode_percent, encode_form};
 
 use super::nodes::{self, change_attribute, node_arg, node_of};
 use super::{Effect, LEAST_REPEAT, MAX_TIMERS, Machine, PRELUDE, Stage, Timer};
 use crate::controls;
-use crate::css::{self, Rgba, Size};
+use crate::css::{self, Ease, Keyframe, Rgba, Size, parse_inline};
 use crate::dom::{Content, NodeId, ROOT};
+use crate::family::Letter;
 use crate::html;
-use crate::page::Page;
+use crate::motion::{Slot, Timing};
+use crate::page::{BlobData, Page, WorkerJob, next_number};
 use crate::resources::decode_base64;
+use crate::surfaces;
 
-type Method = (&'static str, u32, fn(&mut Machine, &mut Page, Call) -> Outcome);
+pub type Method = (&'static str, u32, fn(&mut Machine, &mut Page, Call) -> Outcome);
 
 const LONGEST_WAIT: f64 = 2_147_483_647.0;
+const MAX_BLOBS: usize = 64 << 20;
 const MAX_BODY: usize = 32 << 20;
 const MAX_STORED: usize = 5 << 20;
+const MAX_NEW_COOKIES: usize = 200;
+const MAX_KEYFRAMES: usize = 1000;
 const MAX_RANDOM: usize = 65_536;
 
 pub struct Asked {
@@ -95,7 +101,7 @@ fn colour(value: Rgba) -> String {
 }
 
 fn computed(page: &Page, node: NodeId, name: &str) -> String {
-    let Some(style) = page.styles.get(&node) else {
+    let Some(style) = page.looks.styles.get(&node) else {
         return if name == "display" && page.document.is_connected(node) {
             "none".into()
         } else {
@@ -192,6 +198,50 @@ fn add_timer(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
     Ok(f64::from(web.last_timer).into())
 }
 
+fn begin_motion(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
+    let node = node_arg(vm, call, 0)?;
+    let id = vm.number_arg(page, call, 1)? as u32;
+    let frames = vm.arg(call, 2);
+    let mut steps = Vec::new();
+    for frame in vm.list(page, &frames)?.iter().take(MAX_KEYFRAMES) {
+        if let [at, css] = &vm.list(page, frame)?[..] {
+            steps.push(Keyframe {
+                at: vm.to_number(page, at)? as f32,
+                declarations: parse_inline(&vm.to_text(page, css)?.to_string()),
+            });
+        }
+    }
+    let numbers = vm.arg(call, 3);
+    let mut times = [0.0; 4];
+    for (time, value) in times.iter_mut().zip(vm.list(page, &numbers)?) {
+        *time = vm.to_number(page, &value)?;
+    }
+    let flags = vm.arg(call, 4);
+    let flags: Vec<bool> = vm.list(page, &flags)?.iter().map(Value::truthy).collect();
+    let flag = |at: usize| flags.get(at).copied().unwrap_or(false);
+    let easing = text(vm, page, call, 5)?;
+    let slot = match text(vm, page, call, 6)?.as_str() {
+        "before" => Slot::Before,
+        "after" => Slot::After,
+        _ => Slot::Own,
+    };
+    let [wait, length, count, local] = times;
+    let timing = Timing {
+        wait,
+        length,
+        count,
+        reversed: flag(0),
+        alternates: flag(1),
+        fills_before: flag(2),
+        fills_after: flag(3),
+        ease: Ease::Linear,
+        pace: css::ease_from_text(&easing).unwrap_or(Ease::Linear),
+        paused: flag(4),
+    };
+    page.animate((node, slot), id, steps.into(), timing, local);
+    Ok(Value::Undefined)
+}
+
 fn send(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
     let method = text(vm, page, call, 0)?.to_ascii_uppercase();
     let url = text(vm, page, call, 1)?;
@@ -272,6 +322,12 @@ fn template_content(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
     Ok(page.wrap(vm, fragment))
 }
 
+fn hand_over(page: &Page, ports: &str, to: u32) {
+    let mut kin = page.home.kin.borrow_mut();
+    let ports = ports.split(',').filter_map(|p| p.parse().ok());
+    ports.for_each(|port| kin.hand_over(port, page.home.window, to));
+}
+
 fn stored(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
     let area = text(vm, page, call, 0)?;
     let action = text(vm, page, call, 1)?;
@@ -281,8 +337,8 @@ fn stored(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
     } else {
         String::new()
     };
-    let place = format!("{area} {}", page.url.origin());
-    let storage = page.storage.clone();
+    let place = format!("{area} {} {}", page.home.partition, page.url.origin());
+    let storage = page.home.storage.clone();
     let mut storage = storage.borrow_mut();
     let items = storage.entry(place).or_default();
     Ok(match action.as_str() {
@@ -415,6 +471,12 @@ const NATIVES: &[Method] = &[
     ("job", 1, |vm, _, call| {
         let callback = vm.arg(&call, 0);
         vm.enqueue(callback);
+        Ok(Value::Undefined)
+    }),
+    ("motion", 7, |vm, page, call| begin_motion(vm, page, &call)),
+    ("unmotion", 1, |vm, page, call| {
+        let id = vm.number_arg(page, &call, 0)?;
+        page.stop_animation(id as u32);
         Ok(Value::Undefined)
     }),
     ("clock", 0, |_, page, _| {
@@ -627,6 +689,266 @@ const NATIVES: &[Method] = &[
             None => Ok(Value::Undefined),
         }
     }),
+    ("cookies", 0, |_, page, _| {
+        let pairs: Vec<String> = page
+            .cookies
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        Ok(pairs.join("; ").into())
+    }),
+    ("cookie", 3, |vm, page, call| {
+        let (name, line) = (text(vm, page, &call, 0)?, text(vm, page, &call, 2)?);
+        let value = vm.arg(&call, 1);
+        if page.home.is_opaque || page.new_cookies.len() >= MAX_NEW_COOKIES {
+            return Ok(Value::Undefined);
+        }
+        match value.is_nullish() {
+            true => drop(page.cookies.remove(&name)),
+            false => {
+                let value = vm.to_text(page, &value)?.to_string();
+                page.cookies.insert(name, value);
+            }
+        }
+        page.new_cookies.push(line);
+        Ok(Value::Undefined)
+    }),
+    ("agent", 0, |_, _, _| Ok(hxweb_wire::USER_AGENT.into())),
+    ("origin", 0, |_, page, _| Ok(page.origin().into())),
+    ("referrer", 0, |_, page, _| Ok(page.home.referrer.as_str().into())),
+    ("pair", 0, |vm, page, _| {
+        let pair = page.home.kin.borrow_mut().pair(page.home.window);
+        match pair {
+            Some((first, second)) => Ok(vm.array(vec![f64::from(first).into(), f64::from(second).into()]).into()),
+            None => vm.range_error("There are too many message channels"),
+        }
+    }),
+    ("shut", 1, |vm, page, call| {
+        let port = vm.integer_arg(page, &call, 0)? as u32;
+        page.home.kin.borrow_mut().shut(port, page.home.window);
+        Ok(Value::Undefined)
+    }),
+    ("windows", 1, |vm, page, call| {
+        let asked = vm.arg(&call, 0);
+        let window = match asked.is_nullish() {
+            true => page.home.window,
+            false => vm.integer_arg(page, &call, 0)? as u32,
+        };
+        let kin = page.home.kin.clone();
+        let kin = kin.borrow();
+        let children = kin.children(window).into_iter().map(|c| f64::from(c).into()).collect();
+        let children = vm.array(children).into();
+        let known = vec![
+            f64::from(window).into(),
+            f64::from(kin.parent(window).unwrap_or(window)).into(),
+            f64::from(kin.top(window)).into(),
+            children,
+            kin.has(window).into(),
+            kin.name(window).into(),
+        ];
+        Ok(vm.array(known).into())
+    }),
+    ("named", 2, |vm, page, call| {
+        let (window, name) = (vm.integer_arg(page, &call, 0)? as u32, text(vm, page, &call, 1)?);
+        let found = page.home.kin.borrow().named(window, &name);
+        Ok(found.map_or(Value::Null, |w| f64::from(w).into()))
+    }),
+    ("rename", 1, |vm, page, call| {
+        let name = text(vm, page, &call, 0)?;
+        page.home.kin.borrow_mut().rename(page.home.window, &name);
+        Ok(Value::Undefined)
+    }),
+    ("used", 0, |_, page, _| Ok(page.home.used.get().into())),
+    ("able", 0, |vm, page, _| match page.home.able.get() {
+        Some(hard) => {
+            let flags = [hard.h264, hard.vp9, hard.av1].map(Value::from);
+            Ok(vm.array(flags.to_vec()).into())
+        }
+        None => Ok(Value::Null),
+    }),
+    ("glOpen", 3, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let (keeps, is_opaque) = (vm.arg(&call, 1).truthy(), vm.arg(&call, 2).truthy());
+        Ok(page.open_surface(node, keeps, is_opaque).into())
+    }),
+    ("glSize", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        page.resize_surface(node);
+        Ok(Value::Undefined)
+    }),
+    ("gl", 3, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        surfaces::call(vm, page, node, &call)
+    }),
+    ("filmOpen", 2, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let address = match vm.arg(&call, 1) {
+            Value::Null | Value::Undefined => None,
+            _ => {
+                let address = text(vm, page, &call, 1)?;
+                let Some(url) = page.resources.base.join(&address).filter(Url::is_loadable) else {
+                    return Ok(Value::Null);
+                };
+                let policy = page.web.as_ref().map(|w| &w.policy);
+                if !url.is_blob() && policy.is_some_and(|p| !p.allows_media(&url, &page.url)) {
+                    return Ok(Value::Null);
+                }
+                Some(url.to_string())
+            }
+        };
+        Ok(page
+            .open_film(node, address)
+            .map_or(Value::Null, |film| f64::from(film).into()))
+    }),
+    ("filmClose", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        page.close_film(node);
+        Ok(Value::Undefined)
+    }),
+    ("filmFeed", 3, |vm, page, call| {
+        let film = vm.integer_arg(page, &call, 0)? as u32;
+        let part = vm.integer_arg(page, &call, 1)? as u32;
+        let bytes = vm.bytes_of(&vm.arg(&call, 2)).unwrap_or_default();
+        if page.has_film(film) {
+            page.resources.reels.orders.push(Order::Feed { film, part, bytes });
+        }
+        Ok(Value::Undefined)
+    }),
+    ("filmOrder", 5, |vm, page, call| {
+        let film = vm.integer_arg(page, &call, 0)? as u32;
+        let what = text(vm, page, &call, 1)?;
+        let mut number = |index: usize| -> Outcome<u32> {
+            Ok(vm.integer_arg(page, &call, index)?.clamp(0.0, f64::from(u32::MAX)) as u32)
+        };
+        let (a, b, c) = (number(2)?, number(3)?, number(4)?);
+        let order = match what.as_str() {
+            "play" => Order::Play { film },
+            "pause" => Order::Pause { film },
+            "seek" => Order::Seek { film, to: a },
+            "sound" => Order::Sound {
+                film,
+                volume: a.min(100) as u8,
+            },
+            "speed" => Order::Speed { film, percent: a },
+            "shift" => Order::Shift {
+                film,
+                part: a,
+                is_back: b != 0,
+                by: c,
+            },
+            "finish" => Order::Finish { film },
+            "restart" => Order::Restart { film, part: a },
+            "cut" => Order::Cut {
+                film,
+                part: a,
+                from: b,
+                to: c,
+            },
+            _ => return Ok(Value::Undefined),
+        };
+        if page.has_film(film) {
+            page.resources.reels.orders.push(order);
+        }
+        Ok(Value::Undefined)
+    }),
+    ("embedded", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        Ok(page.embed(node).map_or(Value::Null, |w| f64::from(w).into()))
+    }),
+    ("post", 4, |vm, page, call| {
+        let to = vm.integer_arg(page, &call, 0)? as u32;
+        let (wanted, data) = (text(vm, page, &call, 1)?, text(vm, page, &call, 2)?);
+        let letter = Letter::Message {
+            to,
+            from: page.home.window,
+            origin: page.origin(),
+            wanted,
+            data,
+        };
+        let ports = text(vm, page, &call, 3)?;
+        hand_over(page, &ports, to);
+        page.home.kin.borrow_mut().post(letter);
+        Ok(Value::Undefined)
+    }),
+    ("mail", 3, |vm, page, call| {
+        let (port, data) = (vm.integer_arg(page, &call, 0)? as u32, text(vm, page, &call, 1)?);
+        let ports = text(vm, page, &call, 2)?;
+        let far = page.home.kin.borrow().far_owner(port, page.home.window);
+        if let Some((to, owner)) = far {
+            hand_over(page, &ports, owner);
+            page.home.kin.borrow_mut().post(Letter::Port { to, data });
+        }
+        Ok(Value::Undefined)
+    }),
+    ("blob", 3, |vm, page, call| {
+        let (address, kind) = (text(vm, page, &call, 0)?, text(vm, page, &call, 1)?);
+        let bytes = vm.arg(&call, 2);
+        let bytes = vm.bytes_of(&bytes).unwrap_or_default();
+        let mut blobs = page.home.blobs.borrow_mut();
+        let used: usize = blobs.values().map(|b| b.bytes.len()).sum();
+        if used + bytes.len() <= MAX_BLOBS {
+            blobs.insert(address, BlobData { kind, bytes });
+        }
+        Ok(Value::Undefined)
+    }),
+    ("unblob", 1, |vm, page, call| {
+        let address = text(vm, page, &call, 0)?;
+        page.home.blobs.borrow_mut().remove(&address);
+        Ok(Value::Undefined)
+    }),
+    ("work", 3, |vm, page, call| {
+        let target = text(vm, page, &call, 0)?;
+        let (port, name) = (vm.integer_arg(page, &call, 1)? as u32, text(vm, page, &call, 2)?);
+        let url = page.resources.base.join(&target);
+        let is_own = |u: &Url| u.is_blob() || u.is_web() && u.origin() == page.url.origin();
+        let Some(url) = url.filter(is_own) else {
+            return Ok(Value::Null);
+        };
+        let window = next_number();
+        page.home.kin.borrow_mut().hand_over(port, page.home.window, window);
+        push(
+            page,
+            Effect::Work(WorkerJob {
+                window,
+                port,
+                url,
+                name,
+            }),
+        )?;
+        Ok(f64::from(window).into())
+    }),
+    ("unwork", 1, |vm, page, call| {
+        let window = vm.integer_arg(page, &call, 0)? as u32;
+        push(page, Effect::Unwork(window))
+    }),
+    ("imported", 1, |vm, page, call| {
+        let target = text(vm, page, &call, 0)?;
+        let own = page.url.clone();
+        let policy = page.web.as_ref().map(|w| &w.policy);
+        let is_allowed = |u: &Url| u.is_loadable() && policy.is_none_or(|p| p.allows_script(u, &own, None, true));
+        let Some(url) = own.join(&target).filter(is_allowed) else {
+            return Ok(false.into());
+        };
+        match page.imports.get(&url.to_string()) {
+            Some(Some(source)) => Ok(source.as_str().into()),
+            Some(None) => Ok(false.into()),
+            None => {
+                page.missing = Some(url);
+                Ok(Value::Null)
+            }
+        }
+    }),
+    ("evaluate", 1, |vm, page, call| {
+        let source = text(vm, page, &call, 0)?;
+        vm.evaluate(page, &source)
+    }),
+    ("go", 2, |vm, page, call| {
+        let (to, target) = (vm.integer_arg(page, &call, 0)? as u32, text(vm, page, &call, 1)?);
+        match page.resources.base.join(&target).filter(Url::is_web) {
+            Some(url) => push(page, Effect::Go(to, url)),
+            None => Ok(Value::Undefined),
+        }
+    }),
     ("reload", 0, |_, page, _| push(page, Effect::Reload)),
     ("address", 2, |vm, page, call| {
         let target = text(vm, page, &call, 0)?;
@@ -782,6 +1104,7 @@ const NATIVES: &[Method] = &[
 pub fn install(vm: &mut Machine, page: &mut Page) -> Outcome {
     let natives = vm.object();
     vm.methods(natives, NATIVES);
+    vm.methods(natives, super::secrets::SECRETS);
     vm.pinned.push(natives.into());
     let setup = vm.evaluate(page, PRELUDE)?;
     let hooks = vm.call(page, &setup, Value::Undefined, &[natives.into()])?;

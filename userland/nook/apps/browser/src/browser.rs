@@ -6,7 +6,8 @@ use hxdraw::{ImageMut, Rect};
 use hxproto::window::{BUTTONS, Event, LEAVE, MOTION, WHEEL};
 use hxrt::println;
 use hxrt::time::monotonic_ns;
-use hxweb_wire::{Command, Key as PageKey, Modifiers, Pointer};
+use hxweb_wire::{Command, Hardware, Key as PageKey, Modifiers, Notice, Pointer};
+use nook_browser_core::{Canvas, Life, Link, START, resolve};
 use nook_scene::Typefaces;
 use nook_ui::app::AppWindow;
 use nook_ui::fonts::Text;
@@ -14,12 +15,11 @@ use nook_ui::session::{Child, Session};
 use nook_ui::style::Fill;
 use nook_ui::{Cursor, Key, NodeId, Response, Ui};
 
-use crate::address::{START, resolve};
 use crate::chrome::{self, Chrome, link_menu, page_menu};
-use crate::engine::Engine;
+use crate::engine::{Engine, has_player};
 use crate::error::BrowserError;
-use crate::tab::{Life, Tab};
-use crate::view::{BAR_WIDTH, Canvas, THUMB_LEAST, draw_hint, draw_scrollbar};
+use crate::tabs::Tab;
+use crate::view::{BAR_WIDTH, THUMB_LEAST, draw_hint, draw_scrollbar};
 
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
@@ -49,6 +49,7 @@ pub struct Browser<'a> {
     stale: bool,
     closing: bool,
     relieved: u64,
+    has_player: bool,
 }
 
 const fn page_key(key: Key) -> Option<PageKey> {
@@ -96,6 +97,7 @@ impl<'a> Browser<'a> {
             stale: true,
             closing: false,
             relieved: 0,
+            has_player: has_player(),
         })
     }
 
@@ -111,7 +113,37 @@ impl<'a> Browser<'a> {
         let (engine, child) = Engine::start(self.session, self.connection.waker()?)?;
         self.children.push(child);
         engine.send(self.resize_command());
+        if self.has_player {
+            let hard = Hardware::default();
+            engine.send(Command::Film(Notice::Able { hard }));
+        }
         Ok(engine)
+    }
+
+    fn show_films(&mut self) {
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let films = tab.show_films();
+            if index == self.current && !films.is_empty() {
+                let places = tab.places_of(&films);
+                self.canvas.update_places(tab, self.faces, &places);
+                self.stale = true;
+            }
+            let Some(engine) = tab.engine.as_ref().filter(|e| e.needs_player()) else {
+                continue;
+            };
+            let started = self
+                .connection
+                .waker()
+                .map_err(BrowserError::from)
+                .and_then(|waker| engine.start_player(self.session, waker));
+            match started {
+                Ok(child) => {
+                    println!("nook-browser: process {} plays for {}", child.pid, tab.url);
+                    self.children.push(child);
+                }
+                Err(e) => println!("nook-browser: no player: {e:?}"),
+            }
+        }
     }
 
     fn resize_command(&mut self) -> Command {
@@ -604,6 +636,9 @@ impl<'a> Browser<'a> {
             let before = tab.top;
             let changes = tab.apply(reports, height);
             let has_moved = tab.top != before;
+            for line in &changes.log {
+                println!("nook-browser: page: {line}");
+            }
             if changes.committed {
                 println!("nook-browser: at {}", tab.url);
             }
@@ -621,7 +656,6 @@ impl<'a> Browser<'a> {
                 self.stale = true;
             }
             if index == self.current && (changes.scene || has_moved) {
-                self.canvas.invalidate();
                 self.stale = true;
                 if has_moved {
                     self.scrolled();
@@ -696,7 +730,7 @@ impl<'a> Browser<'a> {
             current,
             ..
         } = self;
-        let Some(tab) = tabs.get(*current) else {
+        let Some(tab) = tabs.get_mut(*current) else {
             return window.redraw().map_err(BrowserError::from);
         };
         let node = chrome.view;
@@ -740,6 +774,7 @@ impl<'a> Browser<'a> {
                 }
             }
             self.collect();
+            self.show_films();
             for exit in self.session.reap(&mut self.children) {
                 println!("nook-browser: process {} exited with {}", exit.pid, exit.code);
             }

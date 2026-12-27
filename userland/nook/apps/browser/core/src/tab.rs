@@ -1,20 +1,26 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hxweb_wire::{Command, Report};
-use nook_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene};
-use nook_ui::NodeId;
+use hxweb_wire::{Command, Notice, Order, Report};
+use nook_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes};
 
 use crate::address::START;
-use crate::engine::Engine;
 
 const MAX_HISTORY: usize = 200;
 const MAX_PIXELS: usize = 24 << 20;
 const MAX_FAILURES: u32 = 2;
+const MAX_MARKS: usize = 24;
 
 struct Visit {
     url: String,
     top: i32,
+}
+
+pub trait Link {
+    fn send(&self, command: Command);
+    fn take_reports(&self) -> (Vec<Report>, bool);
+    fn play(&self, order: Order);
+    fn take_notices(&self) -> Vec<Notice>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,17 +30,16 @@ pub enum Life {
     Failed,
 }
 
-pub struct Tab {
-    pub node: NodeId,
-    pub label: NodeId,
-    pub close: NodeId,
-    engine: Option<Engine>,
+pub struct Tab<L> {
+    pub engine: Option<L>,
     pub life: Life,
     failures: u32,
     pub seen: u64,
     pub scene: Scene,
     pub pictures: Picture,
     pub offsets: Offsets,
+    pub sketches: Sketches,
+    marks: Option<Vec<Rect>>,
     pub url: String,
     pub title: String,
     pub top: i32,
@@ -58,16 +63,14 @@ pub struct Changes {
     pub hint: bool,
     pub chrome: bool,
     pub open: Vec<String>,
+    pub log: Vec<String>,
     pub committed: bool,
     pub finished: bool,
 }
 
-impl Tab {
-    pub fn new((node, label, close): (NodeId, NodeId, NodeId), engine: Engine) -> Self {
+impl<L: Link> Tab<L> {
+    pub fn new(engine: L) -> Self {
         Self {
-            node,
-            label,
-            close,
             engine: Some(engine),
             life: Life::Awake,
             failures: 0,
@@ -75,6 +78,8 @@ impl Tab {
             scene: Scene::default(),
             pictures: Picture::new(),
             offsets: Offsets::new(),
+            sketches: Sketches::new(),
+            marks: None,
             url: String::from(START),
             title: String::from("New tab"),
             top: 0,
@@ -93,7 +98,7 @@ impl Tab {
         }
     }
 
-    pub fn wake(&mut self, engine: Engine) {
+    pub fn wake(&mut self, engine: L) {
         self.engine = Some(engine);
         self.life = Life::Awake;
     }
@@ -131,7 +136,7 @@ impl Tab {
     }
 
     pub fn take_reports(&self) -> (Vec<Report>, bool) {
-        self.engine.as_ref().map_or_else(Default::default, Engine::take_reports)
+        self.engine.as_ref().map_or_else(Default::default, Link::take_reports)
     }
 
     pub fn is_shown(&self) -> bool {
@@ -214,6 +219,43 @@ impl Tab {
             self.link = None;
             self.over_text = false;
             self.offsets.clear();
+            self.sketches.clear();
+            self.marks = None;
+        }
+    }
+
+    pub const fn take_marks(&mut self) -> Option<Vec<Rect>> {
+        self.marks.replace(Vec::new())
+    }
+
+    fn mark(&mut self, place: Rect) {
+        if let Some(marks) = &mut self.marks {
+            marks.push(place.offset(0, self.top));
+            if marks.len() > MAX_MARKS {
+                self.marks = None;
+            }
+        }
+    }
+
+    fn mark_changes(&mut self, scene: &Scene, height: u32) {
+        let view = View {
+            area: Rect::sized(scene.width, height),
+            scroll: self.top,
+        };
+        match changes(&self.scene, scene, view, &self.offsets) {
+            Some(damage) => damage.rects().iter().for_each(|r| self.mark(*r)),
+            None => self.marks = None,
+        }
+    }
+
+    fn mark_picture(&mut self, image: u32) {
+        let is_moved = |i: &Item| matches!(i, Item::PushGroup(g) if !g.matrix.is_shift());
+        if self.scene.items.iter().any(is_moved) {
+            self.marks = None;
+            return;
+        }
+        for place in self.places_of(&[image]) {
+            self.mark(place);
         }
     }
 
@@ -222,33 +264,36 @@ impl Tab {
     }
 
     pub fn apply(&mut self, reports: Vec<Report>, height: u32) -> Changes {
-        let mut changes = Changes::default();
+        let mut news = Changes::default();
         for report in reports {
             match report {
                 Report::Started(_) => {
                     self.loading = true;
-                    changes.chrome = true;
+                    news.chrome = true;
                 }
                 Report::Committed { url, same_document } => {
                     self.commit(url, same_document);
                     self.is_fresh |= !same_document;
-                    changes.chrome = true;
-                    changes.committed = true;
+                    news.chrome = true;
+                    news.committed = true;
                 }
                 Report::Renamed(url) => {
                     if let Some(visit) = self.visits.get_mut(self.at) {
                         visit.url.clone_from(&url);
                     }
                     self.url = url;
-                    changes.chrome = true;
+                    news.chrome = true;
                 }
                 Report::Title(title) => {
                     self.title = title;
-                    changes.chrome = true;
+                    news.chrome = true;
                 }
                 Report::Scene(scene) => {
+                    if self.marks.is_some() {
+                        self.mark_changes(&scene, height);
+                    }
                     self.scene = scene;
-                    changes.scene = true;
+                    news.scene = true;
                     if core::mem::take(&mut self.is_fresh) || self.restore.is_some() {
                         let limit = self.limit(height);
                         self.top = self.restore.map_or(0, |r| r.min(limit));
@@ -273,8 +318,17 @@ impl Tab {
                             pixels,
                         };
                         self.pictures.insert(image, bitmap);
+                        self.mark_picture(image);
                     }
-                    changes.scene = true;
+                    news.scene = true;
+                }
+                Report::Drawn(drawn) => {
+                    if !self.sketches.contains_key(&drawn.face) {
+                        self.marks = None;
+                    }
+                    let fresh = || Sketch::new(drawn.ascent, drawn.descent);
+                    let sketch = self.sketches.entry(drawn.face).or_insert_with(fresh);
+                    sketch.glyphs.extend(drawn.glyphs);
                 }
                 Report::Forget(image) => {
                     self.pictures.remove(&image);
@@ -282,62 +336,132 @@ impl Tab {
                 Report::Hover { link, text } => {
                     self.link = link;
                     self.over_text = text;
-                    changes.hint = true;
+                    news.hint = true;
                 }
                 Report::Progress { done, total } => {
                     self.progress = (done, total);
-                    changes.chrome = true;
+                    news.chrome = true;
                 }
                 Report::Finished => {
                     self.loading = false;
                     self.restore = None;
-                    changes.chrome = true;
-                    changes.finished = true;
+                    news.chrome = true;
+                    news.finished = true;
+                }
+                Report::ScrollPart(id, offset) => {
+                    self.offsets.insert(id, offset);
+                    self.marks = None;
+                    news.scene = true;
                 }
                 Report::ScrollTo(top) => {
                     self.top = top.clamp(0, self.limit(height).max(0));
                     self.goal = self.top;
-                    changes.scene = true;
+                    news.scene = true;
                 }
                 Report::Editing(editing) => self.editing = editing,
-                Report::OpenTab(url) => changes.open.push(url),
-                Report::Log(text) => hxrt::println!("nook-browser: page: {text}"),
+                Report::OpenTab(url) => news.open.push(url),
+                Report::Log(text) => news.log.push(text),
+                Report::Film(order) => {
+                    if let Order::Close { film } = order {
+                        self.pictures.remove(&film);
+                    }
+                    if let Some(engine) = &self.engine {
+                        engine.play(order);
+                    }
+                }
             }
         }
         let limit = self.limit(height);
         if self.top > limit {
             (self.top, self.goal) = (limit, limit);
         }
-        changes
+        news
+    }
+
+    pub fn show_films(&mut self) -> Vec<u32> {
+        let mut shown = Vec::new();
+        for notice in self.engine.as_ref().map(Link::take_notices).unwrap_or_default() {
+            match notice {
+                Notice::Frame {
+                    film,
+                    width,
+                    height,
+                    opaque,
+                    pixels,
+                } => {
+                    let bitmap = Bitmap {
+                        width,
+                        height,
+                        opaque,
+                        pixels,
+                    };
+                    self.pictures.insert(film, bitmap);
+                    shown.push(film);
+                }
+                other => self.send(Command::Film(other)),
+            }
+        }
+        shown
+    }
+
+    pub fn places_of(&self, pictures: &[u32]) -> Vec<Rect> {
+        let mut places = Vec::new();
+        self.walk(|item, shift| {
+            if let Item::Picture { area, image, .. } = item
+                && pictures.contains(image)
+            {
+                places.push(Rect::new(area.x - shift.0, area.y - shift.1, area.width, area.height));
+            }
+        });
+        places
     }
 
     pub fn scroller_at(&self, x: i32, y: i32) -> Option<(u32, i32)> {
+        let mut found = None;
+        self.walk(|item, shift| {
+            if let Item::PushLayer(Layer::Scroller { id, area, content } | Layer::Frame { id, area, content }) = item {
+                let room = content.saturating_sub(area.height) as i32;
+                if room > 0 && area.contains(x + shift.0, y + shift.1) {
+                    found = Some((*id, room));
+                }
+            }
+        });
+        found
+    }
+
+    fn walk(&self, mut visit: impl FnMut(&Item, (i32, i32))) {
         let mut spots = Vec::new();
-        let (mut shift, mut found) = ((0, self.top), None);
+        let (mut shift, mut window) = ((0, self.top), (0, 0));
         for item in &self.scene.items {
+            visit(item, shift);
             match item {
                 Item::PushLayer(layer) => {
-                    spots.push(shift);
+                    spots.push((shift, window));
                     match layer {
-                        Layer::Fixed => shift = (0, 0),
+                        Layer::Fixed => shift = window,
                         Layer::Sticky { top, from, limit } => {
-                            shift.1 -= shift.1.saturating_add(*top).saturating_sub(*from).clamp(0, *limit);
+                            shift.1 -= (shift.1 - window.1)
+                                .saturating_add(*top)
+                                .saturating_sub(*from)
+                                .clamp(0, *limit);
                         }
                         Layer::Scroller { id, area, content } => {
                             let room = content.saturating_sub(area.height) as i32;
-                            if room > 0 && area.contains(x + shift.0, y + shift.1) {
-                                found = Some((*id, room));
-                            }
+                            shift.1 += self.offsets.get(id).copied().unwrap_or(0).clamp(0, room.max(0));
+                        }
+                        Layer::Frame { id, area, content } => {
+                            let room = content.saturating_sub(area.height) as i32;
+                            window = (shift.0 - area.x, shift.1 - area.y);
+                            shift = window;
                             shift.1 += self.offsets.get(id).copied().unwrap_or(0).clamp(0, room.max(0));
                         }
                     }
                 }
-                push if push.is_push() => spots.push(shift),
-                Item::Pop => shift = spots.pop().unwrap_or(shift),
+                push if push.is_push() => spots.push((shift, window)),
+                Item::Pop => (shift, window) = spots.pop().unwrap_or((shift, window)),
                 _ => {}
             }
         }
-        found
     }
 
     pub fn moves_with_view(&self) -> bool {

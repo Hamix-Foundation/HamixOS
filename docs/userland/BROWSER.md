@@ -7,6 +7,7 @@ The Guardian, fsf.org, MDN.
 ```sh
 nook-browser                               # або меню Nook → Browser
 nook-browser https://uk.wikipedia.org/
+cargo xtask nook-web https://uk.wikipedia.org/   # той самий браузер у вікні Wayland на Linux
 ```
 
 | Клавіші | Дія |
@@ -26,6 +27,10 @@ nook-browser https://uk.wikipedia.org/
 | `nook-browser` | вікно, вкладки, адреса, історія, малювання готової сцени | звичайна програма Nook |
 | `nook-web` (один на вкладку) | HTML, CSS, JavaScript, малюнки, розкладка | `pledge("stdio")`: лише власні канали |
 | `nook-fetch` (один на вкладку) | DNS, HTTP, TLS, cookies, кеш | `pledge("stdio inet dns")` |
+| `nook-media` (лише Linux) | відео й звук через FFmpeg (LGPL), VA-API або процесор | seccomp і Landlock: без мережі й запису файлів |
+| `nook-gpu` (лише Linux) | WebGL через `wgpu` (Vulkan або OpenGL) | seccomp і Landlock: без мережі й запису файлів |
+
+`cargo xtask nook-web` поки що тримає рушій сторінки й мережу потоками одного процесу без пісочниці: він потрібен для розробки.
 
 Процес сторінки не має ні файлів, ні мережі, ні екрана. Він просить `nook-fetch` завантажити адресу, а `nook-browser`
 віддає сцену (прямокутники, текст, малюнки), яку той перевіряє під час читання.
@@ -46,6 +51,8 @@ nook-browser https://uk.wikipedia.org/
 |---|---|---|
 | `hxtls` | `userland/tls` | TLS 1.3 і 1.2 (X25519, AES-GCM, ChaCha20-Poly1305), X.509, довірені корені |
 | `hxinflate` | `userland/inflate` | `gzip`, `deflate`, `zlib` |
+| `hxbrotli` | `userland/brotli` | `br` |
+| `hxgl` | `userland/web/gl` | WebGL 1 |
 | `hximage` | `userland/image` | PNG, JPEG, GIF, WebP |
 | `hxfetch` | `userland/web/fetch` | HTTP/1.1, перенаправлення, cookies, кеш, правила походження |
 | `hxweb` | `userland/web/engine` | HTML, CSS, розкладка, SVG, форми, прив'язки DOM |
@@ -54,11 +61,24 @@ nook-browser https://uk.wikipedia.org/
 
 Крейти `hxweb`, `hxjs`, `hxfetch` не містять `unsafe`.
 
+Виняток із правила про залежності, який дозволив власник: `nook-media` використовує FFmpeg, `nook-gpu` — `wgpu`. Обидва —
+окремі процеси поза базою системи.
+
+## WebGL
+
+`hxgl` (`userland/web/gl`) реалізує WebGL 1: розбирає GLSL ES 1.00 і веде стан контексту. Далі є два шляхи з однаковим
+результатом (це перевіряє тест `nook-gpu`):
+
+- є GPU: шейдери перекладаються на WGSL, а список дій малює `nook-gpu`;
+- GPU немає або `nook-gpu` впав: той самий список малює власний растеризатор на процесорі (згладжування 4×). Так працює HamixOS.
+
+Цикл шейдера, що не закінчується, зупиняється. Немає WebGL 2, framebuffer'ів, кубічних текстур, текстур із `<img>` і `canvas` 2D.
+
 ## JavaScript
 
 Підтримано мову рівня ES2020 (класи, генератори, `async`, `Proxy`, `BigInt`, модулі, іменовані групи) і поширені API: події, таймери,
 `fetch`, `XMLHttpRequest`, `MutationObserver`, `IntersectionObserver`, `localStorage`, власні елементи, Shadow DOM,
-`history`, Web Animations (показано лише кінцевий стан).
+`history`, Web Animations, Worker, `crypto.subtle`, Media Source Extensions, WebGL 1.
 Прив'язки: нативна частина — `script/natives.rs` і `script/nodes.rs`, решта — `script/dom.js`.
 
 Стилі перераховуються лише в гілках документа, яких стосується зміна (`css/restyle.rs`). Правила з `:has` можуть
@@ -78,10 +98,10 @@ nook-browser https://uk.wikipedia.org/
 
 ## Чого ще немає
 
-- Мережа: HTTP/2, brotli, `WebSocket`, попередній запит CORS; cookies і `localStorage` зникають із закриттям вкладки.
-- Малюнки й медіа: AVIF, відео, звук, `canvas`.
-- Скрипти: Worker.
-- Вигляд: вебшрифти, `transform` (крім зсуву), плавні анімації, `@container`, радіальні градієнти; є лише латиниця, грецька й кирилиця.
+- Мережа: HTTP/2, `WebSocket`; cookies і `localStorage` зникають із закриттям вкладки.
+- Малюнки й медіа: AVIF, `canvas` 2D; у HamixOS ще немає відео й звуку.
+- Скрипти: WebAssembly, `indexedDB`.
+- Вигляд: кернінг; системні шрифти мають лише латиницю, грецьку й кирилицю.
 - Програма: виділення тексту, завантаження файлів, закладки. `history.back()` зі скрипта ходить лише в межах сторінки.
 - Процес вкладки не змінюється при переході на інший сайт.
 

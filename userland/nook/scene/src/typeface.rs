@@ -1,4 +1,5 @@
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use hxdraw::{Color, ImageMut, Mask, Path, Transform};
@@ -36,16 +37,18 @@ impl Outline for Slanted<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct GlyphKey {
-    glyph: u16,
+    glyph: u32,
     size: u16,
     phase: u8,
     italic: bool,
 }
 
+type Masks = RefCell<BTreeMap<GlyphKey, Option<Mask>>>;
+
 pub struct Typeface<'a> {
     outlines: TrueType<'a>,
     ascii: [(u16, u16); ASCII],
-    masks: RefCell<BTreeMap<GlyphKey, Option<Mask>>>,
+    masks: Masks,
 }
 
 impl<'a> Typeface<'a> {
@@ -103,9 +106,9 @@ impl<'a> Typeface<'a> {
         match key.italic {
             true => self
                 .outlines
-                .outline(key.glyph, &mut Slanted { path: &mut path })
+                .outline(key.glyph as u16, &mut Slanted { path: &mut path })
                 .ok()?,
-            false => self.outlines.outline(key.glyph, &mut path).ok()?,
+            false => self.outlines.outline(key.glyph as u16, &mut path).ok()?,
         }
         match path.is_empty() {
             true => None,
@@ -113,21 +116,46 @@ impl<'a> Typeface<'a> {
         }
     }
 
-    fn draw(&self, target: &mut ImageMut, run: &TextRun, dx: i32, dy: i32, color: Color) {
-        let baseline = round(run.baseline) + dy;
-        let size = (run.size * SIZE_STEPS + 0.5) as u16;
-        let scale = self.scale(run.size);
+    fn draw(&self, target: &mut ImageMut, text: &str, line: &Line) -> f32 {
+        let scale = self.scale(line.size);
+        let glyph_of = |c| {
+            let (glyph, advance) = self.glyph(c);
+            (u32::from(glyph), f32::from(advance) * scale)
+        };
+        line.draw(target, text, &self.masks, glyph_of, |key| self.rasterize(key))
+    }
+}
+
+struct Line {
+    x: f32,
+    baseline: i32,
+    size: f32,
+    spacing: f32,
+    italic: bool,
+    color: Color,
+}
+
+impl Line {
+    fn draw(
+        &self,
+        target: &mut ImageMut,
+        text: &str,
+        masks: &Masks,
+        glyph_of: impl Fn(char) -> (u32, f32),
+        rasterize: impl Fn(GlyphKey) -> Option<Mask>,
+    ) -> f32 {
+        let size = (self.size * SIZE_STEPS + 0.5) as u16;
         let clip = target.clip();
-        let (left, right) = (clip.x as f32 - 2.0 * run.size, clip.right() as f32);
-        let mut masks = self.masks.borrow_mut();
+        let (left, right) = (clip.x as f32 - 2.0 * self.size, clip.right() as f32);
+        let mut masks = masks.borrow_mut();
         if masks.len() > MAX_CACHED {
             masks.clear();
         }
-        let mut pen = run.x + dx as f32;
-        for c in run.text.chars() {
-            let (glyph, advance) = self.glyph(c);
+        let mut pen = self.x;
+        for c in text.chars() {
+            let (glyph, advance) = glyph_of(c);
             if pen > right {
-                return;
+                return pen;
             }
             if pen >= left && c != ' ' {
                 let steps = floor(pen * PHASES + 0.5);
@@ -136,15 +164,82 @@ impl<'a> Typeface<'a> {
                     glyph,
                     size,
                     phase: (steps - whole * PHASES) as u8,
-                    italic: run.style.italic,
+                    italic: self.italic,
                 };
-                let mask = masks.entry(key).or_insert_with(|| self.rasterize(key));
+                let mask = masks.entry(key).or_insert_with(|| rasterize(key));
                 if let Some(mask) = mask {
-                    target.draw_mask(mask, whole as i32, baseline, color);
+                    target.draw_mask(mask, whole as i32, self.baseline, self.color);
                 }
             }
-            pen += f32::from(advance) * scale + run.spacing;
+            pen += advance + self.spacing;
         }
+        pen
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stroke {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quad(f32, f32, f32, f32),
+    Close,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glyph {
+    pub advance: f32,
+    pub strokes: Vec<Stroke>,
+}
+
+#[derive(Default)]
+pub struct Sketch {
+    pub ascent: f32,
+    pub descent: f32,
+    pub glyphs: BTreeMap<char, Glyph>,
+    masks: Masks,
+}
+
+pub type Sketches = BTreeMap<u32, Sketch>;
+
+impl Sketch {
+    pub fn new(ascent: f32, descent: f32) -> Self {
+        Self {
+            ascent,
+            descent,
+            ..Self::default()
+        }
+    }
+
+    fn rasterize(&self, key: GlyphKey) -> Option<Mask> {
+        let glyph = self.glyphs.get(&char::from_u32(key.glyph)?)?;
+        let scale = f32::from(key.size) / SIZE_STEPS;
+        let mut path = Path::new(Transform {
+            scale_x: scale,
+            scale_y: -scale,
+            dx: f32::from(key.phase) / PHASES,
+            dy: 0.0,
+        });
+        let slant = if key.italic { SLANT } else { 0.0 };
+        for stroke in &glyph.strokes {
+            match *stroke {
+                Stroke::Move(x, y) => path.move_to(x + y * slant, y),
+                Stroke::Line(x, y) => path.line_to(x + y * slant, y),
+                Stroke::Quad(cx, cy, x, y) => path.quad_to(cx + cy * slant, cy, x + y * slant, y),
+                Stroke::Close => path.close(),
+            }
+        }
+        match path.is_empty() {
+            true => None,
+            false => path.rasterize(),
+        }
+    }
+
+    fn draw(&self, target: &mut ImageMut, text: &str, line: &Line) -> f32 {
+        let glyph_of = |c: char| {
+            let advance = self.glyphs.get(&c).map_or(0.0, |g| g.advance);
+            (u32::from(c), advance * line.size)
+        };
+        line.draw(target, text, &self.masks, glyph_of, |key| self.rasterize(key))
     }
 }
 
@@ -189,15 +284,38 @@ impl<'a> Typefaces<'a> {
         text.chars().map(|c| f32::from(face.glyph(c).1) * scale + spacing).sum()
     }
 
-    pub fn draw(&self, target: &mut ImageMut, run: &TextRun, dx: i32, dy: i32, alpha: u32) {
+    pub fn draw(&self, target: &mut ImageMut, sketches: &Sketches, run: &TextRun, dx: i32, dy: i32, alpha: u32) {
         let color = match alpha {
             255 => run.color,
             _ => run.color.fade(alpha),
         };
+        let mut line = Line {
+            x: run.x + dx as f32,
+            baseline: round(run.baseline) + dy,
+            size: run.size,
+            spacing: run.spacing,
+            italic: run.style.italic,
+            color,
+        };
         let face = self.face(run.style);
-        face.draw(target, run, dx, dy, color);
-        if run.style.mono && run.style.bold {
-            face.draw(target, run, dx + 1, dy, color);
+        let Some(sketch) = sketches.get(&run.style.face) else {
+            face.draw(target, &run.text, &line);
+            if run.style.mono && run.style.bold {
+                line.x += 1.0;
+                face.draw(target, &run.text, &line);
+            }
+            return;
+        };
+        let is_known = |c: &char| sketch.glyphs.contains_key(c);
+        let mut rest = run.text.as_str();
+        while let Some(first) = rest.chars().next() {
+            let known = is_known(&first);
+            let end = rest.find(|c| is_known(&c) != known).unwrap_or(rest.len());
+            line.x = match known {
+                true => sketch.draw(target, &rest[..end], &line),
+                false => face.draw(target, &rest[..end], &line),
+            };
+            rest = &rest[end..];
         }
     }
 }

@@ -3,18 +3,21 @@ use std::rc::Rc;
 
 use super::longhand::Property;
 use super::media::Medium;
-use super::parser::{Stylesheet, parse_inline};
+use super::media::matches as fits;
+use super::parser::{Condition, FaceRule, Keyframe, Stylesheet, parse_inline};
 use super::property::{Declaration, Given, Target, resolve_variables};
 use super::restyle::{StyleStore, Traces};
 use super::selector::{
     Combinator, ElementState, PseudoElement, Reach, Selector, Simple, matches, matches_host, matches_part,
     matches_slotted,
 };
-use super::style::{Display, Float, Style, TextAlign};
+use super::style::{Display, Float, LineHeight, LineStyle, Style, TextAlign, Transform};
 use super::value::Context;
 use crate::atom::{Atom, QuickMap};
 use crate::dom::{Document, Element, NodeId, ROOT};
+use crate::fonts::Fonts;
 use crate::hints::presentational;
+use crate::layout::font_style;
 
 const UNLAYERED: u32 = 0xfff;
 const FILTER_SIZE: usize = 4096;
@@ -82,6 +85,21 @@ struct Entry {
     declarations: Rc<[Declaration]>,
     order: u64,
     needs: [u32; MAX_NEEDS],
+    containers: Rc<[Condition]>,
+}
+
+impl Entry {
+    fn fits(&self, container: Option<(f32, f32)>) -> bool {
+        let Some((width, height)) = container else {
+            return false;
+        };
+        let medium = Medium {
+            width,
+            height,
+            dark: false,
+        };
+        self.containers.iter().all(|c| fits(c, &medium))
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +121,8 @@ pub struct Cascade {
     parts: Vec<Entry>,
     hovering: Vec<Selector>,
     pub(super) traces: Traces,
+    keyframes: HashMap<Atom, Rc<[Keyframe]>>,
+    pub faces: Vec<FaceRule>,
     medium: Medium,
     layers: u32,
     order: u64,
@@ -124,6 +144,8 @@ pub struct Matcher<'a> {
     dirty: usize,
     root_font_size: f32,
     ancestors: Ancestors,
+    containers: Vec<(f32, f32)>,
+    fonts: &'a Fonts,
 }
 
 fn bucket(simples: &[Simple]) -> (Option<Atom>, Option<Atom>, Option<Atom>) {
@@ -165,6 +187,7 @@ impl Index {
         element: &Element,
         state: &ElementState,
         ancestors: &Ancestors,
+        container: Option<(f32, f32)>,
         out: &mut Found<'a>,
     ) {
         let lists = element
@@ -176,7 +199,8 @@ impl Index {
             .chain([&self.others]);
         for at in lists.flatten() {
             let entry = &self.entries[*at as usize];
-            if ancestors.may_hold(&entry.needs) && matches(document, id, &entry.selector, state) {
+            let is_fitting = entry.containers.is_empty() || entry.fits(container);
+            if is_fitting && ancestors.may_hold(&entry.needs) && matches(document, id, &entry.selector, state) {
                 out.push((entry.order, &entry.declarations));
             }
         }
@@ -197,6 +221,8 @@ impl Cascade {
             parts: Vec::new(),
             hovering: Vec::new(),
             traces: Traces::default(),
+            keyframes: HashMap::new(),
+            faces: Vec::new(),
             medium,
             layers: 0,
             order: 0,
@@ -220,6 +246,7 @@ impl Cascade {
                 }
                 self.traces.note(selector);
                 let entry = Entry {
+                    containers: rule.containers.clone().into(),
                     needs: needs_of(selector),
                     selector: selector.clone(),
                     declarations: rule.declarations.clone(),
@@ -237,6 +264,8 @@ impl Cascade {
                 }
             }
         }
+        self.keyframes.extend(sheet.keyframes.iter().cloned());
+        self.faces.extend(sheet.faces.iter().cloned());
         self.layers += sheet.layers.len() as u32;
     }
 
@@ -336,7 +365,13 @@ fn could_match(document: &Document, id: NodeId, simples: &[Simple]) -> bool {
 }
 
 impl<'a> Matcher<'a> {
-    pub fn new(scopes: &'a Scopes, document: &'a Document, state: ElementState, store: &'a mut StyleStore) -> Self {
+    pub fn new(
+        scopes: &'a Scopes,
+        document: &'a Document,
+        state: ElementState,
+        store: &'a mut StyleStore,
+        fonts: &'a Fonts,
+    ) -> Self {
         Self {
             scopes,
             document,
@@ -345,6 +380,8 @@ impl<'a> Matcher<'a> {
             dirty: 0,
             root_font_size: 16.0,
             ancestors: Ancestors::new(),
+            containers: Vec::new(),
+            fonts,
         }
     }
 
@@ -363,7 +400,8 @@ impl<'a> Matcher<'a> {
         };
         let add = |cascade: &'a Cascade, found: &mut Found<'a>| {
             if let Some(index) = cascade.index(pseudo) {
-                index.matching(document, id, element, state, &self.ancestors, found);
+                let container = self.containers.last().copied();
+                index.matching(document, id, element, state, &self.ancestors, container, found);
             }
         };
         add(base, &mut found);
@@ -428,23 +466,60 @@ impl<'a> Matcher<'a> {
         self.ancestors.change(element, |n| n.saturating_add(1));
     }
 
+    pub fn enter_container(&mut self, node: NodeId, style: &Style) -> bool {
+        if style.is_container {
+            let medium = self.medium();
+            let size = self.store.containers.get(&node).copied();
+            self.containers.push(size.unwrap_or((medium.width, medium.height)));
+        }
+        style.is_container
+    }
+
+    pub fn leave_container(&mut self) {
+        self.containers.pop();
+    }
+
+    pub fn keyframes(&self, node: NodeId, name: Atom) -> Option<&'a Rc<[Keyframe]>> {
+        let scopes = self.scopes;
+        let own = scopes.shadows.get(&self.document.tree_root(node));
+        own.and_then(|c| c.keyframes.get(&name))
+            .or_else(|| scopes.document.keyframes.get(&name))
+    }
+
+    pub fn applied(&self, base: &Style, parent: &Style, declarations: &[Declaration]) -> (Style, Vec<Property>) {
+        let mut style = base.clone();
+        let context = self.context(&style, base.line_height_px());
+        let mut touched = Vec::new();
+        for declaration in declarations {
+            declaration.apply(&mut style, parent, &context);
+            declaration.touch(&style, &mut touched);
+        }
+        (style, touched)
+    }
+
     pub fn leave(&mut self, element: &Element) {
         self.ancestors.change(element, |n| n.saturating_sub(1));
     }
 
-    fn context(&self, font_size: f32, line_height: f32) -> Context {
+    fn context(&self, style: &Style, line_height: f32) -> Context<'_> {
         let medium = self.medium();
         Context {
-            font_size,
+            font_size: style.font_size,
             root_font_size: self.root_font_size,
             line_height,
             viewport: (medium.width, medium.height),
+            container: self.containers.last().copied(),
+            zoom: style.zoom,
             dark: medium.dark,
+            face: Some((self.fonts, font_style(style))),
         }
     }
 
-    fn compute<'d>(&self, parent: &Style, lists: &[&'d [Declaration]], first_page: usize) -> Style {
+    fn compute<'d>(&self, parent: &Style, lists: &[&'d [Declaration]], first_page: usize, is_vector: bool) -> Style {
         let mut style = Style::inherit(parent);
+        if is_vector {
+            style.transform = Transform::from_corner();
+        }
         let ordered = |important: bool| {
             let (browser, page) = lists.split_at(first_page.min(lists.len()));
             let (first, second) = if important { (page, browser) } else { (browser, page) };
@@ -492,15 +567,31 @@ impl<'a> Matcher<'a> {
                     None => {}
                 }
             }
-            style.variables = Rc::new(variables);
+            if variables != *parent.variables {
+                style.variables = Rc::new(variables);
+            }
         }
-        let context = self.context(parent.font_size, parent.line_height_px());
+        let is_zoom = |d: &&&Declaration| matches!(d.target, Target::Longhand(Property::Zoom));
+        for declaration in all.iter().filter(is_zoom) {
+            declaration.apply(&mut style, parent, &self.context(parent, parent.line_height_px()));
+        }
+        let zoomed = style.zoom / parent.zoom;
+        if zoomed != 1.0 {
+            style.font_size *= zoomed;
+            if let LineHeight::Px(px) = &mut style.line_height {
+                *px *= zoomed;
+            }
+        }
+        let context = Context {
+            font_size: parent.font_size,
+            ..self.context(&style, parent.line_height_px())
+        };
         for declaration in all.iter().filter(|d| d.is_font()) {
             declaration.apply(&mut style, parent, &context);
         }
-        let context = self.context(style.font_size, style.line_height_px());
+        let context = self.context(&style, style.line_height_px());
         let size = style.font_size;
-        for declaration in all.iter().filter(|d| !d.is_custom()) {
+        for declaration in all.iter().filter(|d| !d.is_custom() && !is_zoom(d)) {
             declaration.apply(&mut style, parent, &context);
         }
         style.font_size = size;
@@ -511,6 +602,12 @@ impl<'a> Matcher<'a> {
                 .any(|d| matches!(d.target, Target::Longhand(Property::TextAlign)))
         {
             style.text_align = TextAlign::Start;
+        }
+        if style.outline.color.is_none() && style.outline.style == LineStyle::None {
+            style.outline.width = 0.0;
+        }
+        if !style.families.is_empty() {
+            style.face = self.fonts.choose(&style);
         }
         blockify(&mut style, parent);
         style
@@ -542,6 +639,7 @@ impl<'a> Matcher<'a> {
             Rc::as_ptr(parent),
             found.iter().map(|(_, d)| d.as_ptr()).collect::<Vec<_>>(),
             written,
+            self.containers.last().map(|(w, h)| (w.to_bits(), h.to_bits())),
         );
         if sharable && let Some(style) = self.store.shared(&key) {
             if is_root {
@@ -553,7 +651,7 @@ impl<'a> Matcher<'a> {
         let mut lists: Vec<&[Declaration]> = found.iter().map(|(_, d)| &***d).collect();
         lists.insert(first_page, &hints);
         lists.extend(inline.as_deref());
-        let style = Rc::new(self.compute(parent, &lists, first_page));
+        let style = Rc::new(self.compute(parent, &lists, first_page, element.foreign && element.tag != "svg"));
         if is_root {
             self.root_font_size = style.font_size;
         }
@@ -571,7 +669,7 @@ impl<'a> Matcher<'a> {
         }
         let first_page = found.partition_point(|(order, _)| order >> 63 == 0);
         let lists: Vec<&[Declaration]> = found.iter().map(|(_, d)| &***d).collect();
-        let style = self.compute(parent, &lists, first_page);
+        let style = self.compute(parent, &lists, first_page, false);
         let shown = pseudo == PseudoElement::Placeholder || style.content.is_some();
         (shown && style.display != Display::None).then(|| Rc::new(style))
     }

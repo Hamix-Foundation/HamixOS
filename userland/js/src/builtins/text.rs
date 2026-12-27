@@ -335,7 +335,9 @@ fn install_string<H: Host>(vm: &mut Vm<H>) {
         |vm, host, call| {
             let value = match vm.arg(&call, 0) {
                 _ if call.count == 0 => "".into(),
-                Value::Symbol(id) if call.new_target.is_none() => vm.heap.symbols[id as usize].clone(),
+                Value::Symbol(id) if call.new_target.is_none() => {
+                    format!("Symbol({})", vm.heap.symbols[id as usize]).into()
+                }
                 value => vm.to_text(host, &value)?,
             };
             Ok(boxed(vm, &call, value.into()))

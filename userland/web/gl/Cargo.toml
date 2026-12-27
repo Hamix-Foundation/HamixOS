@@ -1,0 +1,12 @@
+[package]
+name = "hxgl"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+nook-scene = { path = "../../nook/scene" }
+
+[lints]
+workspace = true

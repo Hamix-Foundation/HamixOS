@@ -1,3 +1,6 @@
+use nook_scene::FontStyle;
+
+use crate::fonts::Fonts;
 use std::rc::Rc;
 
 use super::color::Rgba;
@@ -39,34 +42,77 @@ pub struct Measure {
     pub number: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Context {
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
     pub font_size: f32,
     pub root_font_size: f32,
     pub line_height: f32,
     pub viewport: (f32, f32),
+    pub container: Option<(f32, f32)>,
+    pub zoom: f32,
     pub dark: bool,
+    pub face: Option<(&'a Fonts, FontStyle)>,
+}
+
+impl Context<'_> {
+    pub const fn plain(viewport: (f32, f32), dark: bool) -> Self {
+        Self {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            line_height: 20.0,
+            viewport,
+            container: None,
+            zoom: 1.0,
+            dark,
+            face: None,
+        }
+    }
+}
+
+pub fn is_length_unit(unit: &str) -> bool {
+    !matches!(unit, "s" | "ms" | "deg" | "turn" | "rad" | "grad")
 }
 
 pub fn to_px(value: f32, unit: &str, c: &Context) -> Option<f32> {
     let (w, h) = c.viewport;
+    let (cw, ch) = c.container.unwrap_or(c.viewport);
     Some(match unit {
-        "px" => value,
         "em" => value * c.font_size,
-        "rem" => value * c.root_font_size,
-        "ex" | "ch" => value * c.font_size * 0.55,
+        "ex" => value * c.font_size * 0.53,
+        "ch" => {
+            value
+                * c.face.map_or(0.5 * c.font_size, |(fonts, face)| {
+                    fonts.width(face, c.font_size, 0.0, "0")
+                })
+        }
         "lh" => value * c.line_height,
-        "vw" | "svw" | "dvw" | "lvw" | "vi" => value * w / 100.0,
-        "vh" | "svh" | "dvh" | "lvh" | "vb" => value * h / 100.0,
-        "vmin" => value * w.min(h) / 100.0,
-        "vmax" => value * w.max(h) / 100.0,
-        "pt" => value * 4.0 / 3.0,
-        "pc" => value * 16.0,
-        "in" => value * 96.0,
-        "cm" => value * 96.0 / 2.54,
-        "mm" => value * 96.0 / 25.4,
-        "q" => value * 96.0 / 101.6,
-        _ => return None,
+        "cqw" | "cqi" => value * cw / 100.0,
+        "cqh" | "cqb" => value * ch / 100.0,
+        "cqmin" => value * cw.min(ch) / 100.0,
+        "cqmax" => value * cw.max(ch) / 100.0,
+        "ms" | "deg" => value,
+        "s" => value * 1000.0,
+        "turn" => value * 360.0,
+        "rad" => value.to_degrees(),
+        "grad" => value * 0.9,
+        unit => {
+            let pixels = match unit {
+                "px" => 1.0,
+                "rem" => c.root_font_size,
+                "vw" | "svw" | "dvw" | "lvw" | "vi" => w / 100.0,
+                "vh" | "svh" | "dvh" | "lvh" | "vb" => h / 100.0,
+                "vmin" => w.min(h) / 100.0,
+                "vmax" => w.max(h) / 100.0,
+                "pt" => 4.0 / 3.0,
+                "pc" => 16.0,
+                "in" => 96.0,
+                "cm" => 96.0 / 2.54,
+                "mm" => 96.0 / 25.4,
+                "q" => 96.0 / 101.6,
+                _ => return None,
+            };
+            value * pixels * c.zoom
+        }
     })
 }
 
@@ -78,13 +124,7 @@ impl Measure {
 
 impl Math {
     pub fn plain_number(&self) -> Option<f32> {
-        let context = Context {
-            font_size: 16.0,
-            root_font_size: 16.0,
-            line_height: 20.0,
-            viewport: (0.0, 0.0),
-            dark: false,
-        };
+        let context = Context::plain((0.0, 0.0), false);
         self.evaluate(&context).map(|m| m.number + m.percent / 100.0)
     }
 

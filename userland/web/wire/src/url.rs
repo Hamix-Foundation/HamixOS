@@ -269,6 +269,14 @@ impl Url {
         self.fragment = fragment.map(|f| escaped(f, b"\"<>`"));
     }
 
+    pub fn is_blob(&self) -> bool {
+        self.scheme == "blob"
+    }
+
+    pub fn is_loadable(&self) -> bool {
+        self.is_web() || self.is_blob()
+    }
+
     pub fn is_web(&self) -> bool {
         default_port(&self.scheme).is_some()
     }

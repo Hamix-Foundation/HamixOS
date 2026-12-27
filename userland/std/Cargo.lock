@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxbrotli"
+version = "0.1.0"
+
+[[package]]
 name = "hxdraw"
 version = "0.1.0"
 dependencies = [
@@ -20,6 +24,7 @@ dependencies = [
 name = "hxfetch"
 version = "0.1.0"
 dependencies = [
+ "hxbrotli",
  "hxinflate",
  "hxtls",
  "hxweb-wire",
@@ -28,6 +33,13 @@ dependencies = [
 [[package]]
 name = "hxfont"
 version = "0.1.0"
+
+[[package]]
+name = "hxgl"
+version = "0.1.0"
+dependencies = [
+ "nook-scene",
+]
 
 [[package]]
 name = "hximage"
@@ -111,10 +123,14 @@ dependencies = [
 name = "hxweb"
 version = "0.1.0"
 dependencies = [
+ "hxbrotli",
  "hxdraw",
+ "hxgl",
  "hximage",
+ "hxinflate",
  "hxjs",
  "hxsign",
+ "hxtls",
  "hxweb-wire",
  "nook-scene",
 ]

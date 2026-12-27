@@ -1254,6 +1254,53 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     Ok(cmd)
 }
 
+fn media_libraries_exist() -> bool {
+    let names = [
+        "libavformat",
+        "libavcodec",
+        "libswscale",
+        "libswresample",
+        "libva",
+        "libpulse",
+    ];
+    let found = Command::new("pkg-config").arg("--exists").args(names).status();
+    found.is_ok_and(|status| status.success())
+}
+
+fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
+    let target = root().join("target").join(folder);
+    let mut build = cargo();
+    build
+        .args(["build", "--quiet", "--release", "--manifest-path"])
+        .arg(root().join("userland/web").join(folder).join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target);
+    run_step(name, &mut build).ok()?;
+    Some(target.join("release").join(name))
+}
+
+fn nook_web(pages: &[String]) -> Result<(), String> {
+    let player = media_libraries_exist()
+        .then(|| build_helper("media", "nook-media"))
+        .flatten();
+    if player.is_none() {
+        println!("nook-web: sound and video are off (they need the FFmpeg, libva and PulseAudio libraries and clang)");
+    }
+    let painter = build_helper("gpu", "nook-gpu");
+    if painter.is_none() {
+        println!("nook-web: the GPU painter is off, WebGL is drawn on the processor");
+    }
+    let mut command = cargo();
+    for (variable, path) in [("NOOK_MEDIA", player), ("NOOK_GPU", painter)] {
+        if let Some(path) = path {
+            command.env(variable, path);
+        }
+    }
+    command
+        .args(["run", "--quiet", "--release", "-p", "nook-window", "--"])
+        .args(pages);
+    run_step("nook-web", &mut command)
+}
+
 fn run(opts: &Options) -> Result<(), String> {
     let images = build(opts, true)?;
     let status = qemu_command(opts, &images)?
@@ -1499,6 +1546,10 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "-p",
                 "xtask",
                 "-p",
+                "nook-window",
+                "-p",
+                "nook-browser-core",
+                "-p",
                 "microhx-model",
                 "-p",
                 "hxcrypt",
@@ -1546,6 +1597,10 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "hxtls",
                 "-p",
                 "hxinflate",
+                "-p",
+                "hxbrotli",
+                "-p",
+                "hxgl",
                 "-p",
                 "hximage",
                 "-p",
@@ -1618,6 +1673,10 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "hxtls",
                 "-p",
                 "hxinflate",
+                "-p",
+                "hxbrotli",
+                "-p",
+                "hxgl",
                 "-p",
                 "hximage",
                 "-p",
@@ -1699,6 +1758,7 @@ fn usage() -> ExitCode {
          proto    compare the hxproto protocols with userland/proto/proto.snapshot (same rules as abi)\n  \
          symbols  compare functions declared by hxlibc headers with userland/libc/functions.snapshot\n  \
          system   boot the system through hxboot, type shell commands with sendkey and check the log and the screen\n  \
+         nook-web  open the browser engine of HamixOS in a Wayland window of this computer (nook-web [address])\n  \
          builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
          (asks questions; cargo xtask builder --help lists the options)\n  \
          installed  build an installed system, log in, write files, start it again and read them back\n  \
@@ -1762,8 +1822,8 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return usage() };
-    let builder_args: Vec<String> = match command.as_str() {
-        "builder" => args.by_ref().collect(),
+    let own_args: Vec<String> = match command.as_str() {
+        "builder" | "nook-web" => args.by_ref().collect(),
         _ => Vec::new(),
     };
     let mut config_arg = String::from("default");
@@ -1961,7 +2021,7 @@ fn main() -> ExitCode {
                 ..opts.clone()
             })
         }
-        "builder" => builder::command(&builder_args, &opts),
+        "builder" => builder::command(&own_args, &opts),
         "installed" => arches.into_iter().try_for_each(|arch| {
             let o = Options {
                 arch,
@@ -2102,6 +2162,7 @@ fn main() -> ExitCode {
             Some(name) => ports::build(opts.arch, name),
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
+        "nook-web" => nook_web(&own_args),
         "check" => check(&arches, &opts.profile),
         "test" => {
             let runs: Vec<(u32, &str)> = if smp_given {

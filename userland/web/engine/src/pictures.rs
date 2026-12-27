@@ -1,25 +1,22 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use hximage::Bitmap;
 
-use crate::css::Rgba;
+use crate::css::{Rgba, Style, transform_matrix};
 use crate::dom::{Document, NodeId, ROOT};
 use crate::layout::Fonts;
+use crate::page::next_number;
 use crate::resources::{Artwork, Resources};
-use crate::svg;
+use crate::svg::{self, Looks};
 
 const MAX_EDGE: u32 = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PictureSource {
     Url(Rc<str>),
-    Inline {
-        node: NodeId,
-        digest: u64,
-        color: Rgba,
-        fill: Option<Rgba>,
-    },
+    Inline { node: NodeId, digest: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -35,10 +32,70 @@ pub struct Pictures {
     known: HashMap<PictureKey, u32>,
     used: HashSet<u32>,
     fresh: Vec<(u32, PictureKey)>,
-    last: u32,
+    stamps: HashMap<NodeId, u64>,
+}
+
+fn note_style(style: &Style, hasher: &mut DefaultHasher) {
+    let drawing = &style.drawing;
+    (style.color, style.display, style.visibility).hash(hasher);
+    [style.opacity, style.font_size, style.letter_spacing]
+        .iter()
+        .for_each(|v| v.to_bits().hash(hasher));
+    (style.font_weight, style.face, style.italic).hash(hasher);
+    for ink in [&drawing.fill, &drawing.stroke, &drawing.stop] {
+        ink.hash(hasher);
+    }
+    let numbers = [
+        drawing.width,
+        drawing.fill_opacity,
+        drawing.stroke_opacity,
+        drawing.dash_offset,
+        drawing.stop_opacity,
+        drawing.anchor,
+    ];
+    let numbers = numbers.iter().chain(&drawing.dashes);
+    numbers.for_each(|v| v.to_bits().hash(hasher));
+    (drawing.cap, drawing.join, drawing.even_odd, drawing.keeps_width).hash(hasher);
+    if !style.transform.is_still() {
+        let matrix = transform_matrix(&style.transform, (100.0, 100.0));
+        matrix.0.iter().for_each(|v| v.to_bits().hash(hasher));
+    }
 }
 
 impl Pictures {
+    pub fn forget_stamps(&mut self) {
+        self.stamps.clear();
+    }
+
+    pub fn stamp(&mut self, document: &Document, looks: &Looks, root: NodeId) -> u64 {
+        if let Some(known) = self.stamps.get(&root) {
+            return *known;
+        }
+        let mut hasher = DefaultHasher::new();
+        for node in std::iter::once(root).chain(document.descendants(root)) {
+            if let Some(element) = document.element(node) {
+                element.tag.hash(&mut hasher);
+                for (name, value) in &element.attributes {
+                    (name, value).hash(&mut hasher);
+                }
+                if let Some(style) = looks.styles.get(&node) {
+                    note_style(style, &mut hasher);
+                }
+                let clone = looks.clones.get(&node).filter(|_| element.tag == "use");
+                if let Some(clone) = clone {
+                    let mut nodes: Vec<_> = clone.iter().collect();
+                    nodes.sort_by_key(|(node, _)| **node);
+                    nodes.iter().for_each(|(_, style)| note_style(style, &mut hasher));
+                }
+            } else if let Some(text) = document.text(node) {
+                text.hash(&mut hasher);
+            }
+        }
+        let stamp = hasher.finish();
+        self.stamps.insert(root, stamp);
+        stamp
+    }
+
     pub fn request(&mut self, key: PictureKey) -> Option<u32> {
         if key.width == 0 || key.height == 0 || key.width > MAX_EDGE || key.height > MAX_EDGE {
             return None;
@@ -46,10 +103,10 @@ impl Pictures {
         let id = match self.known.get(&key) {
             Some(id) => *id,
             None => {
-                self.last += 1;
-                self.fresh.push((self.last, key.clone()));
-                self.known.insert(key, self.last);
-                self.last
+                let id = next_number();
+                self.fresh.push((id, key.clone()));
+                self.known.insert(key, id);
+                id
             }
         };
         self.used.insert(id);
@@ -81,10 +138,16 @@ fn tinted(mut bitmap: Bitmap, tint: Rgba) -> Bitmap {
     bitmap
 }
 
-pub fn render(key: &PictureKey, document: &Document, resources: &Resources, fonts: &Fonts) -> Option<Bitmap> {
+pub fn render(
+    key: &PictureKey,
+    document: &Document,
+    resources: &Resources,
+    looks: &Looks,
+    fonts: &Fonts,
+) -> Option<Bitmap> {
     let size = (key.width, key.height);
     let bitmap = match &key.source {
-        PictureSource::Inline { node, color, fill, .. } => svg::render(document, *node, size, *color, *fill, fonts),
+        PictureSource::Inline { node, .. } => svg::render(document, *node, size, (&looks.styles, &looks.clones), fonts),
         PictureSource::Url(url) => match &resources.get(url)?.artwork {
             Artwork::Encoded(bytes) => {
                 let full = hximage::decode(bytes).ok()?;
@@ -95,7 +158,8 @@ pub fn render(key: &PictureKey, document: &Document, resources: &Resources, font
             }
             Artwork::Vector(document) => {
                 let root = document.find(ROOT, "svg")?;
-                svg::render(document, root, size, Rgba::BLACK, None, fonts)
+                let looks = svg::dressed(document, root, fonts);
+                svg::render(document, root, size, (&looks.styles, &looks.clones), fonts)
             }
         },
     }?;

@@ -2,22 +2,28 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hxjs::Value;
-use hxweb_wire::{Command, Destination, Failure, Key, Modifiers, Pointer, Reply, Report, Request, Url};
+use hxweb_wire::{Command, Destination, Failure, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
+use nook_scene::{Scene, Typefaces};
 
 use crate::controls::{self, ControlKind};
 use crate::css::{ElementState, Medium};
 use crate::dom::{NodeId, ROOT};
 use crate::edit::{self, Edited};
+use crate::embeds::Embed;
+use crate::family::Letter;
 use crate::forms::submission;
-use crate::layout::Fonts;
-use crate::page::{Page, Storage, next_request};
+use crate::motion::{Happening, Slot};
+use crate::page::{Home, Page, WorkerJob, next_number};
 use crate::paint::Focus;
 use crate::script::Effect;
+use crate::script::policy::Policy;
 
 const STYLE_PATIENCE: Duration = Duration::from_secs(4);
 const FIRST_PAUSE: Duration = Duration::from_millis(12);
+const SLOWEST: Duration = Duration::from_millis(250);
 const FRAME: Duration = Duration::from_millis(16);
 const LOADING_PAUSE: Duration = Duration::from_millis(120);
+const USED_TIME: Duration = Duration::from_secs(5);
 const MAX_REFRESH: f32 = 3600.0;
 const MAX_TEXT: usize = 1 << 20;
 const START_SCHEME: &str = "about";
@@ -29,23 +35,43 @@ struct Navigation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Work {
+pub enum Work {
     Nothing,
+    Compose,
     Paint,
     Layout,
 }
 
+#[derive(Clone, Default)]
+pub struct Role {
+    pub salt: u32,
+    pub ancestors: Vec<Url>,
+    pub is_worker: bool,
+    pub has_scripts: bool,
+    pub has_popups: bool,
+    pub has_forms: bool,
+}
+
 pub struct Tab {
-    fonts: &'static Fonts,
-    medium: Medium,
-    page: Option<Page>,
+    pub(crate) role: Role,
+    pub(crate) home: Home,
+    pub(crate) embeds: Vec<Embed>,
+    pub(crate) synced: u64,
+    pub(crate) scene: Scene,
+    pub(crate) within: Option<u32>,
+    pub(crate) held: Option<u32>,
+    pub(crate) typing_in: Option<u32>,
+    used: Option<Instant>,
+    pub(crate) fonts: &'static Typefaces<'static>,
+    pub(crate) medium: Medium,
+    pub(crate) page: Option<Page>,
     navigation: Option<Navigation>,
     refresh: Option<(Instant, Url)>,
-    reports: Vec<Report>,
+    pub(crate) reports: Vec<Report>,
     requests: Vec<Request>,
-    top: i32,
+    pub(crate) top: i32,
     offsets: HashMap<u32, i32>,
-    pointer: Option<(i32, i32)>,
+    pub(crate) pointer: Option<(i32, i32)>,
     work: Work,
     due: Instant,
     committed: Instant,
@@ -53,8 +79,8 @@ pub struct Tab {
     shown: bool,
     link: Option<String>,
     over_text: bool,
-    storage: Storage,
     rest: Instant,
+    pace: Instant,
     title: String,
     typed: Option<(NodeId, String)>,
 }
@@ -102,8 +128,22 @@ fn searchable(mut url: Url) -> Url {
 }
 
 impl Tab {
-    pub fn new(fonts: &'static Fonts, now: Instant) -> Self {
+    pub fn new(fonts: &'static Typefaces<'static>, now: Instant) -> Self {
         Self {
+            role: Role {
+                has_scripts: true,
+                has_popups: true,
+                has_forms: true,
+                ..Role::default()
+            },
+            home: Home::new(),
+            embeds: Vec::new(),
+            synced: u64::MAX,
+            scene: Scene::default(),
+            within: None,
+            held: None,
+            typing_in: None,
+            used: None,
             fonts,
             medium: Medium {
                 width: 1024.0,
@@ -125,8 +165,8 @@ impl Tab {
             shown: false,
             link: None,
             over_text: false,
-            storage: Storage::default(),
             rest: now,
+            pace: now,
             title: String::new(),
             typed: None,
         }
@@ -144,17 +184,70 @@ impl Tab {
         if let Some(page) = &mut self.page {
             self.requests.extend(page.take_requests());
         }
-        std::mem::take(&mut self.requests)
+        let is_local = |r: &Request| r.url.starts_with("blob:");
+        let (local, rest) = std::mem::take(&mut self.requests).into_iter().partition(is_local);
+        self.requests = rest;
+        let local: Vec<Request> = local;
+        for request in local {
+            if let Some(reply) = self.page.as_ref().map(|p| p.answer_blob(&request)) {
+                self.take_reply(reply);
+            }
+        }
+        let mut requests = std::mem::take(&mut self.requests);
+        requests.extend(self.embeds.iter_mut().flat_map(|e| e.tab.take_requests()));
+        if let Some(top) = self.role.ancestors.last() {
+            requests.iter_mut().for_each(|r| r.top = Some(top.to_string()));
+        }
+        requests
     }
 
     pub fn deadline(&self) -> Option<Instant> {
         let work = (self.work != Work::Nothing).then_some(self.due);
         let refresh = self.refresh.as_ref().map(|r| r.0);
         let script = self.page.as_ref().and_then(Page::script_deadline);
-        work.into_iter().chain(refresh).chain(script).min()
+        let embeds = self.embeds.iter().filter_map(|e| e.tab.deadline());
+        let motion = self.motion_deadline();
+        let all = work.into_iter().chain(refresh).chain(script);
+        all.chain(motion).chain(embeds).min()
     }
 
-    fn need(&mut self, work: Work, at: Instant) {
+    fn motion_deadline(&self) -> Option<Instant> {
+        let page = self.page.as_ref().filter(|_| self.shown && !self.role.is_worker)?;
+        page.motion_deadline().map(|d| d.max(self.pace))
+    }
+
+    fn beat(&mut self, now: Instant) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        self.pace = now + FRAME;
+        let work = page.tick(self.top as f32);
+        let news = page.take_happenings();
+        if work > self.work {
+            self.need(work, now);
+        }
+        news.into_iter().for_each(|own| self.tell(own));
+    }
+
+    fn tell(&mut self, own: Happening) {
+        let named = match own.kind.starts_with("transition") {
+            true => "propertyName",
+            false => "animationName",
+        };
+        let pseudo = match own.slot {
+            Slot::Own => "",
+            Slot::Before => "::before",
+            Slot::After => "::after",
+        };
+        let details = [
+            (named, own.name.as_str().into()),
+            ("elapsedTime", own.elapsed.into()),
+            ("pseudoElement", pseudo.into()),
+        ];
+        self.fire_heard(Some(own.node), own.kind, &details);
+    }
+
+    pub(crate) fn need(&mut self, work: Work, at: Instant) {
         self.due = if self.work == Work::Nothing {
             at
         } else {
@@ -164,6 +257,15 @@ impl Tab {
     }
 
     pub fn advance(&mut self, now: Instant) {
+        for index in 0..self.embeds.len() {
+            self.embeds[index].tab.advance(now);
+            self.gather(index);
+        }
+        self.step(now);
+        self.deliver();
+    }
+
+    fn step(&mut self, now: Instant) {
         if self.refresh.as_ref().is_some_and(|r| r.0 <= now)
             && let Some((_, url)) = self.refresh.take()
         {
@@ -178,12 +280,15 @@ impl Tab {
             self.absorb();
         }
         let now = now.max(Instant::now());
+        if self.motion_deadline().is_some_and(|d| d <= now) {
+            self.beat(now);
+        }
         if self.work != Work::Nothing && self.due <= now {
             self.present(now);
         }
     }
 
-    fn absorb(&mut self) {
+    pub(crate) fn absorb(&mut self) {
         let Some(page) = &mut self.page else {
             return;
         };
@@ -192,7 +297,7 @@ impl Tab {
             .as_mut()
             .map(|w| std::mem::take(&mut w.effects))
             .unwrap_or_default();
-        if page.is_stale() && page.web.is_some() {
+        if page.is_stale() && page.web.is_some() && !self.role.is_worker {
             let title = page.title();
             if title != self.title {
                 self.title.clone_from(&title);
@@ -203,6 +308,11 @@ impl Tab {
         for effect in effects {
             self.obey(effect);
         }
+        self.sync_embeds();
+        if let Some(page) = &mut self.page {
+            page.sync_films();
+        }
+        self.send_orders();
         self.settle_loading();
     }
 
@@ -231,13 +341,38 @@ impl Tab {
                 }
             }
             Effect::Submit(form, button) => self.send_form(form, button),
+            Effect::Go(window, url) => {
+                let is_child = self.home.kin.borrow().parent(window) == Some(self.home.window);
+                if is_child || self.is_used() {
+                    self.home.kin.borrow_mut().post(Letter::Go { to: window, url });
+                }
+            }
             Effect::Activate(node) => self.perform(node, Modifiers::default()),
-            Effect::OpenTab(url) => self.reports.push(Report::OpenTab(url.to_string())),
+            Effect::Work(job) => self.start_worker(job),
+            Effect::Unwork(window) => self.stop_worker(window),
+            Effect::OpenTab(url) if self.is_used() && self.role.has_popups => {
+                self.reports.push(Report::OpenTab(url.to_string()));
+            }
+            Effect::OpenTab(_) => {}
             Effect::Log(text) => self.reports.push(Report::Log(text)),
         }
     }
 
-    fn fire(&mut self, node: Option<NodeId>, kind: &str, details: &[(&str, Value)]) -> bool {
+    fn is_used(&self) -> bool {
+        self.used.is_some_and(|u| u.elapsed() < USED_TIME)
+    }
+
+    pub(crate) fn blur(&mut self) {
+        if self.page.as_ref().is_some_and(|p| p.focus.is_some()) {
+            self.focus(None, 0);
+        }
+    }
+
+    pub(crate) fn offset(&self, id: u32) -> i32 {
+        self.offsets.get(&(id ^ self.role.salt)).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn fire(&mut self, node: Option<NodeId>, kind: &str, details: &[(&str, Value)]) -> bool {
         let Some(page) = self.page.as_mut().filter(|p| p.machine.is_some()) else {
             return true;
         };
@@ -266,7 +401,7 @@ impl Tab {
     }
 
     fn present(&mut self, now: Instant) {
-        let Some(page) = &mut self.page else {
+        let Some(page) = self.page.as_mut().filter(|_| !self.role.is_worker) else {
             self.work = Work::Nothing;
             return;
         };
@@ -275,12 +410,18 @@ impl Tab {
             self.due = patience;
             return;
         }
-        match self.work {
+        match std::mem::replace(&mut self.work, Work::Nothing) {
             Work::Layout => page.update(),
-            _ => page.repaint(),
+            Work::Paint if page.frames.is_empty() => page.update(),
+            Work::Paint => page.repaint(),
+            Work::Compose | Work::Nothing => {
+                self.compose();
+                self.rest = Instant::now() + now.elapsed();
+                return;
+            }
         }
-        self.work = Work::Nothing;
         let shown = page.show();
+        self.reports.extend(shown.drawn.into_iter().map(Report::Drawn));
         for (image, bitmap) in shown.bitmaps {
             self.reports.push(Report::Bitmap {
                 image,
@@ -290,7 +431,13 @@ impl Tab {
                 pixels: bitmap.pixels,
             });
         }
-        self.reports.push(Report::Scene(shown.scene));
+        self.keep_scene(shown.scene);
+        self.send_orders();
+        self.fit_embeds();
+        self.compose();
+        if self.work == Work::Compose {
+            self.work = Work::Nothing;
+        }
         self.reports.extend(shown.forget.into_iter().map(Report::Forget));
         if !self.shown {
             self.shown = true;
@@ -300,6 +447,7 @@ impl Tab {
         self.settle_loading();
         let cost = now.elapsed();
         self.rest = Instant::now() + cost;
+        self.pace = now + (cost * 2).clamp(FRAME, SLOWEST);
         self.due = self.rest;
     }
 
@@ -337,7 +485,12 @@ impl Tab {
             );
         }
         let from = self.page.as_ref().map(|p| p.url.to_string());
-        let mut request = Request::get(next_request(), Destination::Document, url.to_string(), from);
+        let destination = match self.role.ancestors.is_empty() {
+            true => Destination::Document,
+            false => Destination::Frame,
+        };
+        let from = from.or_else(|| self.role.ancestors.first().map(Url::to_string));
+        let mut request = Request::get(next_number(), destination, url.to_string(), from);
         request.fresh = fresh;
         adjust(&mut request);
         self.refresh = None;
@@ -347,12 +500,48 @@ impl Tab {
         self.requests.push(request);
     }
 
+    pub(crate) fn begin_worker(&mut self, own: &Url, job: WorkerJob) {
+        let url = if job.url.is_web() { &job.url } else { own };
+        let mut page = Page::new(url.clone(), "", self.medium, self.fonts, true);
+        page.home = self.home.clone();
+        page.job = Some(job);
+        page.begin_worker();
+        self.page = Some(page);
+        self.shown = true;
+    }
+
+    pub(crate) fn open_markup(&mut self, base: Url, markup: &str, policy: Option<Policy>) {
+        let response = Response {
+            status: 200,
+            url: base.to_string(),
+            headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+            cookies: None,
+            body: markup.into(),
+        };
+        let home = Home {
+            inherited: policy,
+            ..self.home.clone()
+        };
+        let home = self.role.has_scripts.then_some(home);
+        if let Some(page) = Page::from_response(&response, self.medium, self.fonts, home) {
+            self.commit(page);
+        }
+    }
+
     fn fail(&mut self, url: &str, failure: Failure, detail: &str) {
         let place = Url::parse(url).or_else(|| Url::parse("https://invalid/"));
         if let Some(place) = place {
             let html = failure_page(url, failure, detail);
             self.commit(Page::new(place, &html, self.medium, self.fonts, false));
         }
+    }
+
+    fn close_films(&mut self) {
+        if let Some(old) = &mut self.page {
+            old.resources.reels.close_all();
+            old.resources.surfaces.close_all();
+        }
+        self.send_orders();
     }
 
     fn commit(&mut self, page: Page) {
@@ -373,7 +562,9 @@ impl Tab {
         self.committed = now;
         self.refresh = refresh_of(&page).map(|(wait, url)| (now + wait, url));
         let first = page.autofocus();
+        self.close_films();
         self.page = Some(page);
+        self.synced = u64::MAX;
         self.work = Work::Nothing;
         if first.is_some() {
             self.focus(first, usize::MAX >> 1);
@@ -382,7 +573,24 @@ impl Tab {
         self.absorb();
     }
 
+    fn owns(&self, id: u32) -> bool {
+        self.navigation.as_ref().is_some_and(|n| n.id == id)
+            || self.page.as_ref().is_some_and(|p| p.owns(id))
+            || self.embeds.iter().any(|e| e.tab.owns(id))
+    }
+
     pub fn reply(&mut self, reply: Reply) {
+        match self.embeds.iter().position(|e| e.tab.owns(reply.id)) {
+            Some(index) => {
+                self.embeds[index].tab.reply(reply);
+                self.gather(index);
+            }
+            None => self.take_reply(reply),
+        }
+        self.deliver();
+    }
+
+    fn take_reply(&mut self, reply: Reply) {
         if let Some(navigation) = self.navigation.take_if(|n| n.id == reply.id) {
             return self.arrived(navigation, reply);
         }
@@ -427,10 +635,22 @@ impl Tab {
         let is_download = response
             .header("content-disposition")
             .is_some_and(|d| d.trim_start().starts_with("attachment"));
+        let landed = Url::parse(&response.url);
+        let mut home = self.home.clone();
+        if let (Some(top), Some(landed)) = (self.role.ancestors.last(), &landed)
+            && top.origin() != landed.origin()
+        {
+            home.partition = top.origin().to_string();
+        }
+        let home = self.role.has_scripts.then_some(home);
         let page = match is_download {
             true => None,
-            false => Page::from_response(&response, self.medium, self.fonts, Some(self.storage.clone())),
+            false => Page::from_response(&response, self.medium, self.fonts, home),
         };
+        if page.as_ref().is_some_and(|p| !self.may_be_embedded(&response, p)) {
+            let detail = "This site does not allow other pages to show it";
+            return self.fail(&response.url, Failure::Blocked, detail);
+        }
         match page {
             Some(page) => self.commit(page),
             None => self.fail(&response.url, Failure::BadReply, "Files of this type cannot be shown"),
@@ -443,8 +663,49 @@ impl Tab {
         }
     }
 
+    fn may_be_embedded(&self, response: &Response, page: &Page) -> bool {
+        if self.role.ancestors.is_empty() {
+            return true;
+        }
+        let policy = page.web.as_ref().map(|w| &w.policy);
+        if let Some(policy) = policy.filter(|p| p.has_ancestor_rule()) {
+            return policy.allows_ancestors(&self.role.ancestors, &page.url);
+        }
+        let rule = response.header("x-frame-options").unwrap_or("").to_ascii_lowercase();
+        match rule.trim() {
+            "deny" => false,
+            "sameorigin" => self.role.ancestors.iter().all(|a| a.origin() == page.url.origin()),
+            _ => true,
+        }
+    }
+
     pub fn command(&mut self, command: Command) {
+        self.act(command);
+        self.deliver();
+    }
+
+    pub(crate) fn act(&mut self, command: Command) {
         let now = Instant::now();
+        let is_use = matches!(
+            command,
+            Command::Key { .. }
+                | Command::Pointer {
+                    action: Pointer::Press | Pointer::Release,
+                    ..
+                }
+        );
+        if is_use {
+            self.used = Some(now);
+            self.home.used.set(true);
+        }
+        let is_taken = match &command {
+            Command::Pointer { action, x, y, .. } => self.point_inside(*action, (*x, *y), &command),
+            Command::Key { .. } | Command::Insert(_) => self.type_into_embed(&command),
+            _ => false,
+        };
+        if is_taken {
+            return;
+        }
         match command {
             Command::Open { url, fresh } => match Url::parse(&url) {
                 Some(url) => self.navigate(url, fresh),
@@ -472,6 +733,7 @@ impl Tab {
             Command::Insert(text) => self.insert(&text),
             Command::Scrolled { top, offsets } => {
                 self.top = top;
+                self.scroll_embeds(&offsets);
                 self.offsets = offsets.into_iter().collect();
                 if let Some(web) = self.page.as_mut().and_then(|p| p.web.as_mut()) {
                     web.top = top as f32;
@@ -481,6 +743,7 @@ impl Tab {
                 }
                 self.fire_heard(Some(ROOT), "scroll", &[("bubbles", true.into())]);
             }
+            Command::Film(notice) => self.notice(notice),
             Command::Stop => {
                 self.navigation = None;
                 self.refresh = None;
@@ -520,8 +783,8 @@ impl Tab {
         self.absorb();
     }
 
-    fn find(&self, (x, y): (i32, i32)) -> Option<(NodeId, f32, f32)> {
-        let offsets = |id: u32| self.offsets.get(&id).copied().unwrap_or(0);
+    pub(crate) fn find(&self, (x, y): (i32, i32)) -> Option<(NodeId, f32, f32)> {
+        let offsets = |id: u32| self.offset(id);
         let page = self.page.as_ref()?;
         page.painted.find(x as f32, y as f32, self.top, &offsets)
     }
@@ -767,14 +1030,25 @@ impl Tab {
                     let Some((anchor, url)) = page.link_of(at) else {
                         continue;
                     };
-                    let is_blank = document
-                        .attribute(anchor, "target")
-                        .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
-                    return match modifiers.control || is_blank {
-                        true => self.reports.push(Report::OpenTab(url.to_string())),
-                        false => self.navigate(url, false),
+                    let target = document.attribute(anchor, "target").unwrap_or("").to_ascii_lowercase();
+                    let (window, kin) = (self.home.window, self.home.kin.clone());
+                    let kin = &mut kin.borrow_mut();
+                    let other = match target.as_str() {
+                        "" | "_self" => Some(window),
+                        "_top" => Some(kin.top(window)),
+                        "_parent" => Some(kin.parent(window).unwrap_or(window)),
+                        name => kin.named(window, name),
                     };
+                    match other {
+                        _ if modifiers.control => self.reports.push(Report::OpenTab(url.to_string())),
+                        Some(other) if other == window => self.navigate(url, false),
+                        Some(other) => kin.post(Letter::Go { to: other, url }),
+                        None if self.role.has_popups => self.reports.push(Report::OpenTab(url.to_string())),
+                        None => {}
+                    }
+                    return;
                 }
+                "video" | "audio" if element.has("controls") => return self.press_film(at),
                 "label" => {
                     let named = element
                         .get("for")
@@ -841,6 +1115,9 @@ impl Tab {
         let Some(page) = &self.page else {
             return;
         };
+        if !self.role.has_forms {
+            return;
+        }
         let Some(ready) = submission(&page.document, &page.resources.base, form, submitter) else {
             return;
         };

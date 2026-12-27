@@ -1,11 +1,11 @@
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
+use nook_browser_core::shown;
 use nook_ui::app::{AppWindow, Frame, Menu, MenuItem};
 use nook_ui::{NodeId, Spec, Ui, icons};
 
-use crate::address::shown;
-use crate::tab::Tab;
+use crate::tabs::Tab;
 
 const WIDTH: u32 = 1040;
 const HEIGHT: u32 = 700;

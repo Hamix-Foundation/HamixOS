@@ -31,7 +31,7 @@ impl Digest {
 const HMAC_BLOCKS: [usize; 2] = [64, 128];
 
 impl Hash {
-    pub const fn len(self) -> usize {
+    pub const fn size(self) -> usize {
         match self {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
@@ -116,7 +116,7 @@ impl Hash {
         push(&[context.len() as u8]);
         push(context);
         let mut previous = Digest::new(&[]);
-        for (i, chunk) in out.chunks_mut(self.len()).enumerate() {
+        for (i, chunk) in out.chunks_mut(self.size()).enumerate() {
             previous = self.hmac(secret, &[previous.as_slice(), &info[..used], &[i as u8 + 1]]);
             chunk.copy_from_slice(&previous.as_slice()[..chunk.len()]);
         }
@@ -125,7 +125,7 @@ impl Hash {
     pub fn stretch(self, secret: &[u8], label: &[u8], seeds: &[&[u8]], out: &mut [u8]) {
         let seed = [&[label], seeds].concat().concat();
         let mut state = self.hmac(secret, &[&seed]);
-        for chunk in out.chunks_mut(self.len()) {
+        for chunk in out.chunks_mut(self.size()) {
             let part = self.hmac(secret, &[state.as_slice(), &seed]);
             chunk.copy_from_slice(&part.as_slice()[..chunk.len()]);
             state = self.hmac(secret, &[state.as_slice()]);
@@ -134,7 +134,7 @@ impl Hash {
 
     pub fn derive(self, secret: &[u8], label: &[u8], context: &[u8]) -> Digest {
         let mut out = [0u8; MAX_DIGEST];
-        self.expand_label(secret, label, context, &mut out[..self.len()]);
-        Digest::new(&out[..self.len()])
+        self.expand_label(secret, label, context, &mut out[..self.size()]);
+        Digest::new(&out[..self.size()])
     }
 }

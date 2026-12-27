@@ -1,90 +1,45 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use hxdraw::{Color, ImageMut, Path};
-use nook_scene::{FontStyle, TextRun};
+use hxdraw::{Cap, Color, ImageMut, Join, Nib, Path};
+use nook_scene::{Matrix, TextRun};
 
-use crate::css::{ElementState, Rgba, Selector, Stylesheet, color_from_text, matches, parse_stylesheet};
+use crate::css::{
+    Cascade, Display, Drawing, ElementState, Ink, LineEnd, LineJoin, Matcher, Medium, Rgba, Scopes, Sheet, Style,
+    StyleStore, Visibility, color_from_text, parse_stylesheet, transform_matrix,
+};
 use crate::dom::{Document, Element, NodeId};
-use crate::layout::Fonts;
+use crate::fonts::Fonts;
+use crate::layout::{Styles, font_style};
+use crate::motion::Shown;
 
 const MAX_DEPTH: usize = 40;
 const MAX_NODES: usize = 60_000;
 const MAX_EDGE: u32 = 4096;
 const ARC_STEP: f32 = std::f32::consts::FRAC_PI_2;
 
-#[derive(Clone, Copy, Debug)]
-struct Matrix([f32; 6]);
+pub type Clones = HashMap<NodeId, Styles>;
 
-impl Matrix {
-    const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-
-    fn then(self, inner: Self) -> Self {
-        let ([a, b, c, d, e, f], [a2, b2, c2, d2, e2, f2]) = (self.0, inner.0);
-        Self([
-            a * a2 + c * b2,
-            b * a2 + d * b2,
-            a * c2 + c * d2,
-            b * c2 + d * d2,
-            a * e2 + c * f2 + e,
-            b * e2 + d * f2 + f,
-        ])
-    }
-
-    fn apply(self, x: f32, y: f32) -> (f32, f32) {
-        let [a, b, c, d, e, f] = self.0;
-        (a * x + c * y + e, b * x + d * y + f)
-    }
-
-    fn inverse(self) -> Option<Self> {
-        let [a, b, c, d, e, f] = self.0;
-        let det = a * d - b * c;
-        (det.abs() > 1e-9).then(|| {
-            Self([
-                d / det,
-                -b / det,
-                -c / det,
-                a / det,
-                (c * f - d * e) / det,
-                (b * e - a * f) / det,
-            ])
-        })
-    }
-
-    fn scale(self) -> f32 {
-        let [a, b, c, d, ..] = self.0;
-        (a * d - b * c).abs().sqrt()
-    }
+#[derive(Default)]
+pub struct Looks {
+    pub missing: HashSet<Rc<str>>,
+    pub styles: Styles,
+    pub clones: Clones,
 }
 
-#[derive(Clone, Debug)]
-enum Paint {
-    None,
-    Solid(Rgba),
-    Server(String),
-}
-
-#[derive(Clone, Debug)]
-struct Look {
-    fill: Paint,
-    stroke: Paint,
-    stroke_width: f32,
-    fill_opacity: f32,
-    stroke_opacity: f32,
-    opacity: f32,
-    color: Rgba,
-    font_size: f32,
-    bold: bool,
-    italic: bool,
-    anchor: f32,
-    even_odd: bool,
+fn scale_of(matrix: Matrix) -> f32 {
+    let [a, b, c, d, ..] = matrix.0;
+    (a * d - b * c).abs().sqrt()
 }
 
 struct Renderer<'a, 'p> {
     document: &'a Document,
-    sheets: Vec<Stylesheet>,
+    styles: &'a Styles,
+    clones: &'a Clones,
     ids: HashMap<&'a str, NodeId>,
     target: ImageMut<'p>,
     fonts: &'a Fonts,
+    view: (f32, f32),
     nodes: usize,
 }
 
@@ -377,64 +332,10 @@ impl Pen {
     }
 }
 
-fn paint(text: &str, color: Rgba) -> Option<Paint> {
-    let text = text.trim();
-    if let Some(rest) = text.strip_prefix("url(") {
-        let id = rest.split(')').next()?.trim_matches(['"', '\'', ' ', '#']);
-        return Some(Paint::Server(id.into()));
-    }
-    match text {
-        "none" => Some(Paint::None),
-        "currentColor" | "currentcolor" | "context-fill" => Some(Paint::Solid(color)),
-        text => color_from_text(text).map(Paint::Solid),
-    }
-}
-
 fn faded(color: Rgba, opacity: f32) -> Color {
     let [r, g, b, a] = color.parts();
     Color::rgba(r, g, b, (f32::from(a) * opacity.clamp(0.0, 1.0)) as u8)
 }
-
-fn declared(look: &mut Look, name: &str, value: &str) {
-    let value = value.trim().trim_end_matches("!important").trim();
-    let real = |v: &str| length(Some(v), 1.0);
-    match name.trim() {
-        "fill" => look.fill = paint(value, look.color).unwrap_or(look.fill.clone()),
-        "stroke" => look.stroke = paint(value, look.color).unwrap_or(look.stroke.clone()),
-        "stroke-width" => look.stroke_width = real(value).unwrap_or(look.stroke_width),
-        "fill-opacity" => look.fill_opacity = real(value).unwrap_or(1.0),
-        "stroke-opacity" => look.stroke_opacity = real(value).unwrap_or(1.0),
-        "opacity" => look.opacity *= real(value).unwrap_or(1.0).clamp(0.0, 1.0),
-        "color" => look.color = color_from_text(value).unwrap_or(look.color),
-        "font-size" => look.font_size = real(value).unwrap_or(look.font_size),
-        "font-weight" => look.bold = matches!(value, "bold" | "bolder" | "600" | "700" | "800" | "900"),
-        "font-style" => look.italic = matches!(value, "italic" | "oblique"),
-        "fill-rule" => look.even_odd = value == "evenodd",
-        "text-anchor" => {
-            look.anchor = match value {
-                "middle" => 0.5,
-                "end" => 1.0,
-                _ => 0.0,
-            }
-        }
-        _ => {}
-    }
-}
-
-const PRESENTATION: [&str; 12] = [
-    "fill-rule",
-    "color",
-    "fill",
-    "stroke",
-    "stroke-width",
-    "fill-opacity",
-    "stroke-opacity",
-    "opacity",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "text-anchor",
-];
 
 struct Gradient {
     linear: Option<[f32; 4]>,
@@ -472,39 +373,17 @@ impl Gradient {
 }
 
 impl<'a> Renderer<'a, '_> {
-    fn look(&self, id: NodeId, element: &Element, outer: &Look) -> Look {
-        let mut look = Look {
-            opacity: outer.opacity,
-            ..outer.clone()
-        };
-        for name in PRESENTATION {
-            if let Some(value) = element.get(name) {
-                declared(&mut look, name, value);
-            }
-        }
-        let state = ElementState::default();
-        for rule in self.sheets.iter().flat_map(|s| &s.rules) {
-            let hit = |s: &Selector| matches(self.document, id, s, &state);
-            if rule.selectors.iter().any(hit) {
-                for (name, value) in rule.vector.iter() {
-                    declared(&mut look, name, value);
-                }
-            }
-        }
-        for part in element.get("style").unwrap_or("").split(';') {
-            if let Some((name, value)) = part.split_once(':') {
-                declared(&mut look, name, value);
-            }
-        }
-        look
+    fn style(&self, id: NodeId) -> Option<&'a Rc<Style>> {
+        self.styles.get(&id)
     }
 
     fn gradient(&self, id: &str, matrix: Matrix, bounds: [f32; 4]) -> Option<Gradient> {
-        let node = *self.ids.get(id)?;
+        let node = self.ids.get(id).copied().or_else(|| self.document.by_id(id))?;
         let element = self.document.element(node)?;
         let link = |e: &Element| {
             let href = e.get("href").or(e.get("xlink:href"))?;
-            self.ids.get(href.trim_start_matches('#')).copied()
+            let id = href.trim_start_matches('#');
+            self.ids.get(id).copied().or_else(|| self.document.by_id(id))
         };
         let mut holder = node;
         for _ in 0..4 {
@@ -526,23 +405,11 @@ impl<'a> Renderer<'a, '_> {
             .filter(|c| self.document.is(*c, "stop"))
         {
             let e = self.document.element(stop)?;
-            let styled = |name: &str| {
-                let style = e.get("style").unwrap_or("");
-                let found = style
-                    .split(';')
-                    .filter_map(|p| p.split_once(':'))
-                    .find(|(n, _)| n.trim() == name);
-                found
-                    .map(|(_, v)| v.trim().to_string())
-                    .or(e.get(name).map(String::from))
+            let (color, opacity) = match self.style(stop) {
+                Some(style) => (ink(&style.drawing.stop, style), style.drawing.stop_opacity),
+                None => (e.get("stop-color").and_then(color_from_text), 1.0),
             };
-            let color = styled("stop-color")
-                .and_then(|c| color_from_text(&c))
-                .unwrap_or(Rgba::BLACK);
-            let opacity = styled("stop-opacity")
-                .and_then(|o| length(Some(&o), 1.0))
-                .unwrap_or(1.0);
-            let [r, g, b, a] = color.parts();
+            let [r, g, b, a] = color.unwrap_or(Rgba::BLACK).parts();
             let color = Rgba::new(r, g, b, (f32::from(a) * opacity.clamp(0.0, 1.0)) as u8);
             stops.push((length(e.get("offset"), 1.0).unwrap_or(0.0), color));
         }
@@ -574,7 +441,7 @@ impl<'a> Renderer<'a, '_> {
         })
     }
 
-    fn fill(&mut self, path: &Path, even_odd: bool, paint: &Paint, opacity: f32, matrix: Matrix, bounds: [f32; 4]) {
+    fn fill(&mut self, path: &Path, even_odd: bool, tint: &Tint, matrix: Matrix, bounds: [f32; 4]) {
         let mask = if even_odd {
             path.rasterize_even_odd()
         } else {
@@ -583,30 +450,52 @@ impl<'a> Renderer<'a, '_> {
         let Some(mask) = mask else {
             return;
         };
-        match paint {
-            Paint::None => {}
-            Paint::Solid(color) => {
-                self.target.draw_mask(&mask, 0, 0, faded(*color, opacity));
+        let (id, opacity) = match tint {
+            Tint::Solid(color) => {
+                self.target.draw_mask(&mask, 0, 0, *color);
+                return;
             }
-            Paint::Server(id) => {
-                let Some(gradient) = self.gradient(id, matrix, bounds) else {
-                    return;
-                };
-                for row in 0..mask.height as i32 {
-                    for column in 0..mask.width as i32 {
-                        let cover = mask.alpha[(row as u32 * mask.width + column as u32) as usize];
-                        let (x, y) = (mask.x + column, mask.y + row);
-                        if cover == 0 || !self.target.clip().contains(x, y) {
-                            continue;
-                        }
-                        let color = gradient.color(x as f32 + 0.5, y as f32 + 0.5);
-                        let below = self.target.as_image().at(x as u32, y as u32).unwrap_or_default();
-                        let over = faded(color, opacity).fade(u32::from(cover)).over(below);
-                        self.target.set(x, y, over);
-                    }
+            Tint::Server(id, opacity) => (id, *opacity),
+        };
+        let Some(gradient) = self.gradient(id, matrix, bounds) else {
+            return;
+        };
+        for row in 0..mask.height as i32 {
+            for column in 0..mask.width as i32 {
+                let cover = mask.alpha[(row as u32 * mask.width + column as u32) as usize];
+                let (x, y) = (mask.x + column, mask.y + row);
+                if cover == 0 || !self.target.clip().contains(x, y) {
+                    continue;
                 }
+                let color = gradient.color(x as f32 + 0.5, y as f32 + 0.5);
+                let below = self.target.as_image().at(x as u32, y as u32).unwrap_or_default();
+                let over = faded(color, opacity).fade(u32::from(cover)).over(below);
+                self.target.set(x, y, over);
             }
         }
+    }
+
+    fn stroke(&self, element: &Element, path: &Path, drawing: &Drawing, matrix: Matrix) -> Path {
+        let scale = if drawing.keeps_width { 1.0 } else { scale_of(matrix) };
+        let spread = match element.get("pathlength").and_then(|l| length(Some(l), 1.0)) {
+            Some(length) if length > 0.0 => path.length() / length,
+            _ => scale,
+        };
+        path.outlined(&Nib {
+            width: (drawing.width * scale).max(0.3),
+            cap: match drawing.cap {
+                LineEnd::Butt => Cap::Butt,
+                LineEnd::Round => Cap::Round,
+                LineEnd::Square => Cap::Square,
+            },
+            join: match drawing.join {
+                LineJoin::Miter => Join::Miter,
+                LineJoin::Round => Join::Round,
+                LineJoin::Bevel => Join::Bevel,
+            },
+            dashes: drawing.dashes.iter().map(|d| d * spread).collect(),
+            offset: drawing.dash_offset * spread,
+        })
     }
 
     fn shape(&self, element: &Element, matrix: Matrix) -> Option<Path> {
@@ -687,7 +576,7 @@ impl<'a> Renderer<'a, '_> {
         Some(pen.path)
     }
 
-    fn text(&mut self, id: NodeId, element: &Element, look: &Look, matrix: Matrix) {
+    fn text(&mut self, id: NodeId, element: &Element, style: &Rc<Style>, opacity: f32, matrix: Matrix) {
         let first = |name: &str| numbers(element.get(name).unwrap_or("")).first().copied();
         let mut runs = Vec::new();
         let (x, y) = (first("x").unwrap_or(0.0), first("y").unwrap_or(0.0));
@@ -697,142 +586,146 @@ impl<'a> Renderer<'a, '_> {
                 direct.push_str(text);
             } else if let Some(span) = self.document.element(child).filter(|e| e.tag == "tspan") {
                 let own = |name: &str| numbers(span.get(name).unwrap_or("")).first().copied();
-                let look = self.look(child, span, look);
+                let look = self.style(child).unwrap_or(style);
                 let text = self.document.text_content(child);
                 match (own("x"), own("y")) {
                     (None, None) => direct.push_str(&text),
-                    (sx, sy) => runs.push((sx.unwrap_or(x), sy.unwrap_or(y), text, look)),
+                    (sx, sy) => runs.push((sx.unwrap_or(x), sy.unwrap_or(y), text, look.clone())),
                 }
             }
         }
-        runs.push((x, y, direct, look.clone()));
+        runs.push((x, y, direct, style.clone()));
         for (x, y, text, look) in runs {
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let Paint::Solid(color) = look.fill else {
+            let Some(color) = ink(&look.drawing.fill, &look) else {
                 continue;
             };
-            let size = look.font_size * matrix.scale();
+            let scale = scale_of(matrix);
+            let size = look.font_size * scale;
             if text.is_empty() || !(1.0..=500.0).contains(&size) {
                 continue;
             }
-            let style = FontStyle {
-                bold: look.bold,
-                italic: look.italic,
-                mono: false,
-            };
-            let width = self.fonts.width(style, size, 0.0, &text);
+            let (face, spacing) = (font_style(&look), look.letter_spacing * scale);
+            let width = self.fonts.width(face, size, spacing, &text);
             let (px, py) = matrix.apply(x, y);
             let run = TextRun {
-                x: px - width * look.anchor,
+                x: px - width * look.drawing.anchor,
                 baseline: py,
                 width,
                 size,
-                spacing: 0.0,
-                style,
-                color: faded(color, look.fill_opacity * look.opacity),
+                spacing,
+                style: face,
+                color: faded(color, look.drawing.fill_opacity * opacity),
                 text,
             };
-            self.fonts.draw(&mut self.target, &run, 0, 0, 255);
+            self.fonts.draw(&mut self.target, &run);
         }
     }
 
-    fn node(&mut self, id: NodeId, outer: &Look, matrix: Matrix, depth: usize) {
+    fn node(&mut self, id: NodeId, opacity: f32, matrix: Matrix, depth: usize) {
         self.nodes += 1;
         if depth > MAX_DEPTH || self.nodes > MAX_NODES {
             return;
         }
         let document = self.document;
-        let Some(element) = document.element(id) else {
+        let (Some(element), Some(style)) = (document.element(id), self.style(id)) else {
             return;
         };
-        let hidden = |e: &Element| {
-            e.get("display") == Some("none")
-                || e.get("visibility") == Some("hidden")
-                || e.get("style")
-                    .is_some_and(|s| s.replace(' ', "").contains("display:none"))
-        };
-        if hidden(element) {
+        let opacity = opacity * style.opacity;
+        if style.display == Display::None || opacity <= 0.0 {
             return;
         }
-        let look = self.look(id, element, outer);
-        let matrix = element.get("transform").map_or(matrix, |t| matrix.then(transform(t)));
+        let matrix = match style.transform.is_still() {
+            false => matrix.then(transform_matrix(&style.transform, self.view)),
+            true => element.get("transform").map_or(matrix, |t| matrix.then(transform(t))),
+        };
         match element.tag.as_str() {
             "g" | "a" | "switch" => {
                 for child in document.child_elements(id) {
-                    self.node(child, &look, matrix, depth + 1);
+                    self.node(child, opacity, matrix, depth + 1);
                 }
             }
             "svg" => {
                 let at = |name: &str| length(element.get(name), 100.0).unwrap_or(0.0);
-                let moved = matrix.then(Matrix([1.0, 0.0, 0.0, 1.0, at("x"), at("y")]));
+                let moved = matrix.then(Matrix::shift(at("x"), at("y")));
                 let fitted = match (view_box(element), at("width") > 0.0 && at("height") > 0.0) {
                     (Some(view), true) => moved.then(fit(view, at("width"), at("height"))),
                     _ => moved,
                 };
                 for child in document.child_elements(id) {
-                    self.node(child, &look, fitted, depth + 1);
+                    self.node(child, opacity, fitted, depth + 1);
                 }
             }
             "use" => {
-                let href = element.get("href").or(element.get("xlink:href")).unwrap_or("");
-                let Some(target) = self.ids.get(href.trim_start_matches('#')).copied() else {
+                let Ok(target) = document.used(id) else {
                     return;
                 };
                 let at = |name: &str| length(element.get(name), 100.0).unwrap_or(0.0);
-                let mut moved = matrix.then(Matrix([1.0, 0.0, 0.0, 1.0, at("x"), at("y")]));
+                let mut moved = matrix.then(Matrix::shift(at("x"), at("y")));
                 let Some(symbol) = document.element(target) else {
                     return;
                 };
-                if symbol.tag != "symbol" {
-                    return self.node(target, &look, moved, depth + 1);
+                let outer = self.styles;
+                self.styles = self.clones.get(&id).unwrap_or(outer);
+                if symbol.tag != "symbol" && symbol.tag != "svg" {
+                    self.node(target, opacity, moved, depth + 1);
+                } else {
+                    if let Some(view) = view_box(symbol) {
+                        let width = length(element.get("width"), self.view.0).unwrap_or(self.view.0);
+                        let height = length(element.get("height"), self.view.1).unwrap_or(self.view.1);
+                        moved = moved.then(fit(view, width, height));
+                    }
+                    for child in document.child_elements(target) {
+                        self.node(child, opacity, moved, depth + 1);
+                    }
                 }
-                if let Some(view) = view_box(symbol) {
-                    let width = length(element.get("width"), view[2]).unwrap_or(view[2]);
-                    let height = length(element.get("height"), view[3]).unwrap_or(view[3]);
-                    moved = moved.then(fit(view, width, height));
-                }
-                for child in document.child_elements(target) {
-                    self.node(child, &look, moved, depth + 1);
-                }
+                self.styles = outer;
             }
-            "text" => self.text(id, element, &look, matrix),
+            _ if style.visibility != Visibility::Visible => {}
+            "text" => self.text(id, element, style, opacity, matrix),
             _ => {
                 let Some(path) = self.shape(element, matrix) else {
                     return;
                 };
-                let bounds = match (&look.fill, &look.stroke) {
-                    (Paint::Server(_), _) | (_, Paint::Server(_)) => {
-                        let local = self.shape(element, Matrix::IDENTITY).and_then(|p| p.rasterize());
-                        local.map_or([0.0, 0.0, 1.0, 1.0], |m| {
-                            [m.x as f32, m.y as f32, m.width as f32, m.height as f32]
-                        })
-                    }
-                    _ => [0.0; 4],
+                let drawing = &style.drawing;
+                let tint = |own: &Ink, part: f32| match own {
+                    Ink::Server(id) => Some(Tint::Server(id.clone(), part * opacity)),
+                    own => ink(own, style).map(|c| Tint::Solid(faded(c, part * opacity))),
                 };
-                if element.tag != "line" {
-                    self.fill(
-                        &path,
-                        look.even_odd,
-                        &look.fill,
-                        look.fill_opacity * look.opacity,
-                        matrix,
-                        bounds,
-                    );
+                let (fill, stroke) = (
+                    tint(&drawing.fill, drawing.fill_opacity),
+                    tint(&drawing.stroke, drawing.stroke_opacity),
+                );
+                let is_server = |t: &Option<Tint>| matches!(t, Some(Tint::Server(..)));
+                let bounds = match is_server(&fill) || is_server(&stroke) {
+                    true => {
+                        let local = self.shape(element, Matrix::IDENTITY).and_then(|p| p.bounds());
+                        local.map_or([0.0, 0.0, 1.0, 1.0], |(l, t, r, b)| [l, t, r - l, b - t])
+                    }
+                    false => [0.0; 4],
+                };
+                if let Some(fill) = fill.filter(|_| element.tag != "line") {
+                    self.fill(&path, drawing.even_odd, &fill, matrix, bounds);
                 }
-                if !matches!(look.stroke, Paint::None) && look.stroke_width > 0.0 {
-                    let width = (look.stroke_width * matrix.scale()).max(0.3);
-                    let stroke = path.stroke(width);
-                    self.fill(
-                        &stroke,
-                        false,
-                        &look.stroke,
-                        look.stroke_opacity * look.opacity,
-                        matrix,
-                        bounds,
-                    );
+                if let Some(stroke) = stroke.filter(|_| drawing.width > 0.0) {
+                    let outline = self.stroke(element, &path, drawing, matrix);
+                    self.fill(&outline, false, &stroke, matrix, bounds);
                 }
             }
         }
+    }
+}
+
+enum Tint {
+    Solid(Color),
+    Server(Rc<str>, f32),
+}
+
+fn ink(ink: &Ink, style: &Style) -> Option<Rgba> {
+    match ink {
+        Ink::None | Ink::Server(_) => None,
+        Ink::Current => Some(style.color),
+        Ink::Solid(color) => Some(*color),
     }
 }
 
@@ -843,58 +736,139 @@ fn fit(view: [f32; 4], width: f32, height: f32) -> Matrix {
     Matrix([scale, 0.0, 0.0, scale, dx, dy])
 }
 
+pub trait Adjust {
+    fn adjust(&mut self, matcher: &Matcher, node: NodeId, parent: &Style, style: Rc<Style>) -> Shown;
+}
+
+pub struct Still;
+
+impl Adjust for Still {
+    fn adjust(&mut self, _: &Matcher, _: NodeId, _: &Style, style: Rc<Style>) -> Shown {
+        Shown {
+            heir: style.clone(),
+            style,
+        }
+    }
+}
+
+pub struct Dresser<'d, 'a> {
+    pub document: &'a Document,
+    pub matcher: &'d mut Matcher<'a>,
+    pub adjust: &'d mut dyn Adjust,
+}
+
+impl Dresser<'_, '_> {
+    pub fn dress(&mut self, root: NodeId, style: &Rc<Style>, looks: &mut Looks) {
+        self.inside(root, style, looks, None, 0);
+    }
+
+    fn inside(&mut self, node: NodeId, style: &Rc<Style>, looks: &mut Looks, clone: Option<NodeId>, depth: usize) {
+        let Some(element) = self.document.element(node).filter(|_| depth < MAX_DEPTH) else {
+            return;
+        };
+        self.matcher.enter(element);
+        for child in self.document.child_elements(node) {
+            self.one(child, style, looks, clone, depth);
+        }
+        self.matcher.leave(element);
+    }
+
+    fn one(&mut self, node: NodeId, parent: &Rc<Style>, looks: &mut Looks, clone: Option<NodeId>, depth: usize) {
+        let Some(element) = self.document.element(node) else {
+            return;
+        };
+        self.matcher.open(node);
+        let own = self.matcher.style(node, parent);
+        let own = match clone {
+            Some(_) => Still.adjust(self.matcher, node, parent, own),
+            None => self.adjust.adjust(self.matcher, node, parent, own),
+        };
+        let map = match clone {
+            Some(user) => looks.clones.entry(user).or_default(),
+            None => &mut looks.styles,
+        };
+        let is_known = map.insert(node, own.style.clone()).is_some() && clone.is_some();
+        let is_shown = own.style.display != Display::None && !is_known;
+        if is_shown && element.tag == "use" {
+            match self.document.used(node) {
+                Ok(target) => self.one(target, &own.heir, looks, Some(clone.unwrap_or(node)), depth + 1),
+                Err(Some(address)) => {
+                    looks.missing.insert(address.into());
+                }
+                Err(None) => {}
+            }
+        } else if is_shown {
+            self.inside(node, &own.heir, looks, clone, depth + 1);
+        }
+        self.matcher.close();
+    }
+}
+
+pub fn dressed(document: &Document, root: NodeId, fonts: &Fonts) -> Looks {
+    let medium = Medium {
+        width: 300.0,
+        height: 150.0,
+        dark: false,
+    };
+    let mut cascade = Cascade::new(medium);
+    for node in document.descendants(root).filter(|n| document.is(*n, "style")) {
+        cascade.add(&parse_stylesheet(&document.text_content(node), &|_| None), Sheet::Page);
+    }
+    let scopes = Rc::new(Scopes {
+        document: Rc::new(cascade),
+        browser: Rc::new(Cascade::new(medium)),
+        shadows: HashMap::new(),
+    });
+    let mut store = StyleStore::default();
+    let state = ElementState::default();
+    store.prepare(&scopes, document, &[], state);
+    let mut matcher = Matcher::new(&scopes, document, state, &mut store, fonts);
+    let mut looks = Looks::default();
+    let own = matcher.style(root, &Rc::new(Style::initial()));
+    looks.styles.insert(root, own.clone());
+    let mut dresser = Dresser {
+        document,
+        matcher: &mut matcher,
+        adjust: &mut Still,
+    };
+    dresser.dress(root, &own, &mut looks);
+    looks
+}
+
 pub fn render(
     document: &Document,
     root: NodeId,
     (width, height): (u32, u32),
-    color: Rgba,
-    fill: Option<Rgba>,
+    (styles, clones): (&Styles, &Clones),
     fonts: &Fonts,
 ) -> Option<hximage::Bitmap> {
     let (width, height) = (width.min(MAX_EDGE), height.min(MAX_EDGE));
     let element = document.element(root)?;
     let mut pixels = vec![0u32; width as usize * height as usize];
     let target = ImageMut::new(&mut pixels, width, height, width as usize).ok()?;
-    let mut sheets = Vec::new();
     let mut ids = HashMap::new();
-    for node in document.descendants(document.tree_root(root)) {
-        if document.is(node, "style") && document.contains(root, node) {
-            sheets.push(parse_stylesheet(&document.text_content(node), &|_| None));
-        }
+    for node in document.descendants(root) {
         if let Some(id) = document.attribute(node, "id") {
             ids.entry(id).or_insert(node);
         }
     }
-    let mut renderer = Renderer {
-        document,
-        sheets,
-        ids,
-        target,
-        fonts,
-        nodes: 0,
-    };
-    let base = Look {
-        fill: Paint::Solid(fill.unwrap_or(Rgba::BLACK)),
-        stroke: Paint::None,
-        stroke_width: 1.0,
-        fill_opacity: 1.0,
-        stroke_opacity: 1.0,
-        opacity: 1.0,
-        color,
-        font_size: 16.0,
-        bold: false,
-        italic: false,
-        anchor: 0.0,
-        even_odd: false,
-    };
-    let look = renderer.look(root, element, &base);
     let view = view_box(element).or_else(|| {
         let (w, h) = natural_size(element);
         Some([0.0, 0.0, w?, h?])
     });
+    let mut renderer = Renderer {
+        document,
+        styles,
+        clones,
+        ids,
+        target,
+        fonts,
+        view: view.map_or((width as f32, height as f32), |v| (v[2], v[3])),
+        nodes: 0,
+    };
     let matrix = view.map_or(Matrix::IDENTITY, |v| fit(v, width as f32, height as f32));
     for child in document.child_elements(root) {
-        renderer.node(child, &look, matrix, 0);
+        renderer.node(child, 1.0, matrix, 0);
     }
     Some(hximage::Bitmap { width, height, pixels })
 }

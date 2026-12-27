@@ -42,12 +42,17 @@ const PUNCTUATORS: [&str; 58] = [
     "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", ".", "@",
 ];
 
+const EXTRA_START: [char; 4] = ['\u{2118}', '\u{212e}', '\u{309b}', '\u{309c}'];
+
 fn is_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '$' || c == '_' || (!c.is_ascii() && c.is_alphabetic())
+    c.is_ascii_alphabetic()
+        || c == '$'
+        || c == '_'
+        || (!c.is_ascii() && (c.is_alphabetic() || EXTRA_START.contains(&c)))
 }
 
 fn is_part(c: char) -> bool {
-    is_start(c) || c.is_ascii_digit() || matches!(c, '\u{200c}' | '\u{200d}') || (!c.is_ascii() && c.is_alphanumeric())
+    is_start(c) || c.is_ascii_digit() || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
 }
 
 fn is_space(c: char) -> bool {

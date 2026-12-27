@@ -433,7 +433,7 @@ impl<T: Transport> Session<T> {
         let hash = suite.hash();
         let empty = hash.of(&[]);
         let zeros = [0u8; 48];
-        let zeros = &zeros[..hash.len()];
+        let zeros = &zeros[..hash.size()];
         let early = hash.hmac(&[], &[zeros]);
         let salt = hash.derive(early.as_slice(), b"derived", empty.as_slice());
         let stage = hash.hmac(salt.as_slice(), &[&shared]);

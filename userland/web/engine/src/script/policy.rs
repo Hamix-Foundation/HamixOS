@@ -12,6 +12,9 @@ pub struct Policy {
 struct Rules {
     script: Option<Vec<String>>,
     connect: Option<Vec<String>>,
+    frame: Option<Vec<String>>,
+    media: Option<Vec<String>>,
+    ancestors: Option<Vec<String>>,
 }
 
 pub fn to_base64(bytes: &[u8]) -> String {
@@ -79,6 +82,7 @@ impl Policy {
         for policy in text.split(',') {
             let mut rules = Rules::default();
             let mut default = None;
+            let mut child = None;
             for directive in policy.split(';') {
                 let mut words = directive.split_ascii_whitespace();
                 let Some(name) = words.next().map(str::to_ascii_lowercase) else {
@@ -95,6 +99,10 @@ impl Policy {
                     "default-src" => &mut default,
                     "script-src" | "script-src-elem" => &mut rules.script,
                     "connect-src" => &mut rules.connect,
+                    "frame-src" => &mut rules.frame,
+                    "media-src" => &mut rules.media,
+                    "child-src" => &mut child,
+                    "frame-ancestors" => &mut rules.ancestors,
                     _ => continue,
                 };
                 if slot.is_none() {
@@ -102,6 +110,8 @@ impl Policy {
                 }
             }
             rules.script = rules.script.or(default.clone());
+            rules.frame = rules.frame.or(child).or(default.clone());
+            rules.media = rules.media.or(default.clone());
             rules.connect = rules.connect.or(default);
             self.lists.push(rules);
         }
@@ -129,6 +139,27 @@ impl Policy {
     pub fn allows_eval(&self) -> bool {
         let lists = self.lists.iter().filter_map(|r| r.script.as_ref());
         lists.into_iter().all(|list| has(list, "'unsafe-eval'"))
+    }
+
+    pub fn allows_frame(&self, url: &Url, own: &Url) -> bool {
+        let lists = self.lists.iter().filter_map(|r| r.frame.as_ref());
+        lists.into_iter().all(|list| allows(list, url, own))
+    }
+
+    pub fn allows_media(&self, url: &Url, own: &Url) -> bool {
+        let lists = self.lists.iter().filter_map(|r| r.media.as_ref());
+        lists.into_iter().all(|list| allows(list, url, own))
+    }
+
+    pub fn allows_ancestors(&self, ancestors: &[Url], own: &Url) -> bool {
+        let lists = self.lists.iter().filter_map(|r| r.ancestors.as_ref());
+        lists
+            .into_iter()
+            .all(|list| ancestors.iter().all(|a| allows(list, a, own)))
+    }
+
+    pub fn has_ancestor_rule(&self) -> bool {
+        self.lists.iter().any(|r| r.ancestors.is_some())
     }
 
     pub fn allows_connection(&self, url: &Url, own: &Url) -> bool {

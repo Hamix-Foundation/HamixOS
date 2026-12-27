@@ -2,36 +2,54 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hxproto::vfs::{self, IO_BYTES};
 use hxrt::ipc::Notification;
 use hxrt::sync::Mutex;
-use hxweb_wire::{Command, MAX_MESSAGE, Pointer, Report};
+use hxweb_wire::{Command, MAX_MESSAGE, Notice, Order, Pointer, Report};
 use nook_ui::app::vfs_root;
 use nook_ui::session::{Child, Launch, Session};
 
 use crate::error::BrowserError;
+use nook_browser_core::Link;
 
-const PROGRAM: &str = "/usr/libexec/nook-web";
+const ENGINE: Program = Program {
+    path: "/usr/libexec/nook-web",
+    name: "nook-web",
+};
+const PLAYER: Program = Program {
+    path: "/usr/libexec/nook-media",
+    name: "nook-media",
+};
 const HEADER: usize = 4;
 const MAX_QUEUED: usize = 4096;
 
-#[derive(Default)]
-struct Incoming {
-    reports: Vec<Report>,
+struct Program {
+    path: &'static str,
+    name: &'static str,
+}
+
+struct Codec<In> {
+    decode: fn(&[u8]) -> Option<In>,
+    replaces: fn(&In, &In) -> bool,
+}
+
+struct Queue<T> {
+    items: VecDeque<T>,
     closed: bool,
 }
 
-#[derive(Default)]
-struct Outgoing {
-    commands: VecDeque<Command>,
-    closed: bool,
+struct Channel<Out, In> {
+    incoming: Arc<Mutex<Queue<In>>>,
+    outgoing: Arc<Mutex<Queue<Out>>>,
+    ready: Notification,
 }
 
 pub struct Engine {
-    incoming: Arc<Mutex<Incoming>>,
-    outgoing: Arc<Mutex<Outgoing>>,
-    ready: Notification,
+    channel: Channel<Command, Report>,
+    player: Channel<Order, Notice>,
+    has_player: AtomicBool,
     pub pid: u64,
 }
 
@@ -56,7 +74,7 @@ impl Frames {
         true
     }
 
-    fn next(&mut self) -> Option<Report> {
+    fn next<In>(&mut self, decode: fn(&[u8]) -> Option<In>) -> Option<In> {
         if !self.fill(HEADER) {
             return None;
         }
@@ -66,27 +84,39 @@ impl Frames {
             return None;
         }
         let body = self.start + HEADER;
-        let report = Report::decode(&self.bytes[body..body + length]);
+        let message = decode(&self.bytes[body..body + length]);
         self.start = body + length;
         if self.start == self.bytes.len() {
             self.bytes = Vec::new();
             self.start = 0;
         }
-        report
+        message
     }
 }
 
-fn receive(stream: vfs::Client, incoming: &Mutex<Incoming>, waker: Notification) {
+impl<T> Queue<T> {
+    const fn new() -> Self {
+        Self {
+            items: VecDeque::new(),
+            closed: false,
+        }
+    }
+}
+
+fn receive<In>(stream: vfs::Client, incoming: &Mutex<Queue<In>>, waker: Notification, codec: &Codec<In>) {
     let mut frames = Frames {
         stream,
         bytes: Vec::new(),
         start: 0,
     };
     loop {
-        let report = frames.next();
+        let message = frames.next(codec.decode);
         let mut queue = incoming.lock();
-        queue.closed = report.is_none();
-        queue.reports.extend(report);
+        queue.closed = message.is_none();
+        if let Some(new) = message {
+            queue.items.retain(|old| !(codec.replaces)(&new, old));
+            queue.items.push_back(new);
+        }
         let closed = queue.closed;
         drop(queue);
         waker.signal();
@@ -97,14 +127,14 @@ fn receive(stream: vfs::Client, incoming: &Mutex<Incoming>, waker: Notification)
     }
 }
 
-fn transmit(stream: vfs::Client, outgoing: &Mutex<Outgoing>, ready: Notification) {
+fn transmit<Out>(stream: vfs::Client, outgoing: &Mutex<Queue<Out>>, ready: Notification, encode: fn(&Out) -> Vec<u8>) {
     loop {
-        let (commands, closed) = {
+        let (messages, closed) = {
             let mut queue = outgoing.lock();
-            (core::mem::take(&mut queue.commands), queue.closed)
+            (core::mem::take(&mut queue.items), queue.closed)
         };
-        for command in &commands {
-            let body = command.encode();
+        for message in &messages {
+            let body = encode(message);
             let mut frame = Vec::with_capacity(HEADER + body.len());
             frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
             frame.extend_from_slice(&body);
@@ -117,88 +147,157 @@ fn transmit(stream: vfs::Client, outgoing: &Mutex<Outgoing>, ready: Notification
             let _ = stream.release();
             return;
         }
-        if commands.is_empty() {
+        if messages.is_empty() {
             ready.wait();
         }
     }
 }
 
-impl Engine {
-    pub fn start(session: &Session, waker: Notification) -> Result<(Self, Child), BrowserError> {
+impl<Out: Send + 'static, In: Send + 'static> Channel<Out, In> {
+    fn new() -> Result<Self, BrowserError> {
+        let no_memory = |_| BrowserError::NoMemory;
+        Ok(Self {
+            incoming: Arc::new(Mutex::new(Queue::new()).map_err(no_memory)?),
+            outgoing: Arc::new(Mutex::new(Queue::new()).map_err(no_memory)?),
+            ready: Notification::new().map_err(no_memory)?,
+        })
+    }
+
+    fn launch(
+        &self,
+        program: &Program,
+        session: &Session,
+        waker: Notification,
+        encode: fn(&Out) -> Vec<u8>,
+        codec: Codec<In>,
+    ) -> Result<Child, BrowserError> {
         let root = vfs_root().ok_or(BrowserError::NoService)?;
-        let (command_end, commands) = root.open_pipe()?;
-        let (reports, report_end) = root.open_pipe()?;
-        let argv = [String::from("nook-web")];
+        let (order_end, orders) = root.open_pipe()?;
+        let (answers, answer_end) = root.open_pipe()?;
+        let argv = [String::from(program.name)];
         let environment = session.environment(&[]);
         let launch = Launch {
-            path: PROGRAM,
+            path: program.path,
             argv: &argv,
             environment: &environment,
             directory: None,
-            stdio: [Some(command_end.endpoint().0), Some(report_end.endpoint().0), None],
+            stdio: [Some(order_end.endpoint().0), Some(answer_end.endpoint().0), None],
         };
-        let spawned = session.spawn(&launch);
-        let mut child = match spawned {
+        let mut child = match session.spawn(&launch) {
             Ok(child) => child,
             Err(e) => {
-                let _ = command_end.release();
-                let _ = report_end.release();
+                let _ = order_end.release();
+                let _ = answer_end.release();
                 return Err(BrowserError::Spawn(e));
             }
         };
-        child.lend(command_end);
-        child.lend(report_end);
+        child.lend(order_end);
+        child.lend(answer_end);
         let no_memory = |_| BrowserError::NoMemory;
-        let incoming = Arc::new(Mutex::new(Incoming::default()).map_err(no_memory)?);
-        let outgoing = Arc::new(Mutex::new(Outgoing::default()).map_err(no_memory)?);
-        let ready = Notification::new().map_err(no_memory)?;
-        let (filled, drained) = (incoming.clone(), outgoing.clone());
-        hxrt::thread::spawn(move || receive(reports, &filled, waker)).map_err(no_memory)?;
-        hxrt::thread::spawn(move || transmit(commands, &drained, ready)).map_err(no_memory)?;
+        let (filled, drained, ready) = (self.incoming.clone(), self.outgoing.clone(), self.ready);
+        hxrt::thread::spawn(move || receive(answers, &filled, waker, &codec)).map_err(no_memory)?;
+        hxrt::thread::spawn(move || transmit(orders, &drained, ready, encode)).map_err(no_memory)?;
+        Ok(child)
+    }
+
+    fn send(&self, message: Out, replaces: fn(&Out, &Out) -> bool) {
+        let mut queue = self.outgoing.lock();
+        if queue.closed || queue.items.len() >= MAX_QUEUED {
+            return;
+        }
+        if queue.items.back().is_some_and(|last| replaces(&message, last)) {
+            queue.items.pop_back();
+        }
+        queue.items.push_back(message);
+        drop(queue);
+        self.ready.signal();
+    }
+
+    fn take(&self) -> (Vec<In>, bool) {
+        let mut queue = self.incoming.lock();
+        (core::mem::take(&mut queue.items).into(), queue.closed)
+    }
+}
+
+impl<Out, In> Drop for Channel<Out, In> {
+    fn drop(&mut self) {
+        self.outgoing.lock().closed = true;
+        self.ready.signal();
+    }
+}
+
+fn is_newer_frame(new: &Notice, old: &Notice) -> bool {
+    matches!((new, old), (Notice::Frame { film, .. }, Notice::Frame { film: other, .. }) if film == other)
+}
+
+fn is_newer_place(new: &Command, old: &Command) -> bool {
+    let is_move = |c: &Command| {
+        matches!(
+            c,
+            Command::Pointer {
+                action: Pointer::Move,
+                ..
+            }
+        )
+    };
+    is_move(new) && is_move(old) || matches!((new, old), (Command::Scrolled { .. }, Command::Scrolled { .. }))
+}
+
+pub fn has_player() -> bool {
+    let Some(Ok(file)) = vfs_root().map(|root| root.open_path(PLAYER.path, vfs::READ, 0)) else {
+        return false;
+    };
+    let _ = file.release();
+    true
+}
+
+impl Engine {
+    pub fn start(session: &Session, waker: Notification) -> Result<(Self, Child), BrowserError> {
+        let (channel, player) = (Channel::new()?, Channel::new()?);
+        let codec = Codec {
+            decode: Report::decode,
+            replaces: |_, _| false,
+        };
+        let child = channel.launch(&ENGINE, session, waker, Command::encode, codec)?;
         let engine = Self {
-            incoming,
-            outgoing,
-            ready,
+            channel,
+            player,
+            has_player: AtomicBool::new(false),
             pid: child.pid,
         };
         Ok((engine, child))
     }
 
-    pub fn send(&self, command: Command) {
-        let is_move = |c: &Command| {
-            matches!(
-                c,
-                Command::Pointer {
-                    action: Pointer::Move,
-                    ..
-                }
-            )
-        };
-        let mut queue = self.outgoing.lock();
-        if queue.closed || queue.commands.len() >= MAX_QUEUED {
-            return;
-        }
-        let replaces = queue.commands.back().is_some_and(|last| {
-            is_move(last) && is_move(&command)
-                || matches!((last, &command), (Command::Scrolled { .. }, Command::Scrolled { .. }))
-        });
-        if replaces {
-            queue.commands.pop_back();
-        }
-        queue.commands.push_back(command);
-        drop(queue);
-        self.ready.signal();
+    pub fn needs_player(&self) -> bool {
+        !self.has_player.load(Ordering::Relaxed) && !self.player.outgoing.lock().items.is_empty()
     }
 
-    pub fn take_reports(&self) -> (Vec<Report>, bool) {
-        let mut queue = self.incoming.lock();
-        (core::mem::take(&mut queue.reports), queue.closed)
+    pub fn start_player(&self, session: &Session, waker: Notification) -> Result<Child, BrowserError> {
+        self.has_player.store(true, Ordering::Relaxed);
+        let codec = Codec {
+            decode: Notice::decode,
+            replaces: is_newer_frame,
+        };
+        self.player.launch(&PLAYER, session, waker, Order::encode, codec)
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.outgoing.lock().closed = true;
-        self.ready.signal();
+impl Link for Engine {
+    fn send(&self, command: Command) {
+        self.channel.send(command, is_newer_place);
+    }
+
+    fn take_reports(&self) -> (Vec<Report>, bool) {
+        self.channel.take()
+    }
+
+    fn play(&self, order: Order) {
+        if !matches!(order, Order::Render { .. }) {
+            self.player.send(order, |_, _| false);
+        }
+    }
+
+    fn take_notices(&self) -> Vec<Notice> {
+        self.player.take().0
     }
 }

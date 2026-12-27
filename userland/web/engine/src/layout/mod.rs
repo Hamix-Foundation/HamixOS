@@ -11,7 +11,7 @@ mod sizing;
 mod table;
 mod tree;
 
-use nook_scene::{FontStyle, Typefaces};
+use nook_scene::FontStyle;
 
 pub use frame::{Bounds, Frame, FrameId, Kind, Marker, Point, Replaced, Source};
 pub use inline::{Line, Part, PartKind, Pieces};
@@ -19,9 +19,8 @@ pub use tree::{Styles, Tree, build};
 
 use crate::css::{Size, Style};
 use crate::dom::Document;
+pub use crate::fonts::Fonts;
 use floats::Floats;
-
-pub type Fonts = Typefaces<'static>;
 
 const RELAYOUT_BUDGET: u32 = 400_000;
 
@@ -39,6 +38,7 @@ pub fn font_style(style: &Style) -> FontStyle {
         bold: style.font_weight >= 600,
         italic: style.italic,
         mono: style.mono,
+        face: style.face,
     }
 }
 
@@ -84,8 +84,8 @@ impl<'a> Layouter<'a> {
 
     pub fn run(&mut self, root: FrameId) {
         let (width, height) = self.viewport;
-        self.independent(root, width, None, Some(height));
-        let full = self.frame(root).height.max(height);
+        self.independent(root, width, Some(height), Some(height));
+        let full = self.frame(root).content_height.max(height);
         self.frame_mut(root).height = full;
         self.place(root, Point::default(), root);
     }

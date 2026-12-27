@@ -25,6 +25,9 @@ pub enum System {
         options: &'static [&'static str],
         exported: &'static [Export],
     },
+    Configure {
+        options: &'static [&'static str],
+    },
     Program {
         sources: &'static [&'static str],
         shaders: &'static [(&'static str, &'static str)],
@@ -89,6 +92,37 @@ const SDL2: Archive = Archive {
     members: &[],
     excluded: &[],
 };
+
+const FFMPEG: Archive = Archive {
+    tree: "ffmpeg",
+    url: "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    sha256: "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+    top: "ffmpeg-9.1",
+    members: &[],
+    excluded: &["*/tests/ref"],
+};
+
+const FFMPEG_OPTIONS: &[&str] = &[
+    "--disable-everything",
+    "--disable-autodetect",
+    "--disable-programs",
+    "--disable-doc",
+    "--disable-debug",
+    "--disable-network",
+    "--disable-avdevice",
+    "--disable-avfilter",
+    "--disable-symver",
+    "--disable-runtime-cpudetect",
+    "--enable-pic",
+    "--enable-static",
+    "--enable-pthreads",
+    "--enable-swscale",
+    "--enable-swresample",
+    "--enable-demuxer=mov,matroska,ogg,mp3,wav,flac,aac",
+    "--enable-decoder=h264,vp8,vp9,aac,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_u8,pcm_s24le,pcm_f32le",
+    "--enable-parser=h264,vp8,vp9,aac,mpegaudio,opus,vorbis,flac",
+    "--enable-bsf=vp9_superframe_split,h264_mp4toannexb,aac_adtstoasc",
+];
 
 const SDL2_OPTIONS: &[&str] = &[
     "SDL_SHARED=OFF",
@@ -310,6 +344,15 @@ pub const FOREIGN: &[Foreign] = &[
             options: SDL2_OPTIONS,
             runtimes: false,
             components: &[],
+        },
+    },
+    Foreign {
+        name: "ffmpeg",
+        license: "LGPL-2.1-or-later",
+        archive: Some(&FFMPEG),
+        depends: &[],
+        system: System::Configure {
+            options: FFMPEG_OPTIONS,
         },
     },
     Foreign {
@@ -890,6 +933,37 @@ fn meson(arch: Arch, port: &Foreign, options: &[&str], exported: &[Export]) -> R
     Ok(())
 }
 
+fn configure(arch: Arch, port: &Foreign, options: &[&str]) -> Result<(), String> {
+    let src = unpack(
+        port.archive
+            .ok_or_else(|| format!("{}: no source archive", port.name))?,
+    )?;
+    let build = build_dir(arch, port.name);
+    std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
+    if !build.join("config.h").exists() {
+        let flags = flags(arch, false);
+        let mut setup = Command::new(src.join("configure"));
+        setup
+            .current_dir(&build)
+            .arg(format!("--prefix={}", display(&sysroot(arch))))
+            .arg(format!("--arch={}", arch.name()))
+            .args(["--enable-cross-compile", "--target-os=none"])
+            .args(["--cc=clang", "--ar=llvm-ar", "--nm=llvm-nm", "--ranlib=llvm-ranlib"])
+            .arg(format!("--extra-cflags={}", flags.c.join(" ")))
+            .arg(format!("--extra-ldflags={}", flags.executable.join(" ")))
+            .arg("--extra-libs=-lc")
+            .args(options);
+        run(&mut setup, &format!("configure {}", port.name))?;
+    }
+    run(
+        Command::new("nice")
+            .args(["-n", "10", "make", "-j4", "-C"])
+            .arg(&build)
+            .arg("install"),
+        &format!("make {}", port.name),
+    )
+}
+
 fn built_inputs(build: &Path, target: &str) -> Result<Vec<String>, String> {
     let out = Command::new("ninja")
         .arg("-C")
@@ -1097,6 +1171,7 @@ fn build_one(arch: Arch, port: &Foreign) -> Result<(), String> {
             runtimes,
             components,
         } => cmake(arch, port, source, options, *runtimes, components)?,
+        System::Configure { options } => configure(arch, port, options)?,
         System::Meson { options, exported } => meson(arch, port, options, exported)?,
         System::Program {
             sources,

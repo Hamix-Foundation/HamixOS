@@ -182,6 +182,10 @@ fn answer(input: &mut Input, without_body: bool) -> Result<Answer, Problem> {
         None | Some("identity" | "") => body,
         Some("gzip" | "x-gzip") => unpack(hxinflate::gzip(&body, MAX_BODY))?,
         Some("deflate") => unpack(hxinflate::zlib(&body, MAX_BODY).or_else(|_| hxinflate::inflate(&body, MAX_BODY)))?,
+        Some("br") => hxbrotli::decompress(&body, MAX_BODY).map_err(|e| match e {
+            hxbrotli::BrotliError::TooLarge => (Failure::TooLarge, "the answer is too large".into()),
+            _ => malformed("a damaged compressed answer"),
+        })?,
         Some(other) => return Err(malformed(&format!("unknown content encoding {other}"))),
     };
     Ok(Answer { head, body, reusable })

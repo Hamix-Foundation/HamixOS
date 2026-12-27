@@ -5,19 +5,26 @@ mod controls;
 pub mod css;
 pub mod dom;
 mod edit;
+mod embeds;
+mod family;
+mod fonts;
 mod forms;
 mod hints;
 pub mod html;
 pub mod layout;
+mod motion;
 mod page;
 mod paint;
 mod pictures;
+mod reels;
 mod resources;
 mod script;
+mod surfaces;
 mod svg;
 mod tab;
 
 pub use css::Medium;
+pub use fonts::Fonts;
 pub use page::{Frameful, Page, Storage};
 pub use tab::Tab;
 

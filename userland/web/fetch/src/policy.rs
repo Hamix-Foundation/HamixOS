@@ -63,18 +63,19 @@ pub fn allows_header(name: &str, value: &str) -> bool {
         && !lower.starts_with("sec-")
 }
 
-pub fn is_simple(request: &Request) -> bool {
-    SIMPLE_METHODS.contains(&request.method.as_str())
-        && request.headers.iter().all(|(name, value)| {
-            let value = value.to_ascii_lowercase();
-            match name.to_ascii_lowercase().as_str() {
-                "accept" | "accept-language" => true,
-                "content-type" => ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]
-                    .iter()
-                    .any(|kind| value.starts_with(kind)),
-                _ => false,
-            }
-        })
+pub fn is_simple_method(method: &str) -> bool {
+    SIMPLE_METHODS.contains(&method)
+}
+
+pub fn is_simple_header(name: &str, value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    match name.to_ascii_lowercase().as_str() {
+        "accept" | "accept-language" | "content-language" => true,
+        "content-type" => ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]
+            .iter()
+            .any(|kind| value.starts_with(kind)),
+        _ => false,
+    }
 }
 
 pub fn site_of(host: &str) -> &str {

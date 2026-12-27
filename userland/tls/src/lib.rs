@@ -17,7 +17,9 @@ mod share;
 mod trust;
 mod x509;
 
+pub use aes::{AesCtr, AesGcm};
 pub use client::{Config, Session, Transport};
+pub use digest::{Digest, Hash};
 pub use trust::{TrustStore, decode_pem};
 pub use x509::Certificate;
 

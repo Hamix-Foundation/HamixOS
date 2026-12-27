@@ -9,7 +9,7 @@ use hxfetch::Fetcher;
 use hxtls::TrustStore;
 use hxweb::{STACK_SIZE, Tab};
 use hxweb_wire::{Command, Destination, Reply, Report, Request, Response};
-use nook_scene::{Bitmap, Offsets, Painter, Picture, Typefaces, View};
+use nook_scene::{Bitmap, Offsets, Painter, Picture, Sketch, Sketches, Typefaces, View};
 
 const NOTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../font/fonts/noto/");
 const WORKERS: usize = 8;
@@ -53,6 +53,7 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
         false => (url, None),
     };
     let mut pictures = Picture::new();
+    let mut sketches = Sketches::new();
     let mut scene = None;
     let started = Instant::now();
     let mut tab = Tab::new(faces, started);
@@ -79,7 +80,8 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
                     let Ok(request) = job else {
                         return;
                     };
-                    let _ = sender.send(fetcher.fetch(&request));
+                    let reply = fetcher.fetch(&request);
+                    let _ = sender.send(reply);
                 }
             });
         }
@@ -98,6 +100,7 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
                             status: 200,
                             url: address.into(),
                             headers: Vec::new(),
+                            cookies: None,
                             body,
                         };
                         let reply = Reply {
@@ -135,6 +138,14 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
                             pixels,
                         };
                         pictures.insert(image, bitmap);
+                    }
+                    Report::Drawn(drawn) => {
+                        let fresh = || Sketch::new(drawn.ascent, drawn.descent);
+                        sketches
+                            .entry(drawn.face)
+                            .or_insert_with(fresh)
+                            .glyphs
+                            .extend(drawn.glyphs);
                     }
                     Report::Log(text) => eprintln!("page: {text}"),
                     Report::Committed { url, .. } => eprintln!("{:?} at {url}", started.elapsed()),
@@ -175,6 +186,7 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
         faces,
         pictures: &pictures,
         offsets: &Offsets::new(),
+        sketches: &sketches,
     };
     let view = View {
         area: Rect::new(0, 0, size.0, size.1),

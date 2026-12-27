@@ -5,6 +5,19 @@ use crate::policy::site_of;
 const MAX_COOKIES: usize = 2048;
 const MAX_LENGTH: usize = 4096;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    Server,
+    Script,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    Strict,
+    Lax,
+    Anywhere,
+}
+
 struct Cookie {
     name: String,
     value: String,
@@ -12,6 +25,8 @@ struct Cookie {
     host_only: bool,
     path: String,
     secure: bool,
+    hidden: bool,
+    reach: Reach,
     expires: Option<u64>,
 }
 
@@ -62,7 +77,15 @@ pub fn parse_date(text: &str) -> Option<u64> {
 }
 
 impl Jar {
-    pub fn header(&self, url: &Url, now: u64) -> Option<String> {
+    pub fn header(&self, url: &Url, reach: Reach, now: u64) -> Option<String> {
+        self.listed(url, now, |c| c.reach >= reach)
+    }
+
+    pub fn visible(&self, url: &Url, now: u64) -> String {
+        self.listed(url, now, |c| !c.hidden).unwrap_or_default()
+    }
+
+    fn listed(&self, url: &Url, now: u64, fits: impl Fn(&Cookie) -> bool) -> Option<String> {
         let mut chosen: Vec<&Cookie> = self
             .cookies
             .iter()
@@ -71,14 +94,14 @@ impl Jar {
                 false => covers_domain(&c.domain, &url.host),
             })
             .filter(|c| covers_path(&c.path, &url.path) && (!c.secure || url.is_secure()))
-            .filter(|c| c.expires.is_none_or(|e| e > now))
+            .filter(|c| c.expires.is_none_or(|e| e > now) && fits(c))
             .collect();
         chosen.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
         let pairs: Vec<String> = chosen.iter().map(|c| format!("{}={}", c.name, c.value)).collect();
         (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
-    pub fn store(&mut self, url: &Url, line: &str, now: u64) {
+    pub fn store(&mut self, url: &Url, line: &str, author: Author, now: u64) {
         if line.len() > MAX_LENGTH || line.bytes().any(|b| b < b' ' && b != b'\t') {
             return;
         }
@@ -98,6 +121,8 @@ impl Jar {
             host_only: true,
             path: default_path.into(),
             secure: false,
+            hidden: false,
+            reach: Reach::Lax,
             expires: None,
         };
         let mut lifetime = None;
@@ -116,6 +141,14 @@ impl Jar {
                 }
                 "path" if value.starts_with('/') => cookie.path = value.into(),
                 "secure" => cookie.secure = true,
+                "httponly" => cookie.hidden = true,
+                "samesite" => {
+                    cookie.reach = match value.to_ascii_lowercase().as_str() {
+                        "strict" => Reach::Strict,
+                        "none" => Reach::Anywhere,
+                        _ => Reach::Lax,
+                    }
+                }
                 "expires" => cookie.expires = parse_date(value).or(cookie.expires),
                 "max-age" => lifetime = value.parse::<i64>().ok(),
                 _ => {}
@@ -130,10 +163,13 @@ impl Jar {
         if cookie.name.is_empty() || bound || ((prefixed || cookie.secure) && !(cookie.secure && url.is_secure())) {
             return;
         }
-        self.cookies.retain(|c| {
-            let same = c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path;
-            !same && c.expires.is_none_or(|e| e > now)
-        });
+        let is_same = |c: &Cookie| c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path;
+        let is_forbidden = cookie.hidden || self.cookies.iter().any(|c| c.hidden && c.name == cookie.name);
+        if author == Author::Script && is_forbidden {
+            return;
+        }
+        self.cookies
+            .retain(|c| !is_same(c) && c.expires.is_none_or(|e| e > now));
         if cookie.expires.is_none_or(|e| e > now) {
             if self.cookies.len() >= MAX_COOKIES {
                 self.cookies.remove(0);
@@ -154,22 +190,58 @@ mod tests {
     #[test]
     fn cookies_stay_on_their_site() {
         let mut jar = Jar::default();
-        jar.store(&url("https://a.site.org/x/y"), "one=1; Path=/; Secure", 10);
-        jar.store(&url("https://a.site.org/x/y"), "all=2; Domain=site.org; Path=/", 10);
-        jar.store(&url("https://a.site.org/"), "bad=3; Domain=org", 10);
-        jar.store(&url("https://a.site.org/"), "other=4; Domain=evil.org", 10);
-        assert_eq!(jar.header(&url("https://a.site.org/"), 11).unwrap(), "one=1; all=2");
-        assert_eq!(jar.header(&url("http://b.site.org/"), 11).unwrap(), "all=2");
-        assert_eq!(jar.header(&url("https://evilsite.org/"), 11), None);
+        jar.store(
+            &url("https://a.site.org/x/y"),
+            "one=1; Path=/; Secure",
+            Author::Server,
+            10,
+        );
+        jar.store(
+            &url("https://a.site.org/x/y"),
+            "all=2; Domain=site.org; Path=/",
+            Author::Server,
+            10,
+        );
+        jar.store(&url("https://a.site.org/"), "bad=3; Domain=org", Author::Server, 10);
+        jar.store(
+            &url("https://a.site.org/"),
+            "other=4; Domain=evil.org",
+            Author::Server,
+            10,
+        );
+        assert_eq!(
+            jar.header(&url("https://a.site.org/"), Reach::Lax, 11).unwrap(),
+            "one=1; all=2"
+        );
+        assert_eq!(jar.header(&url("http://b.site.org/"), Reach::Lax, 11).unwrap(), "all=2");
+        assert_eq!(jar.header(&url("https://evilsite.org/"), Reach::Lax, 11), None);
     }
 
     #[test]
     fn cookies_expire() {
         let mut jar = Jar::default();
-        jar.store(&url("https://a.org/"), "k=v; Max-Age=5", 10);
-        assert!(jar.header(&url("https://a.org/"), 14).is_some());
-        assert!(jar.header(&url("https://a.org/"), 15).is_none());
+        jar.store(&url("https://a.org/"), "k=v; Max-Age=5", Author::Server, 10);
+        assert!(jar.header(&url("https://a.org/"), Reach::Lax, 14).is_some());
+        assert!(jar.header(&url("https://a.org/"), Reach::Lax, 15).is_none());
         assert_eq!(parse_date("Thu, 01 Jan 1970 00:00:10 GMT"), Some(10));
         assert_eq!(parse_date("Sat, 26-Dec-2026 00:00:00 GMT"), Some(1_798_243_200));
+    }
+
+    #[test]
+    fn scripts_cannot_touch_hidden_cookies() {
+        let mut jar = Jar::default();
+        let here = url("https://a.org/");
+        jar.store(&here, "session=1; HttpOnly; SameSite=Strict", Author::Server, 10);
+        jar.store(&here, "open=2; SameSite=None; Secure", Author::Server, 10);
+        jar.store(&here, "session=evil", Author::Script, 10);
+        jar.store(&here, "other=3; HttpOnly", Author::Script, 10);
+        jar.store(&here, "mine=4", Author::Script, 10);
+        assert_eq!(jar.visible(&here, 11), "open=2; mine=4");
+        assert_eq!(
+            jar.header(&here, Reach::Strict, 11).unwrap(),
+            "session=1; open=2; mine=4"
+        );
+        assert_eq!(jar.header(&here, Reach::Lax, 11).unwrap(), "open=2; mine=4");
+        assert_eq!(jar.header(&here, Reach::Anywhere, 11).unwrap(), "open=2");
     }
 }

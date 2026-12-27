@@ -6,16 +6,19 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+hxbrotli = { path = "../../brotli" }
+hxgl = { path = "../gl" }
+hxinflate = { path = "../../inflate" }
 hximage = { path = "../../image" }
 hxdraw = { path = "../../draw" }
 hxjs = { path = "../../js" }
 hxsign = { path = "../../sign" }
+hxtls = { path = "../../tls" }
 hxweb-wire = { path = "../wire" }
 nook-scene = { path = "../../nook/scene" }
 
 [dev-dependencies]
 hxfetch = { path = "../fetch" }
-hxtls = { path = "../../tls" }
 
 [lints]
 workspace = true

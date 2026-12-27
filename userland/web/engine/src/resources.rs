@@ -6,6 +6,8 @@ use hxweb_wire::Url;
 use crate::css::Medium;
 use crate::dom::{Document, NodeId};
 use crate::html;
+use crate::reels::Reels;
+use crate::surfaces::Surfaces;
 use crate::svg;
 
 const DATA_LIMIT: usize = 4 << 20;
@@ -29,6 +31,8 @@ pub enum Slot {
 
 pub struct Resources {
     pub base: Url,
+    pub reels: Reels,
+    pub surfaces: Surfaces,
     images: HashMap<Rc<str>, Slot>,
 }
 
@@ -116,6 +120,8 @@ impl Resources {
     pub fn new(base: Url) -> Self {
         Self {
             base,
+            reels: Reels::default(),
+            surfaces: Surfaces::default(),
             images: HashMap::new(),
         }
     }

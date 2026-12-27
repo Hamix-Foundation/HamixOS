@@ -843,6 +843,11 @@ impl<H: Host> Vm<H> {
         if value.is_nullish() {
             return Ok(Vec::new());
         }
+        if let Some(Kind::Typed(typed)) = self.kind_of(value) {
+            return Ok((0..typed.length)
+                .filter_map(|i| crate::builtins::typed::load(typed, i))
+                .collect());
+        }
         let length = self.known.length;
         let length = self.get(host, value, length)?;
         let length = self
@@ -897,6 +902,81 @@ impl<H: Host> Vm<H> {
         }
         let result = self.call(host, next, iterator.clone(), &[])?;
         self.unwrap_step(host, &result)
+    }
+
+    fn delegate(&mut self, host: &mut H, received: Value) -> Outcome<Exit> {
+        let height = self.stack.len();
+        let iterator = self.stack[height - 2].clone();
+        let mut next = self.stack[height - 1].clone();
+        let is_plain = matches!(next, Value::Number(_)) || iterator.object().is_some_and(|o| self.is_walker(o));
+        if is_plain {
+            let step = self.step(host, &iterator, &mut next)?;
+            self.stack[height - 1] = next;
+            return Ok(step.map_or(Exit::Return(Value::Undefined), Exit::Yield));
+        }
+        let result = self.call(host, &next, iterator, &[received])?;
+        self.delegated(host, &result)
+    }
+
+    fn delegated(&mut self, host: &mut H, result: &Value) -> Outcome<Exit> {
+        if !matches!(result, Value::Object(_)) {
+            return self.type_error("Iterator result is not an object");
+        }
+        let (done, value) = (self.known.done, self.known.value);
+        let is_done = self.get(host, result, done)?.truthy();
+        let value = self.get(host, result, value)?;
+        Ok(if is_done {
+            Exit::Return(value)
+        } else {
+            Exit::Yield(value)
+        })
+    }
+
+    fn interrupt(&mut self, host: &mut H, with: &Resume) -> Outcome<Option<Exit>> {
+        let is_delegating = self
+            .frames
+            .last()
+            .is_some_and(|f| matches!(f.proto.code.get(f.pc), Some(Op::YieldAll)));
+        let (key, value) = match with {
+            Resume::Throw(error) => (self.heap.named("throw"), error.clone()),
+            Resume::Return(value) => (self.known.returns, value.clone()),
+            Resume::Next(_) => return Ok(None),
+        };
+        let height = self.stack.len();
+        if !is_delegating || matches!(self.stack[height - 1], Value::Number(_)) {
+            return Ok(None);
+        }
+        let iterator = self.stack[height - 2].clone();
+        let method = self.get(host, &iterator, key)?;
+        if !self.is_callable(&method) {
+            return Ok(None);
+        }
+        let result = self.call(host, &method, iterator, &[value])?;
+        self.delegated(host, &result).map(Some)
+    }
+
+    fn interrupted(&mut self, host: &mut H, with: Resume, frames: usize) -> Outcome<Exit> {
+        let reason = match self.interrupt(host, &with) {
+            Ok(Some(Exit::Yield(value) | Exit::Await(value))) => {
+                self.park();
+                return Ok(Exit::Yield(value));
+            }
+            Ok(Some(Exit::Return(value))) if matches!(with, Resume::Throw(_)) => {
+                self.stack.truncate(self.stack.len() - 2);
+                self.stack.push(value);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.pc += 1;
+                }
+                return self.run(host, frames);
+            }
+            Ok(_) => match with {
+                Resume::Throw(error) => error,
+                Resume::Return(_) | Resume::Next(_) => Value::Hole,
+            },
+            Err(error) => error,
+        };
+        self.unwind(reason, frames)?;
+        self.run(host, frames)
     }
 
     fn unwrap_step(&mut self, host: &mut H, result: &Value) -> Outcome<Option<Value>> {
@@ -1474,14 +1554,7 @@ impl<H: Host> Vm<H> {
                 }
                 self.run(host, frames)
             }
-            Resume::Throw(error) => match self.unwind(error, frames) {
-                Ok(()) => self.run(host, frames),
-                Err(error) => Err(error),
-            },
-            Resume::Return(_) => match self.unwind(Value::Hole, frames) {
-                Ok(()) => self.run(host, frames),
-                Err(error) => Err(error),
-            },
+            with => self.interrupted(host, with, frames),
         };
         let result = match (result, returning) {
             (Err(Value::Hole), Some(value)) => Ok(Exit::Return(value)),
@@ -2746,6 +2819,13 @@ impl<H: Host> Vm<H> {
                     let done = self.delete(host, obj, key)?;
                     self.stack.push(done.into());
                 }
+                Op::SetHome(depth) => {
+                    let height = self.stack.len();
+                    let (function, holder) = (&self.stack[height - 1], &self.stack[height - 1 - depth as usize]);
+                    if let (function @ Value::Object(_), Value::Object(home)) = (function.clone(), holder) {
+                        self.set_home(&function, *home);
+                    }
+                }
                 Op::DefineField(name) => {
                     let value = self.pop_held();
                     let key = proto.names[name as usize];
@@ -2758,7 +2838,6 @@ impl<H: Host> Vm<H> {
                             }
                             continue;
                         }
-                        self.set_home(&value, obj);
                         self.heap.define(obj, key, value, PLAIN);
                     }
                 }
@@ -2768,7 +2847,6 @@ impl<H: Host> Vm<H> {
                     let key = self.to_key(host, &key)?;
                     if let Some(Value::Object(obj)) = self.stack.last() {
                         let obj = *obj;
-                        self.set_home(&value, obj);
                         self.name_closure(&value, key);
                         self.heap.define(obj, key, value, PLAIN);
                     }
@@ -3271,22 +3349,17 @@ impl<H: Host> Vm<H> {
                 }
                 Op::YieldAll => {
                     save!();
-                    let _received = self.pop_held();
-                    let height = self.stack.len();
-                    let iterator = self.stack[height - 2].clone();
-                    let mut next = self.stack[height - 1].clone();
-                    let step = self.step(host, &iterator, &mut next)?;
-                    self.stack[height - 1] = next;
-                    match step {
-                        Some(value) => {
+                    let received = self.pop_held();
+                    match self.delegate(host, received)? {
+                        Exit::Return(value) => {
+                            self.stack.truncate(self.stack.len() - 2);
+                            self.stack.push(value);
+                        }
+                        Exit::Yield(value) | Exit::Await(value) => {
                             pc -= 1;
                             save!();
                             self.park();
                             return Ok(Exit::Yield(value));
-                        }
-                        None => {
-                            self.stack.truncate(height - 2);
-                            self.stack.push(Value::Undefined);
                         }
                     }
                 }

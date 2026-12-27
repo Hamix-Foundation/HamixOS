@@ -45,7 +45,10 @@ fn listen(
         }
         closed(events);
     };
-    std::thread::Builder::new().stack_size(LISTENER_STACK).spawn(listener).map(drop)
+    std::thread::Builder::new()
+        .stack_size(LISTENER_STACK)
+        .spawn(listener)
+        .map(drop)
 }
 
 fn is_superseded(event: &Event, next: Option<&Event>) -> bool {

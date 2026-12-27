@@ -3,15 +3,18 @@
 
 extern crate alloc;
 
+mod blend;
+mod changes;
 pub mod codec;
 mod item;
 mod paint;
 mod typeface;
 
-pub use hxdraw::{Color, Rect};
-pub use item::{Fill, FontStyle, Item, Layer, Scene, Stop, TextRun};
+pub use changes::changes;
+pub use hxdraw::{Color, Radii, Rect};
+pub use item::{Blend, Fill, FontStyle, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil};
 pub use paint::{Bitmap, Offsets, Painter, Picture, View};
-pub use typeface::{Typeface, Typefaces};
+pub use typeface::{Glyph, Sketch, Sketches, Stroke, Typeface, Typefaces};
 
 #[cfg(test)]
 mod tests;

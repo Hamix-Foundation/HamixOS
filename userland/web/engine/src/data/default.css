@@ -78,6 +78,7 @@ ruby { display: inline }
 rt { font-size: 50%; display: inline }
 wbr { display: inline }
 ::placeholder { color: #757575 }
+audio[controls] { display: inline-block }
 video[controls], audio[controls] { background-color: #111 }
 math { white-space: nowrap; font-style: normal; text-indent: 0 }
 math[display=block] { display: block; text-align: center; margin-block: 0.6em }

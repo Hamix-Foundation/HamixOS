@@ -9,13 +9,7 @@ pub struct Medium {
 }
 
 fn length(tokens: &[Token], medium: &Medium) -> Option<f32> {
-    let context = Context {
-        font_size: 16.0,
-        root_font_size: 16.0,
-        line_height: 20.0,
-        viewport: (medium.width, medium.height),
-        dark: medium.dark,
-    };
+    let context = Context::plain((medium.width, medium.height), medium.dark);
     let values = Parser::new(tokens).values(0)?;
     match values.as_slice() {
         [super::CssValue::Length(v, unit)] => match unit.as_str() {
@@ -52,11 +46,12 @@ fn keyword_feature(name: &str, value: &str, medium: &Medium) -> bool {
         "orientation" => (value == "landscape") == (medium.width >= medium.height),
         "hover" | "any-hover" => value == "hover",
         "pointer" | "any-pointer" => value == "fine",
-        "prefers-reduced-motion" => value == "reduce",
         "display-mode" => value == "browser",
         "scripting" => value == "enabled",
         "update" => value == "fast",
-        "prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data" => value == "no-preference",
+        "prefers-contrast" | "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-reduced-data" => {
+            value == "no-preference"
+        }
         "forced-colors" | "inverted-colors" => value == "none",
         _ => false,
     }
@@ -137,7 +132,7 @@ fn feature(tokens: &[Token], medium: &Medium) -> bool {
             Some(value) => value > 0.0,
             None => matches!(
                 name.as_str(),
-                "hover" | "any-hover" | "pointer" | "any-pointer" | "scripting" | "prefers-reduced-motion"
+                "hover" | "any-hover" | "pointer" | "any-pointer" | "scripting"
             ),
         });
     }

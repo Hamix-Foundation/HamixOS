@@ -105,16 +105,12 @@ impl Layouter<'_> {
             let (dx, dy) = self.relative_offset(id, w, Some(h));
             (at.x, at.y) = (at.x + dx, at.y + dy);
         }
-        at.x += style.translate_x.px + style.translate_x.percent * frame.width / 100.0;
-        at.y += style.translate_y.px + style.translate_y.percent * frame.height / 100.0;
         let shift = match style.display == Display::TableCell {
             true => frame.place.y,
             false => 0.0,
         };
         self.frame_mut(id).place = at;
-        let moved = style.position != Position::Static
-            || !style.translate_x.eq(&crate::css::Extent::ZERO)
-            || !style.translate_y.eq(&crate::css::Extent::ZERO);
+        let moved = style.position != Position::Static || style.is_transformed();
         let holder = if moved { id } else { holder };
         let inner = Point {
             x: at.x,

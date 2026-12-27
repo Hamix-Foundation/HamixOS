@@ -6,27 +6,31 @@ use crate::atom::{Atom, QuickMap};
 use crate::controls;
 use crate::css::{ContentPart, Display, ListStyle, Matcher, Pseudo, Style, TextTransform};
 use crate::dom::{Content, Document, Element, NodeId};
+use crate::motion::{Motions, Shown, Slot};
 use crate::resources::{Resources, chosen_source};
+use crate::svg::{Dresser, Looks};
 
 const MAX_DEPTH: usize = 500;
 const MAX_SPAN: u32 = 1000;
 const INFINITE_HEIGHT: f32 = 150.0;
 const FRAME_WIDTH: f32 = 300.0;
+const FRAME_HEIGHT: f32 = 150.0;
 
 pub type Styles = QuickMap<NodeId, Rc<Style>>;
 
 pub struct Tree {
     pub frames: Vec<Frame>,
     pub root: FrameId,
-    pub styles: Styles,
+    pub looks: Looks,
 }
 
 struct Builder<'a, 'm> {
     document: &'a Document,
     matcher: &'m mut Matcher<'a>,
     resources: &'a Resources,
+    motions: &'m mut Motions,
     frames: Vec<Frame>,
-    styles: Styles,
+    looks: Looks,
     counters: Vec<(Atom, i32, usize)>,
     quotes: usize,
     depth: usize,
@@ -89,7 +93,12 @@ fn text_style_of(style: &Style) -> Rc<Style> {
     })
 }
 
-pub fn build<'a>(document: &'a Document, matcher: &mut Matcher<'a>, resources: &'a Resources) -> Tree {
+pub fn build<'a>(
+    document: &'a Document,
+    matcher: &mut Matcher<'a>,
+    resources: &'a Resources,
+    motions: &mut Motions,
+) -> Tree {
     let style = Rc::new(Style {
         display: Display::Block,
         ..Style::initial()
@@ -98,8 +107,9 @@ pub fn build<'a>(document: &'a Document, matcher: &mut Matcher<'a>, resources: &
         document,
         matcher,
         resources,
+        motions,
         frames: vec![Frame::new(None, style.clone(), Kind::Block)],
-        styles: Styles::default(),
+        looks: Looks::default(),
         counters: Vec::new(),
         quotes: 0,
         depth: 0,
@@ -113,7 +123,7 @@ pub fn build<'a>(document: &'a Document, matcher: &mut Matcher<'a>, resources: &
     Tree {
         frames: builder.frames,
         root,
-        styles: builder.styles,
+        looks: builder.looks,
     }
 }
 
@@ -198,6 +208,11 @@ impl Builder<'_, '_> {
 
     fn pseudo(&mut self, node: NodeId, style: &Rc<Style>, pseudo: Pseudo) -> Option<FrameId> {
         let own = self.matcher.pseudo(node, style, pseudo)?;
+        let slot = match pseudo {
+            Pseudo::After => Slot::After,
+            _ => Slot::Before,
+        };
+        let own = self.motions.adjust(self.matcher, (node, slot), style, own).style;
         let content = own.content.clone()?;
         self.count(&own);
         let element = self.document.element(node)?;
@@ -219,6 +234,7 @@ impl Builder<'_, '_> {
         };
         let mut frame = Frame::new(Some(node), own, kind);
         frame.anonymous = true;
+        frame.slot = Some(slot);
         let id = self.add(frame);
         self.adopt(id, children);
         self.normalize(id);
@@ -283,11 +299,39 @@ impl Builder<'_, '_> {
                     height,
                 })
             }
-            "video" => Some(match element.get("poster") {
-                Some(poster) => self.image(&self.resources.resolve(poster)),
-                None => blank(FRAME_WIDTH, INFINITE_HEIGHT),
+            "video" => {
+                let reel = self.resources.reels.by_node.get(&node);
+                let size = reel.and_then(|r| r.size);
+                Some(match element.get("poster") {
+                    Some(poster) if reel.is_none_or(|r| !r.has_started) => self.image(&self.resources.resolve(poster)),
+                    _ => Replaced {
+                        source: Source::Film(node),
+                        width: Some(size.map_or(FRAME_WIDTH, |s| s.0)),
+                        height: Some(size.map_or(FRAME_HEIGHT, |s| s.1)),
+                    },
+                })
+            }
+            "audio" => Some(Replaced {
+                source: Source::Film(node),
+                width: Some(FRAME_WIDTH),
+                height: Some(crate::reels::BAR_HEIGHT),
             }),
-            "canvas" | "iframe" | "object" | "embed" => Some(blank(FRAME_WIDTH, INFINITE_HEIGHT)),
+            "iframe" => Some(Replaced {
+                source: Source::Window(node),
+                ..blank(FRAME_WIDTH, INFINITE_HEIGHT)
+            }),
+            "canvas" => {
+                let side = |name: &str, natural: f32| {
+                    let given = element.get(name).and_then(|v| v.trim().parse::<u32>().ok());
+                    Some(given.map_or(natural, |v| v as f32))
+                };
+                Some(Replaced {
+                    source: Source::Surface(node),
+                    width: side("width", FRAME_WIDTH),
+                    height: side("height", FRAME_HEIGHT),
+                })
+            }
+            "object" | "embed" => Some(blank(FRAME_WIDTH, INFINITE_HEIGHT)),
             _ => None,
         }
     }
@@ -335,19 +379,25 @@ impl Builder<'_, '_> {
 
     fn opened(&mut self, node: NodeId, element: &Element, parent: &Rc<Style>) -> Vec<FrameId> {
         let style = self.matcher.style(node, parent);
-        self.styles.insert(node, style.clone());
         if style.display == Display::None || self.depth > MAX_DEPTH {
+            self.looks.styles.insert(node, style);
             return Vec::new();
         }
+        let Shown { style, heir } = self.motions.adjust(self.matcher, (node, Slot::Own), parent, style);
+        self.looks.styles.insert(node, style.clone());
         self.depth += 1;
-        let result = self.styled(node, element, style);
+        let is_container = self.matcher.enter_container(node, &style);
+        let result = self.styled(node, element, style, &heir);
+        if is_container {
+            self.matcher.leave_container();
+        }
         self.depth -= 1;
         let depth = self.depth;
         self.counters.retain(|(_, _, level)| *level <= depth + 1);
         result
     }
 
-    fn styled(&mut self, node: NodeId, element: &Element, mut style: Rc<Style>) -> Vec<FrameId> {
+    fn styled(&mut self, node: NodeId, element: &Element, mut style: Rc<Style>, heir: &Rc<Style>) -> Vec<FrameId> {
         self.count(&style);
         match element.tag.as_str() {
             "ol" | "ul" | "menu" => {
@@ -368,9 +418,17 @@ impl Builder<'_, '_> {
             _ => {}
         }
         if style.display == Display::Contents {
-            return self.children(node, &style);
+            return self.children(node, heir);
         }
         if let Some(replaced) = self.replaced(node, element) {
+            if matches!(replaced.source, Source::Svg(_)) {
+                let mut dresser = Dresser {
+                    document: self.document,
+                    matcher: self.matcher,
+                    adjust: self.motions,
+                };
+                dresser.dress(node, heir, &mut self.looks);
+            }
             if matches!(style.display, Display::Inline) {
                 style = Rc::new(Style {
                     display: Display::InlineBlock,
@@ -399,7 +457,7 @@ impl Builder<'_, '_> {
                     false => vec![self.text_frame(None, alt, &style)],
                 }
             }
-            None => self.children(node, &style),
+            None => self.children(node, heir),
         };
         let is_inline = style.display == Display::Inline;
         let kind = if is_inline { Kind::Inline } else { Kind::Block };

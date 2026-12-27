@@ -61,6 +61,7 @@ pub enum Op {
     GetSuper,
     SetSuper,
     Delete,
+    SetHome(u32),
     DefineField(u32),
     DefineComputed,
     DefineAccessor(MemberKind),

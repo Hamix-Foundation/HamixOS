@@ -4,7 +4,7 @@ use crate::rect::Rect;
 
 const SAMPLES: i64 = 4;
 const SUBPIXEL: i64 = 2 * SAMPLES;
-const FULL: u32 = (SAMPLES * SAMPLES) as u32;
+const FULL: u32 = Shape::FULL;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Radii {
@@ -71,6 +71,8 @@ struct Corner {
 }
 
 impl Shape {
+    pub const FULL: u32 = (SAMPLES * SAMPLES) as u32;
+
     pub fn new(area: Rect, radii: Radii) -> Self {
         Self {
             area,
@@ -273,6 +275,37 @@ impl ImageMut<'_> {
                     partial => color_at(x, y).fade(partial * 255 / FULL),
                 };
                 *pixel = color.over(Color(*pixel)).0;
+            }
+        }
+    }
+
+    pub fn inner_shadow(&mut self, shape: Shape, blur: u32, color: Color, hole: Shape) {
+        if hole.area.is_empty() {
+            return self.fill_shape(shape, None, |_, _| color);
+        }
+        let edge = SoftEdge::new(hole, blur);
+        let clip = shape.area.intersect(&self.clip());
+        let (first, end) = (i64::from(clip.x), clip.right());
+        let calm = edge.inset.max(edge.blur);
+        let (left, right) = (i64::from(hole.area.x) + calm, hole.area.right() - calm);
+        let (top, bottom) = (i64::from(hole.area.y) + calm, hole.area.bottom() - calm);
+        for y in clip.y..clip.y + clip.height as i32 {
+            let Some(outer) = shape.solid_span(y) else {
+                continue;
+            };
+            let is_calm = left < right && (top..bottom).contains(&i64::from(y));
+            let skipped = match is_calm {
+                true => left.clamp(first, end)..right.clamp(first, end),
+                false => end..end,
+            };
+            let row = self.span(clip.x as u32, y as u32, clip.width as usize);
+            for x in (first..skipped.start).chain(skipped.end..end) {
+                let lit = 255 - edge.alpha(x, i64::from(y));
+                let alpha = lit * cover_at(&shape, outer, x as i32, y) / FULL;
+                if alpha != 0 {
+                    let pixel = &mut row[(x - first) as usize];
+                    *pixel = color.fade(alpha).over(Color(*pixel)).0;
+                }
             }
         }
     }

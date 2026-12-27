@@ -1,0 +1,17 @@
+[package]
+name = "nook-gpu"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hxgl = { path = "../gl" }
+hxweb-wire = { path = "../wire" }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+
+[profile.release]
+panic = "abort"
+strip = true

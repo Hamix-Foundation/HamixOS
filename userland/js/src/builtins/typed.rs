@@ -33,6 +33,38 @@ pub fn load(typed: &Typed, index: usize) -> Option<Value> {
     }))
 }
 
+pub fn find(typed: &Typed, wanted: &Value, from: usize, same: fn(&Value, &Value) -> bool) -> Option<usize> {
+    let Value::Number(number) = wanted else {
+        return None;
+    };
+    if matches!(typed.element, Element::U8 | Element::U8Clamped) {
+        let byte = (0.0..=255.0).contains(number).then_some(*number as u8)?;
+        if f64::from(byte) != *number {
+            return None;
+        }
+        let bytes = typed.bytes.borrow();
+        let taken = bytes.get(typed.offset + from..typed.offset + typed.length)?;
+        return taken.iter().position(|b| *b == byte).map(|i| i + from);
+    }
+    (from..typed.length).find(|i| load(typed, *i).is_some_and(|v| same(&v, wanted)))
+}
+
+pub fn flood(typed: &Typed, from: usize, to: usize, value: f64) {
+    let size = typed.element.size();
+    let (start, end) = (typed.offset + from * size, typed.offset + to * size);
+    if from >= to || to > typed.length {
+        return;
+    }
+    store(typed, from, value);
+    let mut bytes = typed.bytes.borrow_mut();
+    let mut done = start + size;
+    while done < end {
+        let next = (done - start).min(end - done);
+        bytes.copy_within(start..start + next, done);
+        done += next;
+    }
+}
+
 pub fn store(typed: &Typed, index: usize, value: f64) {
     if index >= typed.length {
         return;
@@ -119,6 +151,21 @@ fn make<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, element: Element) ->
         let buffer = source.object().unwrap_or(call.callee);
         return Ok(view(vm, proto, element, buffer, offset, length).into());
     }
+    if let Some(Kind::Typed(copied)) = vm.kind_of(&source) {
+        let copied = copied.clone();
+        let buffer = vm.buffer(vec![0; copied.length * size]);
+        let made = view(vm, proto, element, buffer, 0, copied.length);
+        if let Kind::Typed(target) = &vm.heap.get(made).kind
+            && !copy_alike(target, vm.kind_of(&source), 0)
+        {
+            for i in 0..copied.length {
+                if let Some(Value::Number(value)) = load(&copied, i) {
+                    store(target, i, value);
+                }
+            }
+        }
+        return Ok(made.into());
+    }
     let list = match &source {
         Value::Object(_) => {
             let mut list = Vec::new();
@@ -184,6 +231,27 @@ fn part<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, copies: bool) -> Out
     Ok(view(vm, proto, typed.element, buffer, 0, to - from).into())
 }
 
+fn copy_alike(target: &Typed, source: Option<&Kind>, from: usize) -> bool {
+    let Some(Kind::Typed(source)) = source else {
+        return false;
+    };
+    let is_same = matches!(target.element, Element::U8Clamped | Element::U8 | Element::I8)
+        && matches!(source.element, Element::U8Clamped | Element::U8)
+        || std::mem::discriminant(&target.element) == std::mem::discriminant(&source.element);
+    if !is_same || from.saturating_add(source.length) > target.length {
+        return false;
+    }
+    let size = target.element.size();
+    let taken = source.offset..source.offset + source.length * size;
+    let at = target.offset + from * size;
+    if Rc::ptr_eq(&target.bytes, &source.bytes) {
+        target.bytes.borrow_mut().copy_within(taken, at);
+    } else {
+        target.bytes.borrow_mut()[at..at + taken.len()].copy_from_slice(&source.bytes.borrow()[taken]);
+    }
+    true
+}
+
 pub fn install<H: Host>(vm: &mut Vm<H>) {
     let proto = vm.plain_proto();
     vm.protos.buffer = Some(proto);
@@ -197,10 +265,15 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         None,
     );
     vm.method(proto, "slice", 2, |vm, host, call| {
-        let bytes = vm.bytes_of(&call.this).unwrap_or_default();
-        let from = relative(vm.integer_arg(host, &call, 0)?, bytes.len());
-        let to = vm.end_arg(host, &call, 1, bytes.len())?.max(from);
-        Ok(vm.buffer(bytes[from..to].to_vec()).into())
+        let Some(Kind::Buffer(bytes)) = vm.kind_of(&call.this) else {
+            return vm.type_error("this is not an ArrayBuffer");
+        };
+        let bytes = bytes.clone();
+        let length = bytes.borrow().len();
+        let from = relative(vm.integer_arg(host, &call, 0)?, length);
+        let to = vm.end_arg(host, &call, 1, length)?.max(from);
+        let taken = bytes.borrow()[from..to].to_vec();
+        Ok(vm.buffer(taken).into())
     });
     let class = vm.class(
         "ArrayBuffer",
@@ -239,8 +312,11 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
     );
     vm.method(base, "set", 1, |vm, host, call| {
         let source = vm.arg(&call, 0);
-        let list = vm.list(host, &source)?;
         let from = vm.integer_arg(host, &call, 1)?;
+        if from >= 0.0 && copy_alike(&*this(vm, &call)?, vm.kind_of(&source), from as usize) {
+            return Ok(Value::Undefined);
+        }
+        let list = vm.list(host, &source)?;
         if from < 0.0 || from + list.len() as f64 > this(vm, &call)?.length as f64 {
             return vm.range_error("offset is out of bounds");
         }

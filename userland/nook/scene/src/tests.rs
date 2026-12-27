@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 
-use hxdraw::{Color, ImageMut, Rect};
+use hxdraw::{Color, ImageMut, Radii, Rect};
 
 use crate::codec::{Reader, Writer};
 use crate::{Fill, FontStyle, Item, Layer, Painter, Scene, TextRun, Typefaces, View};
@@ -15,7 +15,7 @@ const RED: Color = Color::rgb(255, 0, 0);
 fn solid(area: Rect, color: Color) -> Item {
     Item::Box {
         area,
-        radius: 0,
+        corners: Radii::default(),
         fill: Fill::Solid(color),
     }
 }
@@ -37,6 +37,7 @@ fn painted(scene: &Scene, scroll: i32) -> vec::Vec<u32> {
         faces: &faces,
         pictures: &BTreeMap::new(),
         offsets: &BTreeMap::new(),
+        sketches: &BTreeMap::new(),
     };
     let area = Rect::sized(20, 20);
     painter.paint(&mut image, scene, View { area, scroll });
@@ -74,7 +75,7 @@ fn a_scene_survives_the_wire() {
 
 #[test]
 fn unbalanced_scenes_are_refused() {
-    for items in [vec![Item::Pop], vec![Item::PushOpacity(9)]] {
+    for items in [vec![Item::Pop], vec![Item::PushClip(Rect::sized(1, 1))]] {
         let mut writer = Writer::default();
         scene(items).write(&mut writer);
         assert_eq!(Scene::read(&mut Reader::new(&writer.bytes)), None);

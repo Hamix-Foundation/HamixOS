@@ -1,7 +1,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec;
 
-use crate::{Command, Destination, Failure, Key, Modifiers, Reply, Report, Request, Url, encode_form};
+use crate::{Command, Destination, Failure, Key, Modifiers, Notice, Order, Reply, Report, Request, Url, encode_form};
 
 fn joined(base: &str, text: &str) -> String {
     Url::parse(base).unwrap().join(text).unwrap().to_string()
@@ -48,6 +48,34 @@ fn messages_survive_the_wire() {
         },
     };
     assert_eq!(Command::decode(&command.encode()), Some(command));
+}
+
+#[test]
+fn film_orders_and_notices_survive_the_trip() {
+    let fill = Order::Fill {
+        film: 3,
+        offset: 5 << 32 | 7,
+        total: 9 << 32,
+        bytes: vec![1, 2, 3],
+    };
+    assert_eq!(Order::decode(&fill.encode()), Some(fill));
+    let loaded = Notice::Loaded {
+        film: 3,
+        part: 1,
+        spans: vec![(0, 10), (20, 30)],
+    };
+    let command = Command::Film(loaded);
+    assert_eq!(Command::decode(&command.encode()), Some(command));
+    let frame = Notice::Frame {
+        film: 1,
+        width: 1,
+        height: 2,
+        opaque: true,
+        pixels: vec![1, 2],
+    };
+    let bytes = frame.encode();
+    assert_eq!(Notice::decode(&bytes), Some(frame));
+    assert_eq!(Notice::decode(&bytes[..bytes.len() - 4]), None);
 }
 
 #[test]

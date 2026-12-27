@@ -1,0 +1,20 @@
+[package]
+name = "nook-window"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxdraw = { path = "../../userland/draw" }
+hxfetch = { path = "../../userland/web/fetch" }
+hxkeymap = { path = "../../userland/keymap" }
+hxtls = { path = "../../userland/tls" }
+hxwayland-wire = { path = "../../userland/servers/wayland/wire" }
+hxweb = { path = "../../userland/web/engine" }
+hxweb-wire = { path = "../../userland/web/wire" }
+nook-browser-core = { path = "../../userland/nook/apps/browser/core" }
+nook-scene = { path = "../../userland/nook/scene" }
+
+[lints]
+workspace = true

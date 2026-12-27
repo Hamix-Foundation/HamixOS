@@ -90,6 +90,7 @@ struct Flow {
     pieces: Rc<Pieces>,
     left: f32,
     width: f32,
+    wrap: f32,
     origin: (f32, f32),
     y: f32,
     cursor: f32,
@@ -328,8 +329,40 @@ impl Layouter<'_> {
     pub(super) fn inline_flow(
         &mut self,
         id: FrameId,
-        (left, top): (f32, f32),
+        place: (f32, f32),
         width: f32,
+        origin: (f32, f32),
+        basis: Option<f32>,
+    ) -> f32 {
+        const MAX_BALANCED: usize = 8;
+        const STEPS: usize = 7;
+        let height = self.wrapped_flow(id, place, (width, width), origin, basis);
+        let count = self.frame(id).lines.len();
+        let is_plain = |p: &Piece| !matches!(p, Piece::Out(_));
+        let is_balanced = self.frame(id).style.balanced
+            && (2..=MAX_BALANCED).contains(&count)
+            && self.floats().is_empty()
+            && self.pieces(id).list.iter().all(is_plain);
+        if !is_balanced {
+            return height;
+        }
+        let (mut low, mut high) = (width / count as f32, width);
+        for _ in 0..STEPS {
+            let middle = (low + high) / 2.0;
+            self.wrapped_flow(id, place, (width, middle), origin, basis);
+            match self.frame(id).lines.len() > count {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        self.wrapped_flow(id, place, (width, high), origin, basis)
+    }
+
+    fn wrapped_flow(
+        &mut self,
+        id: FrameId,
+        (left, top): (f32, f32),
+        (width, wrap): (f32, f32),
         origin: (f32, f32),
         basis: Option<f32>,
     ) -> f32 {
@@ -345,6 +378,7 @@ impl Layouter<'_> {
             pieces: pieces.clone(),
             left,
             width,
+            wrap,
             origin,
             y: top,
             cursor: indent,
@@ -512,7 +546,7 @@ impl Layouter<'_> {
             });
         let needed = width - trailing;
         let (l, r) = self.limits(flow, flow.y);
-        if flow.solid && flow.cursor + needed > r - l + SLACK && needed > 0.0 {
+        if flow.solid && flow.cursor + needed > (r - l).min(flow.wrap) + SLACK && needed > 0.0 {
             self.finish_line(flow, false);
         }
         if !flow.solid {
@@ -633,8 +667,7 @@ impl Layouter<'_> {
     }
 
     pub(super) fn text_metrics(&self, style: &Style) -> (f32, f32) {
-        let face = self.fonts.face(font_style(style));
-        (face.ascent(style.font_size), face.descent(style.font_size))
+        self.fonts.metrics(font_style(style), style.font_size)
     }
 
     fn leaded(&self, style: &Style) -> Metrics {

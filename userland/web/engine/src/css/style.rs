@@ -1,5 +1,8 @@
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
+
+use nook_scene::Matrix;
 
 use super::color::Rgba;
 use super::token::Token;
@@ -58,7 +61,7 @@ impl Size {
 
 macro_rules! keywords {
     ($name:ident, $default:ident; $($variant:ident $text:literal),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum $name {
             $($variant),*
         }
@@ -140,11 +143,300 @@ pub enum LineHeight {
     Px(f32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    ClosestSide,
+    ClosestCorner,
+    FarthestSide,
+    FarthestCorner,
+    Exact(Extent, Extent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientForm {
+    Linear(f32),
+    Radial {
+        circle: bool,
+        reach: Reach,
+        at: (Extent, Extent),
+    },
+    Conic {
+        from: f32,
+        at: (Extent, Extent),
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
-    pub angle: f32,
-    pub radial: bool,
+    pub form: GradientForm,
+    pub repeats: bool,
     pub stops: Vec<(Option<Extent>, Option<Rgba>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub images: Vec<Image>,
+    pub x: Vec<Extent>,
+    pub y: Vec<Extent>,
+    pub size: Vec<BackgroundSize>,
+    pub repeat: Vec<Repeat>,
+    pub clips_text: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backing<'a> {
+    pub image: &'a Image,
+    pub x: Extent,
+    pub y: Extent,
+    pub size: BackgroundSize,
+    pub repeat: Repeat,
+}
+
+impl Backdrop {
+    pub fn layers(&self) -> impl DoubleEndedIterator<Item = Backing<'_>> + ExactSizeIterator {
+        fn at<T: Copy + Default>(list: &[T], i: usize) -> T {
+            match list.is_empty() {
+                true => T::default(),
+                false => list[i % list.len()],
+            }
+        }
+        self.images.iter().enumerate().map(|(i, image)| Backing {
+            image,
+            x: at(&self.x, i),
+            y: at(&self.y, i),
+            size: at(&self.size, i),
+            repeat: at(&self.repeat, i),
+        })
+    }
+
+    pub fn urls(&self) -> impl Iterator<Item = &Rc<str>> {
+        self.images.iter().filter_map(|i| match i {
+            Image::Url(url) => Some(url),
+            Image::Gradient(_) => None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Operation {
+    Shift(Extent, Extent),
+    Scale(f32, f32),
+    Turn(f32),
+    Flip(f32, f32),
+    Skew(f32, f32),
+    Matrix([f32; 6]),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transform {
+    pub shift: (Extent, Extent),
+    pub turn: f32,
+    pub scale: (f32, f32),
+    pub operations: Vec<Operation>,
+    pub origin: (Extent, Extent),
+}
+
+const MIDDLE: Extent = Extent { px: 0.0, percent: 50.0 };
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            shift: (Extent::ZERO, Extent::ZERO),
+            turn: 0.0,
+            scale: (1.0, 1.0),
+            operations: Vec::new(),
+            origin: (MIDDLE, MIDDLE),
+        }
+    }
+}
+
+thread_local! {
+    static FROM_CORNER: Rc<Transform> = Rc::new(Transform {
+        origin: (Extent::ZERO, Extent::ZERO),
+        ..Transform::default()
+    });
+}
+
+impl Transform {
+    pub fn from_corner() -> Rc<Self> {
+        FROM_CORNER.with(Rc::clone)
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.operations.is_empty()
+            && self.shift == (Extent::ZERO, Extent::ZERO)
+            && self.turn == 0.0
+            && self.scale == (1.0, 1.0)
+    }
+}
+
+pub fn transform_matrix(transform: &Transform, (width, height): (f32, f32)) -> Matrix {
+    let origin = (transform.origin.0.of(width), transform.origin.1.of(height));
+    let turned = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Matrix([cos, sin, -sin, cos, 0.0, 0.0])
+    };
+    let shift = (transform.shift.0.of(width), transform.shift.1.of(height));
+    let mut all = Matrix::shift(origin.0 + shift.0, origin.1 + shift.1);
+    if transform.turn != 0.0 {
+        all = all.then(turned(transform.turn));
+    }
+    all = all.then(Matrix([transform.scale.0, 0.0, 0.0, transform.scale.1, 0.0, 0.0]));
+    for operation in &transform.operations {
+        all = all.then(match *operation {
+            Operation::Shift(x, y) => Matrix::shift(x.of(width), y.of(height)),
+            Operation::Scale(x, y) => Matrix([x, 0.0, 0.0, y, 0.0, 0.0]),
+            Operation::Turn(degrees) => turned(degrees),
+            Operation::Flip(x, y) => Matrix([y.to_radians().cos(), 0.0, 0.0, x.to_radians().cos(), 0.0, 0.0]),
+            Operation::Skew(x, y) => Matrix([1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0]),
+            Operation::Matrix(own) => Matrix(own),
+        });
+    }
+    all.then(Matrix::shift(-origin.0, -origin.1))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ease {
+    Linear,
+    Curve([f32; 4]),
+    Steps(u32, bool),
+}
+
+impl Ease {
+    pub fn at(&self, t: f32) -> f32 {
+        match *self {
+            Self::Linear => t,
+            Self::Steps(count, at_start) => {
+                let step = (t * count as f32).floor() + f32::from(u8::from(at_start));
+                (step / count as f32).clamp(0.0, 1.0)
+            }
+            Self::Curve([x1, y1, x2, y2]) => {
+                if t <= 0.0 || t >= 1.0 {
+                    return t.clamp(0.0, 1.0);
+                }
+                let along = |a: f32, b: f32, u: f32| {
+                    let v = 1.0 - u;
+                    3.0 * v * v * u * a + 3.0 * v * u * u * b + u * u * u
+                };
+                let (mut low, mut high) = (0.0f32, 1.0f32);
+                for _ in 0..18 {
+                    let middle = (low + high) / 2.0;
+                    match along(x1, x2, middle) < t {
+                        true => low = middle,
+                        false => high = middle,
+                    }
+                }
+                along(y1, y2, (low + high) / 2.0)
+            }
+        }
+    }
+
+    pub const EASE: Self = Self::Curve([0.25, 0.1, 0.25, 1.0]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Moved {
+    All,
+    Nothing,
+    Only(super::Property),
+    Several(Rc<[super::Property]>),
+}
+
+impl Moved {
+    pub fn covers(&self, property: super::Property) -> bool {
+        match self {
+            Self::All => true,
+            Self::Nothing => false,
+            Self::Only(only) => *only == property,
+            Self::Several(list) => list.contains(&property),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Motion {
+    pub moved: Vec<Moved>,
+    pub durations: Vec<f32>,
+    pub delays: Vec<f32>,
+    pub eases: Vec<Ease>,
+    pub names: Vec<Atom>,
+    pub lengths: Vec<f32>,
+    pub waits: Vec<f32>,
+    pub curves: Vec<Ease>,
+    pub counts: Vec<f32>,
+    pub directions: Vec<(bool, bool)>,
+    pub fills: Vec<(bool, bool)>,
+    pub paused: Vec<bool>,
+    pub is_scrolled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ink {
+    None,
+    Current,
+    Solid(Rgba),
+    Server(Rc<str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineEnd {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub fill: Ink,
+    pub stroke: Ink,
+    pub width: f32,
+    pub fill_opacity: f32,
+    pub stroke_opacity: f32,
+    pub even_odd: bool,
+    pub cap: LineEnd,
+    pub join: LineJoin,
+    pub dashes: Vec<f32>,
+    pub dash_offset: f32,
+    pub anchor: f32,
+    pub keeps_width: bool,
+    pub stop: Ink,
+    pub stop_opacity: f32,
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self {
+            fill: Ink::Solid(Rgba::BLACK),
+            stroke: Ink::None,
+            width: 1.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            even_odd: false,
+            cap: LineEnd::Butt,
+            join: LineJoin::Miter,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            anchor: 0.0,
+            keeps_width: false,
+            stop: Ink::Solid(Rgba::BLACK),
+            stop_opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub width: f32,
+    pub style: LineStyle,
+    pub color: Option<Rgba>,
+    pub offset: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,7 +505,35 @@ pub enum ContentPart {
     Quote(bool),
 }
 
-pub type Variables = HashMap<Atom, Rc<[Token]>>;
+#[derive(Clone, Debug, Default)]
+pub struct Variables(HashMap<Atom, Rc<[Token]>>);
+
+impl Deref for Variables {
+    type Target = HashMap<Atom, Rc<[Token]>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Variables {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl PartialEq for Variables {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Rc<[Token]>, b: &Rc<[Token]>| Rc::ptr_eq(a, b) || a == b;
+        self.0.len() == other.0.len() && self.0.iter().all(|(n, v)| other.0.get(n).is_some_and(|o| same(v, o)))
+    }
+}
+
+impl Eq for Variables {}
+impl Eq for Backdrop {}
+impl Eq for Transform {}
+impl Eq for Motion {}
+impl Eq for Drawing {}
 pub type Counters = Rc<[(Atom, i32)]>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,19 +585,15 @@ pub struct Style {
     pub z_index: Option<i32>,
     pub color: Rgba,
     pub background_color: Rgba,
-    pub background_image: Rc<[Image]>,
-    pub background_position_x: Extent,
-    pub background_position_y: Extent,
-    pub background_size: BackgroundSize,
-    pub background_repeat: Repeat,
-    pub mask_image: Option<Rc<str>>,
-    pub mask_size: BackgroundSize,
-    pub mask_position_x: Extent,
-    pub mask_position_y: Extent,
+    pub background: Rc<Backdrop>,
+    pub mask: Rc<Backdrop>,
     pub font_size: f32,
     pub font_weight: u16,
     pub italic: bool,
     pub mono: bool,
+    pub stretch: f32,
+    pub families: Rc<[Atom]>,
+    pub face: u32,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
     pub word_spacing: f32,
@@ -285,6 +601,10 @@ pub struct Style {
     pub underline: bool,
     pub strike: bool,
     pub decoration_color: Option<Rgba>,
+    pub decoration_thickness: Option<f32>,
+    pub underline_offset: Option<f32>,
+    pub text_shadow: Rc<[Shadow]>,
+    pub balanced: bool,
     pub text_transform: TextTransform,
     pub text_indent: Extent,
     pub ellipsis: bool,
@@ -331,16 +651,22 @@ pub struct Style {
     pub counter_reset: Counters,
     pub counter_increment: Counters,
     pub shadow: Rc<[Shadow]>,
-    pub translate_x: Extent,
-    pub translate_y: Extent,
+    pub outline: Outline,
+    pub transform: Rc<Transform>,
+    pub motion: Rc<Motion>,
+    pub blur: f32,
+    pub is_container: bool,
+    pub zoom: f32,
     pub clipped: bool,
     pub aspect_ratio: Option<f32>,
     pub object_fit: ObjectFit,
+    pub object_place: (Extent, Extent),
     pub pointer: bool,
     pub inert: bool,
-    pub fill: Option<Rgba>,
+    pub drawing: Rc<Drawing>,
     pub accent: Option<Rgba>,
     pub bare: bool,
+    pub isolated: bool,
 }
 
 const FLEXIBLE: Track = Track {
@@ -348,8 +674,16 @@ const FLEXIBLE: Track = Track {
     max: Breadth::Auto,
 };
 
+thread_local! {
+    static INITIAL: Style = Style::first();
+}
+
 impl Style {
     pub fn initial() -> Self {
+        INITIAL.with(Self::clone)
+    }
+
+    fn first() -> Self {
         Self {
             variables: Rc::default(),
             display: Display::Inline,
@@ -398,19 +732,15 @@ impl Style {
             z_index: None,
             color: Rgba::BLACK,
             background_color: Rgba::CLEAR,
-            background_image: Rc::new([]),
-            background_position_x: Extent::ZERO,
-            background_position_y: Extent::ZERO,
-            background_size: BackgroundSize::Auto,
-            background_repeat: Repeat::Both,
-            mask_image: None,
-            mask_size: BackgroundSize::Auto,
-            mask_position_x: Extent::ZERO,
-            mask_position_y: Extent::ZERO,
+            background: Rc::default(),
+            mask: Rc::default(),
             font_size: 16.0,
             font_weight: 400,
             italic: false,
             mono: false,
+            stretch: 100.0,
+            families: Rc::new([]),
+            face: 0,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -418,6 +748,10 @@ impl Style {
             underline: false,
             strike: false,
             decoration_color: None,
+            decoration_thickness: None,
+            underline_offset: None,
+            text_shadow: Rc::new([]),
+            balanced: false,
             text_transform: TextTransform::None,
             text_indent: Extent::ZERO,
             ellipsis: false,
@@ -464,16 +798,27 @@ impl Style {
             counter_reset: Rc::new([]),
             counter_increment: Rc::new([]),
             shadow: Rc::new([]),
-            translate_x: Extent::ZERO,
-            translate_y: Extent::ZERO,
+            outline: Outline {
+                width: 3.0,
+                style: LineStyle::None,
+                color: None,
+                offset: 0.0,
+            },
+            transform: Rc::default(),
+            motion: Rc::default(),
+            blur: 0.0,
+            is_container: false,
+            zoom: 1.0,
             clipped: false,
             aspect_ratio: None,
             object_fit: ObjectFit::Fill,
+            object_place: (MIDDLE, MIDDLE),
             pointer: false,
             inert: false,
-            fill: None,
+            drawing: Rc::default(),
             accent: None,
             bare: false,
+            isolated: false,
         }
     }
 
@@ -486,11 +831,17 @@ impl Style {
             font_weight: parent.font_weight,
             italic: parent.italic,
             mono: parent.mono,
+            stretch: parent.stretch,
+            families: parent.families.clone(),
+            face: parent.face,
             line_height: parent.line_height,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_align: parent.text_align,
             text_transform: parent.text_transform,
+            underline_offset: parent.underline_offset,
+            text_shadow: parent.text_shadow.clone(),
+            balanced: parent.balanced,
             text_indent: parent.text_indent,
             white_space: parent.white_space,
             break_words: parent.break_words,
@@ -504,7 +855,8 @@ impl Style {
             caption_side: parent.caption_side,
             pointer: parent.pointer,
             inert: parent.inert,
-            fill: parent.fill,
+            drawing: parent.drawing.clone(),
+            zoom: parent.zoom,
             accent: parent.accent,
             ..Self::initial()
         }
@@ -544,6 +896,10 @@ impl Style {
 
     pub fn wraps(&self) -> bool {
         !matches!(self.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+    }
+
+    pub fn is_transformed(&self) -> bool {
+        !self.transform.is_still()
     }
 
     pub fn clips(&self) -> bool {

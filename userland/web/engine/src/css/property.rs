@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
 use super::color::{Rgba, resolve};
-use super::longhand::Property;
+use super::longhand::{Property, edit};
 use super::style::*;
 use super::token::{Token, tokenize};
-use super::value::{Context, CssValue, Measure, parse_values, to_px};
+use super::value::{Context, CssValue, Math, Measure, is_length_unit, parse_values, to_px};
 use crate::atom::Atom;
 
 const MAX_REPEAT: usize = 200;
@@ -40,7 +40,7 @@ pub struct Declaration {
 }
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
-const INHERITED: [Property; 27] = [
+const INHERITED: [Property; 43] = [
     Property::Visibility,
     Property::Color,
     Property::FontSize,
@@ -67,7 +67,23 @@ const INHERITED: [Property; 27] = [
     Property::PointerEvents,
     Property::Fill,
     Property::AccentColor,
-    Property::TextDecorationColor,
+    Property::TextUnderlineOffset,
+    Property::FontStretch,
+    Property::TextShadow,
+    Property::TextWrap,
+    Property::Stroke,
+    Property::StrokeWidth,
+    Property::FillOpacity,
+    Property::StrokeOpacity,
+    Property::FillRule,
+    Property::StrokeLinecap,
+    Property::StrokeLinejoin,
+    Property::StrokeDasharray,
+    Property::StrokeDashoffset,
+    Property::TextAnchor,
+    Property::StopColor,
+    Property::StopOpacity,
+    Property::Zoom,
 ];
 
 fn alias(name: &str) -> String {
@@ -95,6 +111,9 @@ fn alias(name: &str) -> String {
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
         "line-clamp" => "-webkit-line-clamp",
+        "text-fill-color" => "color",
+        "text-wrap-style" => "text-wrap",
+        "container" => "container-type",
         name => {
             return name
                 .replace("inline-start", "left")
@@ -150,7 +169,9 @@ fn is_shorthand(name: &str) -> bool {
             | "place-content"
             | "place-self"
             | "columns"
-            | "translate"
+            | "outline"
+            | "transition"
+            | "animation"
             | "clip-path"
     )
 }
@@ -235,13 +256,7 @@ pub fn parse_declaration(name: &str, tokens: &[Token], out: &mut Vec<Declaration
 pub fn is_supported(name: &str, tokens: &[Token]) -> bool {
     let mut parsed = Vec::new();
     parse_declaration(name, tokens, &mut parsed);
-    let context = Context {
-        font_size: 16.0,
-        root_font_size: 16.0,
-        line_height: 20.0,
-        viewport: (1000.0, 800.0),
-        dark: false,
-    };
+    let context = Context::plain((1000.0, 800.0), false);
     let parent = Style::initial();
     parsed.iter().all(|d| match (&d.target, &d.given) {
         (Target::Longhand(property), Given::Values(values)) => {
@@ -346,46 +361,46 @@ fn is_image(value: &CssValue) -> bool {
     }
 }
 
+fn listed(layers: Vec<Vec<CssValue>>) -> Vec<CssValue> {
+    layers.join(&CssValue::Comma)
+}
+
 fn background(values: &[CssValue], mask: bool) -> Option<Expanded> {
     let mut color = CssValue::Color(Rgba::CLEAR);
-    let mut images: Vec<CssValue> = Vec::new();
-    let mut first: Option<[Vec<CssValue>; 3]> = None;
+    let mut clip = word("border-box");
+    let mut parts: [Vec<Vec<CssValue>>; 5] = Default::default();
     for layer in values.split(|v| *v == CssValue::Comma) {
-        let (mut position, mut size, mut repeat) = (Vec::new(), Vec::new(), vec![word("repeat")]);
+        let (mut position, mut size, mut repeat) = (Vec::new(), Vec::new(), Vec::new());
+        let mut image = word("none");
         let mut after_slash = false;
         for value in layer {
             match value {
                 CssValue::Slash => after_slash = true,
-                value if is_image(value) => {
-                    if !images.is_empty() {
-                        images.push(CssValue::Comma);
-                    }
-                    images.push(value.clone());
-                }
-                CssValue::Keyword(k) if Repeat::named(k).is_some() => repeat = vec![value.clone()],
+                value if is_image(value) => image = value.clone(),
+                CssValue::Keyword(k) if Repeat::named(k).is_some() => repeat.push(value.clone()),
                 CssValue::Keyword(k) if after_slash && matches!(k.as_str(), "auto" | "cover" | "contain") => {
                     size.push(value.clone());
                 }
+                CssValue::Keyword(k) if *k == "text" => clip = value.clone(),
                 value if after_slash && is_position(value) && size.len() < 2 => size.push(value.clone()),
                 value if is_position(value) => position.push(value.clone()),
                 value if !mask && is_color(value) => color = value.clone(),
                 _ => {}
             }
         }
-        if first.is_none() {
-            first = Some([position, size, repeat]);
-        }
+        let [x, y] = position_pair(&position)?;
+        let or = |list: Vec<CssValue>, default: &str| if list.is_empty() { vec![word(default)] } else { list };
+        let layer = [vec![image], x, y, or(size, "auto"), or(repeat, "repeat")];
+        parts.iter_mut().zip(layer).for_each(|(all, own)| all.push(own));
     }
-    let [position, size, repeat] = first?;
-    let [x, y] = position_pair(&position)?;
-    let images = if images.is_empty() { vec![word("none")] } else { images };
-    let size = if size.is_empty() { vec![word("auto")] } else { size };
+    let [images, x, y, size, repeat] = parts.map(listed);
     Some(match mask {
         true => vec![
             (Property::MaskImage, images),
             (Property::MaskPositionX, x),
             (Property::MaskPositionY, y),
             (Property::MaskSize, size),
+            (Property::MaskRepeat, repeat),
         ],
         false => vec![
             (Property::BackgroundColor, vec![color]),
@@ -394,8 +409,121 @@ fn background(values: &[CssValue], mask: bool) -> Option<Expanded> {
             (Property::BackgroundPositionY, y),
             (Property::BackgroundSize, size),
             (Property::BackgroundRepeat, repeat),
+            (Property::BackgroundClip, vec![clip]),
         ],
     })
+}
+
+fn is_time(value: &CssValue) -> bool {
+    fn measured(math: &Math) -> bool {
+        match math {
+            Math::Length(_, unit) => matches!(unit.as_str(), "s" | "ms"),
+            Math::Sum(items) | Math::Product(items) => items.iter().any(|(_, m)| measured(m)),
+            Math::Min(items) | Math::Max(items) => items.iter().any(measured),
+            Math::Clamp(parts) => parts.iter().any(measured),
+            _ => false,
+        }
+    }
+    match value {
+        CssValue::Length(_, unit) => matches!(unit.as_str(), "s" | "ms"),
+        CssValue::Math(math) => measured(math),
+        _ => false,
+    }
+}
+
+fn is_ease(value: &CssValue) -> bool {
+    match value {
+        CssValue::Keyword(k) => matches!(
+            k.as_str(),
+            "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end"
+        ),
+        CssValue::Function(name, _) => matches!(name.as_str(), "cubic-bezier" | "steps" | "linear"),
+        _ => false,
+    }
+}
+
+fn transition(values: &[CssValue]) -> Option<Expanded> {
+    let mut parts: [Vec<Vec<CssValue>>; 4] = Default::default();
+    for layer in values.split(|v| *v == CssValue::Comma) {
+        let zero = CssValue::Length(0.0, Atom::new("s"));
+        let (mut name, mut ease, mut times) = (word("all"), word("ease"), Vec::new());
+        for value in layer {
+            match value {
+                value if is_time(value) => times.push(value.clone()),
+                value if is_ease(value) => ease = value.clone(),
+                CssValue::Keyword(k) if !matches!(k.as_str(), "allow-discrete" | "normal") => name = value.clone(),
+                _ => {}
+            }
+        }
+        let time = |i: usize| times.get(i).unwrap_or(&zero).clone();
+        let layer = [name, time(0), ease, time(1)];
+        parts.iter_mut().zip(layer).for_each(|(all, own)| all.push(vec![own]));
+    }
+    let names = [
+        Property::TransitionProperty,
+        Property::TransitionDuration,
+        Property::TransitionTimingFunction,
+        Property::TransitionDelay,
+    ];
+    Some(names.into_iter().zip(parts.map(listed)).collect())
+}
+
+fn animation(values: &[CssValue]) -> Option<Expanded> {
+    let mut parts: [Vec<Vec<CssValue>>; 8] = Default::default();
+    for layer in values.split(|v| *v == CssValue::Comma) {
+        let zero = CssValue::Length(0.0, Atom::new("s"));
+        let (mut name, mut ease, mut times) = (word("none"), word("ease"), Vec::new());
+        let (mut count, mut direction) = (CssValue::Number(1.0), word("normal"));
+        let (mut fill, mut state) = (word("none"), word("running"));
+        for value in layer {
+            match value {
+                value if is_time(value) => times.push(value.clone()),
+                value if is_ease(value) => ease = value.clone(),
+                CssValue::Number(_) => count = value.clone(),
+                CssValue::Keyword(k) => match k.as_str() {
+                    "infinite" => count = value.clone(),
+                    "normal" | "reverse" | "alternate" | "alternate-reverse" => direction = value.clone(),
+                    "forwards" | "backwards" | "both" => fill = value.clone(),
+                    "running" | "paused" => state = value.clone(),
+                    _ => name = value.clone(),
+                },
+                CssValue::Text(text) => name = word(text),
+                _ => {}
+            }
+        }
+        let time = |i: usize| times.get(i).unwrap_or(&zero).clone();
+        let layer = [name, time(0), ease, time(1), count, direction, fill, state];
+        parts.iter_mut().zip(layer).for_each(|(all, own)| all.push(vec![own]));
+    }
+    let names = [
+        Property::AnimationName,
+        Property::AnimationDuration,
+        Property::AnimationTimingFunction,
+        Property::AnimationDelay,
+        Property::AnimationIterationCount,
+        Property::AnimationDirection,
+        Property::AnimationFillMode,
+        Property::AnimationPlayState,
+    ];
+    Some(names.into_iter().zip(parts.map(listed)).collect())
+}
+
+fn outline(values: &[CssValue]) -> Option<Expanded> {
+    let sides = border_sides(
+        &values
+            .iter()
+            .filter(|v| !matches!(v, CssValue::Keyword(k) if *k == "auto"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        &["top"],
+    )?;
+    let is_auto = values.iter().any(|v| matches!(v, CssValue::Keyword(k) if *k == "auto"));
+    let names = [Property::OutlineWidth, Property::OutlineStyle, Property::OutlineColor];
+    let mut out: Expanded = names.into_iter().zip(sides.into_iter().map(|(_, v)| v)).collect();
+    if is_auto {
+        out[1].1 = vec![word("solid")];
+    }
+    Some(out)
 }
 
 fn font(values: &[CssValue]) -> Option<Expanded> {
@@ -548,8 +676,14 @@ pub fn expand(name: &str, values: &[CssValue]) -> Option<Expanded> {
         }
         "background" => background(values, false),
         "mask" => background(values, true),
+        "transition" => transition(values),
+        "animation" => animation(values),
+        "outline" => outline(values),
         "background-position" | "mask-position" => {
-            let [x, y] = position_pair(values.split(|v| *v == CssValue::Comma).next()?)?;
+            let pairs = values.split(|v| *v == CssValue::Comma).map(position_pair);
+            let pairs = pairs.collect::<Option<Vec<_>>>()?;
+            let x = listed(pairs.iter().map(|[x, _]| x.clone()).collect());
+            let y = listed(pairs.iter().map(|[_, y]| y.clone()).collect());
             Some(vec![
                 (named(&format!("{name}-x"))?, x),
                 (named(&format!("{name}-y"))?, y),
@@ -592,9 +726,20 @@ pub fn expand(name: &str, values: &[CssValue]) -> Option<Expanded> {
         "overflow" => pair(values, "overflow-x", "overflow-y"),
         "text-decoration" => {
             let color = values.iter().find(|v| is_color(v)).cloned();
-            let mut out = vec![(Property::TextDecorationLine, values.to_vec())];
-            out.extend(color.map(|c| (Property::TextDecorationColor, vec![c])));
-            Some(out)
+            let is_length =
+                |v: &&CssValue| matches!(v, CssValue::Length(..) | CssValue::Percent(_) | CssValue::Math(_));
+            let thickness = values.iter().find(is_length).cloned();
+            Some(vec![
+                (Property::TextDecorationLine, values.to_vec()),
+                (
+                    Property::TextDecorationColor,
+                    vec![color.unwrap_or_else(|| word("currentcolor"))],
+                ),
+                (
+                    Property::TextDecorationThickness,
+                    vec![thickness.unwrap_or_else(|| word("auto"))],
+                ),
+            ])
         }
         "place-items" => pair(values, "align-items", "justify-items"),
         "place-content" => pair(values, "align-content", "justify-content"),
@@ -606,16 +751,6 @@ pub fn expand(name: &str, values: &[CssValue]) -> Option<Expanded> {
                 v => Some((Property::ColumnWidth, vec![v.clone()])),
             })
             .collect(),
-        "translate" => Some(vec![(
-            Property::Transform,
-            vec![CssValue::Function(
-                Atom::new("translate"),
-                match values {
-                    [x, y, ..] => [x.clone(), CssValue::Comma, y.clone()].into(),
-                    values => values.into(),
-                },
-            )],
-        )]),
         "clip-path" => list(Property::Clip),
         _ => None,
     }
@@ -677,6 +812,29 @@ pub fn resolve_variables(tokens: &[Token], variables: &Variables) -> Option<Vec<
 impl Declaration {
     pub fn is_custom(&self) -> bool {
         matches!(self.target, Target::Custom(_))
+    }
+
+    pub fn touch(&self, style: &Style, out: &mut Vec<Property>) {
+        let mut add = |property| {
+            if !out.contains(&property) {
+                out.push(property);
+            }
+        };
+        match (&self.target, &self.given) {
+            (Target::Longhand(property), _) => add(*property),
+            (Target::Shorthand(name), Given::Tokens(tokens)) => {
+                let mut parsed = Vec::new();
+                if let Some(tokens) = resolve_variables(tokens, &style.variables) {
+                    parse_declaration(name, &tokens, &mut parsed);
+                }
+                parsed.iter().for_each(|d| d.touch(style, out));
+            }
+            (Target::Shorthand(name), _) => {
+                let parts = expand(name, &[word("none")]).unwrap_or_default();
+                parts.into_iter().for_each(|(p, _)| add(p));
+            }
+            (Target::Custom(_), _) => {}
+        }
     }
 
     pub fn is_font(&self) -> bool {
@@ -743,7 +901,7 @@ fn apply_wide(property: Property, wide: Wide, style: &mut Style, parent: &Style)
 fn measure(value: &CssValue, c: &Context) -> Option<Measure> {
     let mut out = Measure::default();
     match value {
-        CssValue::Length(v, unit) => out.px = to_px(*v, unit, c)?,
+        CssValue::Length(v, unit) if is_length_unit(unit) => out.px = to_px(*v, unit, c)?,
         CssValue::Percent(p) => out.percent = *p,
         CssValue::Number(n) => out.number = *n,
         CssValue::Math(math) => out = math.evaluate(c)?,
@@ -811,14 +969,29 @@ fn optional_color(value: &CssValue, style: &Style, c: &Context) -> Option<Option
     }
 }
 
-fn background_offset(values: &[CssValue], c: &Context) -> Option<Extent> {
-    let values = values.split(|v| *v == CssValue::Comma).next()?;
-    let side = |k: &str| match k {
+fn quantity(value: &CssValue, c: &Context) -> Option<f32> {
+    match value {
+        CssValue::Length(v, unit) => to_px(*v, unit, c),
+        CssValue::Number(n) => Some(*n),
+        CssValue::Math(math) => math.evaluate(c).map(|m| m.px + m.number),
+        _ => None,
+    }
+}
+
+fn each<T>(values: &[CssValue], read: impl Fn(&[CssValue]) -> Option<T>) -> Option<Vec<T>> {
+    values.split(|v| *v == CssValue::Comma).map(read).collect()
+}
+
+fn side(name: &str) -> Option<f32> {
+    match name {
         "left" | "top" => Some(0.0),
         "center" => Some(50.0),
         "right" | "bottom" => Some(100.0),
         _ => None,
-    };
+    }
+}
+
+fn background_offset(values: &[CssValue], c: &Context) -> Option<Extent> {
     match values {
         [CssValue::Keyword(k)] => side(k).map(|percent| Extent { px: 0.0, percent }),
         [CssValue::Keyword(k), offset] => {
@@ -836,8 +1009,13 @@ fn background_offset(values: &[CssValue], c: &Context) -> Option<Extent> {
     }
 }
 
+fn place(values: &[CssValue], c: &Context) -> Option<(Extent, Extent)> {
+    let [x, y] = position_pair(&values[..values.len().min(4)])?;
+    Some((background_offset(&x, c)?, background_offset(&y, c)?))
+}
+
 fn background_size(values: &[CssValue], c: &Context) -> Option<BackgroundSize> {
-    match values.split(|v| *v == CssValue::Comma).next()? {
+    match values {
         [CssValue::Keyword(k)] if *k == "cover" => Some(BackgroundSize::Cover),
         [CssValue::Keyword(k)] if *k == "contain" => Some(BackgroundSize::Contain),
         [CssValue::Keyword(k)] if *k == "auto" => Some(BackgroundSize::Auto),
@@ -847,48 +1025,134 @@ fn background_size(values: &[CssValue], c: &Context) -> Option<BackgroundSize> {
     }
 }
 
-fn gradient(name: &str, args: &[CssValue], style: &Style, c: &Context) -> Option<Gradient> {
-    let radial = !name.contains("linear");
-    let mut angle = 180.0f32;
-    let mut stops = Vec::new();
-    for (i, part) in args.split(|v| *v == CssValue::Comma).enumerate() {
-        let color = part.iter().find_map(|v| optional_color(v, style, c));
-        if let Some(color) = color {
-            let at = part.iter().filter_map(|v| extent(v, c));
-            let at: Vec<Extent> = at.collect();
-            stops.push((at.first().copied(), color));
-            stops.extend(at.get(1).map(|second| (Some(*second), color)));
-            continue;
-        }
-        if i > 0 {
-            continue;
-        }
-        match part {
-            [CssValue::Length(v, unit)] if !radial => {
-                angle = match unit.as_str() {
-                    "turn" => v * 360.0,
-                    "rad" => v.to_degrees(),
-                    "grad" => v * 0.9,
-                    _ => *v,
-                };
-            }
-            [CssValue::Keyword(to), sides @ ..] if *to == "to" => {
-                let has = |side: &str| sides.iter().any(|s| matches!(s, CssValue::Keyword(k) if *k == side));
-                angle = match (has("top"), has("bottom"), has("left"), has("right")) {
-                    (true, _, true, _) => 315.0,
-                    (true, _, _, true) => 45.0,
-                    (true, ..) => 0.0,
-                    (_, true, true, _) => 225.0,
-                    (_, true, _, true) => 135.0,
-                    (_, _, true, _) => 270.0,
-                    (_, _, _, true) => 90.0,
-                    _ => 180.0,
-                };
-            }
-            _ => {}
+fn background_repeat(values: &[CssValue]) -> Option<Repeat> {
+    let named = |v: &CssValue| match v {
+        CssValue::Keyword(k) => Repeat::named(k),
+        _ => None,
+    };
+    match values {
+        [one] => named(one),
+        [x, y] => Some(match (named(x)?, named(y)?) {
+            (Repeat::None, Repeat::None) => Repeat::None,
+            (Repeat::None, _) => Repeat::Y,
+            (_, Repeat::None) => Repeat::X,
+            (x, _) => x,
+        }),
+        _ => None,
+    }
+}
+
+fn angle(value: &CssValue, c: &Context) -> Option<f32> {
+    match value {
+        CssValue::Length(_, unit) if is_length_unit(unit) => None,
+        CssValue::Number(n) if *n != 0.0 => None,
+        value => quantity(value, c),
+    }
+}
+
+fn gradient_line(part: &[CssValue], c: &Context) -> Option<f32> {
+    let [CssValue::Keyword(to), sides @ ..] = part else {
+        return angle(part.first()?, c);
+    };
+    if *to != "to" {
+        return None;
+    }
+    let has = |side: &str| sides.iter().any(|s| matches!(s, CssValue::Keyword(k) if *k == side));
+    Some(match (has("top"), has("bottom"), has("left"), has("right")) {
+        (true, _, true, _) => 315.0,
+        (true, _, _, true) => 45.0,
+        (true, ..) => 0.0,
+        (_, true, true, _) => 225.0,
+        (_, true, _, true) => 135.0,
+        (_, _, true, _) => 270.0,
+        (_, _, _, true) => 90.0,
+        _ => 180.0,
+    })
+}
+
+fn gradient_centre(part: &[CssValue], c: &Context) -> (Extent, Extent) {
+    let is_at = |v: &CssValue| matches!(v, CssValue::Keyword(k) if *k == "at");
+    let after = part.iter().position(is_at).map(|i| &part[i + 1..]);
+    let middle = Extent { px: 0.0, percent: 50.0 };
+    after.and_then(|p| place(p, c)).unwrap_or((middle, middle))
+}
+
+fn radial_form(part: &[CssValue], c: &Context) -> GradientForm {
+    let at = gradient_centre(part, c);
+    let (mut circle, mut reach, mut lengths) = (false, Reach::FarthestCorner, Vec::new());
+    for value in part {
+        match value {
+            CssValue::Keyword(k) => match k.as_str() {
+                "at" => break,
+                "circle" => circle = true,
+                "closest-side" => reach = Reach::ClosestSide,
+                "closest-corner" => reach = Reach::ClosestCorner,
+                "farthest-side" => reach = Reach::FarthestSide,
+                _ => {}
+            },
+            value => lengths.extend(extent(value, c)),
         }
     }
-    (stops.len() >= 2).then_some(Gradient { angle, radial, stops })
+    match lengths.as_slice() {
+        [radius] => {
+            circle = true;
+            reach = Reach::Exact(*radius, *radius);
+        }
+        [x, y] => reach = Reach::Exact(*x, *y),
+        _ => {}
+    }
+    GradientForm::Radial { circle, reach, at }
+}
+
+fn gradient(name: &str, args: &[CssValue], style: &Style, c: &Context) -> Option<Gradient> {
+    let kind = name.trim_start_matches("-webkit-").trim_start_matches("repeating-");
+    let is_conic = kind.starts_with("conic");
+    let parts: Vec<&[CssValue]> = args.split(|v| *v == CssValue::Comma).collect();
+    let head = *parts.first()?;
+    let mut form = match kind {
+        kind if kind.starts_with("linear") => GradientForm::Linear(180.0),
+        _ if is_conic => GradientForm::Conic {
+            from: 0.0,
+            at: gradient_centre(head, c),
+        },
+        _ => radial_form(&[], c),
+    };
+    let is_stop = |part: &[CssValue]| part.iter().any(|v| optional_color(v, style, c).is_some());
+    let has_head = !is_stop(head);
+    if has_head {
+        form = match form {
+            GradientForm::Linear(_) => GradientForm::Linear(gradient_line(head, c)?),
+            GradientForm::Radial { .. } => radial_form(head, c),
+            GradientForm::Conic { at, .. } => GradientForm::Conic {
+                from: head.iter().find_map(|v| angle(v, c)).unwrap_or(0.0),
+                at,
+            },
+        };
+    }
+    let place_of = |v: &CssValue| match v {
+        value if is_conic && angle(value, c).is_some() => angle(value, c).map(|a| Extent {
+            px: 0.0,
+            percent: a / 3.6,
+        }),
+        value => extent(value, c),
+    };
+    let mut stops = Vec::new();
+    for part in &parts[usize::from(has_head)..] {
+        let at: Vec<Extent> = part.iter().filter_map(place_of).collect();
+        let Some(color) = part.iter().find_map(|v| optional_color(v, style, c)) else {
+            continue;
+        };
+        stops.push((at.first().copied(), color));
+        stops.extend(at.get(1).map(|second| (Some(*second), color)));
+    }
+    if let [only] = stops.as_slice() {
+        stops.push(*only);
+    }
+    (stops.len() >= 2).then_some(Gradient {
+        form,
+        repeats: name.contains("repeating-"),
+        stops,
+    })
 }
 
 fn image(value: &CssValue, style: &Style, c: &Context) -> Option<Image> {
@@ -897,8 +1161,130 @@ fn image(value: &CssValue, style: &Style, c: &Context) -> Option<Image> {
         CssValue::Function(name, args) if name.ends_with("gradient") => {
             gradient(name, args, style, c).map(Image::Gradient)
         }
+        CssValue::Function(name, args) if name.ends_with("image-set") => args.iter().find_map(|a| image(a, style, c)),
         _ => None,
     }
+}
+
+fn images(values: &[CssValue], style: &Style, c: &Context) -> Option<Vec<Image>> {
+    let found: Vec<Image> = values.iter().filter_map(|v| image(v, style, c)).collect();
+    let is_none = matches!(values, [CssValue::Keyword(k)] if *k == "none");
+    (is_none || !found.is_empty()).then_some(found)
+}
+
+fn ease(values: &[CssValue], c: &Context) -> Option<Ease> {
+    match values.first()? {
+        CssValue::Keyword(k) => Some(match k.as_str() {
+            "ease" => Ease::EASE,
+            "linear" => Ease::Linear,
+            "ease-in" => Ease::Curve([0.42, 0.0, 1.0, 1.0]),
+            "ease-out" => Ease::Curve([0.0, 0.0, 0.58, 1.0]),
+            "ease-in-out" => Ease::Curve([0.42, 0.0, 0.58, 1.0]),
+            "step-start" => Ease::Steps(1, true),
+            "step-end" => Ease::Steps(1, false),
+            _ => return None,
+        }),
+        CssValue::Function(name, args) => {
+            let numbers: Vec<f32> = args.iter().filter_map(|a| number(a, c)).collect();
+            let starts = args
+                .iter()
+                .any(|a| matches!(a, CssValue::Keyword(k) if k.contains("start")));
+            match (name.as_str(), numbers.as_slice()) {
+                ("cubic-bezier", [a, b, c, d]) => Some(Ease::Curve([a.clamp(0.0, 1.0), *b, c.clamp(0.0, 1.0), *d])),
+                ("steps", [count, ..]) => Some(Ease::Steps(count.clamp(1.0, 1000.0) as u32, starts)),
+                ("linear", _) => Some(Ease::Linear),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn moved(values: &[CssValue]) -> Option<Moved> {
+    let [CssValue::Keyword(name)] = values else {
+        return None;
+    };
+    Some(match (name.as_str(), target_of(name)) {
+        ("all", _) => Moved::All,
+        (_, Some(Target::Longhand(property))) => Moved::Only(property),
+        (_, Some(Target::Shorthand(name))) => {
+            let parts = expand(&name, &[word("none")]).unwrap_or_default();
+            Moved::Several(parts.into_iter().map(|(p, _)| p).collect())
+        }
+        _ => Moved::Nothing,
+    })
+}
+
+fn operations(values: &[CssValue], c: &Context) -> Option<Vec<Operation>> {
+    let mut out = Vec::new();
+    for value in values {
+        let CssValue::Function(name, args) = value else {
+            continue;
+        };
+        let args: Vec<&CssValue> = args.iter().filter(|a| **a != CssValue::Comma).collect();
+        let shift = |i: usize| args.get(i).and_then(|v| extent(v, c)).unwrap_or(Extent::ZERO);
+        let ratio = |i: usize| {
+            args.get(i)
+                .and_then(|v| measure(v, c))
+                .map(|m| m.number + m.percent / 100.0)
+        };
+        let turn = |i: usize| args.get(i).and_then(|v| angle(v, c)).unwrap_or(0.0);
+        out.push(match name.to_ascii_lowercase().as_str() {
+            "translate" | "translate3d" => Operation::Shift(shift(0), shift(1)),
+            "translatex" => Operation::Shift(shift(0), Extent::ZERO),
+            "translatey" => Operation::Shift(Extent::ZERO, shift(0)),
+            "scale" | "scale3d" => {
+                let x = ratio(0)?;
+                Operation::Scale(x, ratio(1).unwrap_or(x))
+            }
+            "scalex" => Operation::Scale(ratio(0)?, 1.0),
+            "scaley" => Operation::Scale(1.0, ratio(0)?),
+            "rotate" | "rotatez" => Operation::Turn(turn(0)),
+            "rotatex" => Operation::Flip(turn(0), 0.0),
+            "rotatey" => Operation::Flip(0.0, turn(0)),
+            "skew" => Operation::Skew(turn(0), turn(1)),
+            "skewx" => Operation::Skew(turn(0), 0.0),
+            "skewy" => Operation::Skew(0.0, turn(0)),
+            "matrix" => {
+                let all: Vec<f32> = args.iter().filter_map(|v| number(v, c)).collect();
+                let mut all = <[f32; 6]>::try_from(all).ok()?;
+                (all[4], all[5]) = (all[4] * c.zoom, all[5] * c.zoom);
+                Operation::Matrix(all)
+            }
+            "matrix3d" => {
+                let all: Vec<f32> = args.iter().filter_map(|v| number(v, c)).collect();
+                let all = <[f32; 16]>::try_from(all).ok()?;
+                Operation::Matrix([all[0], all[1], all[4], all[5], all[12] * c.zoom, all[13] * c.zoom])
+            }
+            "translatez" | "perspective" => continue,
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+fn ink(value: &CssValue, style: &Style, c: &Context) -> Option<Ink> {
+    match value {
+        CssValue::Url(url) => Some(Ink::Server(url.rsplit('#').next()?.into())),
+        CssValue::Keyword(k) => match k.as_str() {
+            "none" => Some(Ink::None),
+            "currentcolor" | "context-fill" | "context-stroke" => Some(Ink::Current),
+            _ => resolve(value, style.color, c.dark).map(Ink::Solid),
+        },
+        value => resolve(value, style.color, c.dark).map(Ink::Solid),
+    }
+}
+
+fn user_length(value: &CssValue, c: &Context) -> Option<f32> {
+    match value {
+        CssValue::Number(n) => Some(*n),
+        value => extent(value, c).map(|e| e.of(100.0)),
+    }
+}
+
+fn share(value: &CssValue, c: &Context) -> Option<f32> {
+    let m = measure(value, c)?;
+    Some((m.number + m.percent / 100.0).clamp(0.0, 1.0))
 }
 
 fn shadow(part: &[CssValue], style: &Style, c: &Context) -> Option<Shadow> {
@@ -1062,32 +1448,6 @@ fn counters(values: &[CssValue], default: i32) -> Counters {
     out.into()
 }
 
-fn transform(values: &[CssValue], c: &Context) -> (Extent, Extent) {
-    let (mut x, mut y) = (Extent::ZERO, Extent::ZERO);
-    let add = |to: &mut Extent, value: Option<&&CssValue>| {
-        if let Some(e) = value.and_then(|v| extent(v, c)) {
-            to.px += e.px;
-            to.percent += e.percent;
-        }
-    };
-    for value in values {
-        let CssValue::Function(name, args) = value else {
-            continue;
-        };
-        let args: Vec<&CssValue> = args.iter().filter(|a| **a != CssValue::Comma).collect();
-        match name.as_str() {
-            "translate" | "translate3d" => {
-                add(&mut x, args.first());
-                add(&mut y, args.get(1));
-            }
-            "translatex" => add(&mut x, args.first()),
-            "translatey" => add(&mut y, args.first()),
-            _ => {}
-        }
-    }
-    (x, y)
-}
-
 fn is_clipped_away(values: &[CssValue], c: &Context) -> bool {
     values.iter().any(|v| match v {
         CssValue::Function(name, args) => {
@@ -1106,6 +1466,20 @@ fn is_clipped_away(values: &[CssValue], c: &Context) -> bool {
         }
         _ => false,
     })
+}
+
+fn families(values: &[CssValue]) -> Rc<[Atom]> {
+    let names = values.split(|v| *v == CssValue::Comma).filter_map(|part| match part {
+        [CssValue::Text(name)] => Some(Atom::lower(name)),
+        words => {
+            let words = words.iter().map(|w| match w {
+                CssValue::Keyword(k) => Some(k.as_str()),
+                _ => None,
+            });
+            words.collect::<Option<Vec<_>>>().map(|w| Atom::lower(&w.join(" ")))
+        }
+    });
+    names.collect()
 }
 
 fn is_mono(values: &[CssValue]) -> bool {
@@ -1275,25 +1649,30 @@ pub fn apply_values(
         }
         Property::BackgroundColor => style.background_color = resolve(first, style.color, c.dark)?,
         Property::BackgroundImage => {
-            let images: Vec<Image> = values.iter().filter_map(|v| image(v, style, c)).collect();
-            if images.is_empty() && keyword != "none" {
-                return None;
+            let found = images(values, style, c)?;
+            edit(&mut style.background).images = found;
+        }
+        Property::BackgroundPositionX => {
+            edit(&mut style.background).x = each(values, |v| background_offset(v, c))?;
+        }
+        Property::BackgroundPositionY => {
+            edit(&mut style.background).y = each(values, |v| background_offset(v, c))?;
+        }
+        Property::BackgroundSize => edit(&mut style.background).size = each(values, |v| background_size(v, c))?,
+        Property::BackgroundRepeat => edit(&mut style.background).repeat = each(values, background_repeat)?,
+        Property::BackgroundClip => {
+            if style.background.clips_text != (keyword == "text") {
+                edit(&mut style.background).clips_text = keyword == "text";
             }
-            style.background_image = images.into();
         }
-        Property::BackgroundPositionX => style.background_position_x = background_offset(values, c)?,
-        Property::BackgroundPositionY => style.background_position_y = background_offset(values, c)?,
-        Property::BackgroundSize => style.background_size = background_size(values, c)?,
-        Property::BackgroundRepeat => style.background_repeat = Repeat::named(keyword)?,
         Property::MaskImage => {
-            style.mask_image = values.iter().find_map(|v| match v {
-                CssValue::Url(url) => Some(url.clone()),
-                _ => None,
-            });
+            let found = images(values, style, c)?;
+            edit(&mut style.mask).images = found;
         }
-        Property::MaskSize => style.mask_size = background_size(values, c)?,
-        Property::MaskPositionX => style.mask_position_x = background_offset(values, c)?,
-        Property::MaskPositionY => style.mask_position_y = background_offset(values, c)?,
+        Property::MaskSize => edit(&mut style.mask).size = each(values, |v| background_size(v, c))?,
+        Property::MaskPositionX => edit(&mut style.mask).x = each(values, |v| background_offset(v, c))?,
+        Property::MaskPositionY => edit(&mut style.mask).y = each(values, |v| background_offset(v, c))?,
+        Property::MaskRepeat => edit(&mut style.mask).repeat = each(values, background_repeat)?,
         Property::FontSize => style.font_size = font_size(first, parent.font_size, c)?,
         Property::FontWeight => {
             style.font_weight = match keyword {
@@ -1311,7 +1690,24 @@ pub fn apply_values(
                 _ => return None,
             }
         }
-        Property::FontFamily => style.mono = is_mono(values),
+        Property::FontFamily => {
+            style.mono = is_mono(values);
+            style.families = families(values);
+        }
+        Property::FontStretch => {
+            style.stretch = match keyword {
+                "ultra-condensed" => 50.0,
+                "extra-condensed" => 62.5,
+                "condensed" => 75.0,
+                "semi-condensed" => 87.5,
+                "normal" => 100.0,
+                "semi-expanded" => 112.5,
+                "expanded" => 125.0,
+                "extra-expanded" => 150.0,
+                "ultra-expanded" => 200.0,
+                _ => measure(first, c)?.percent.clamp(10.0, 1000.0),
+            }
+        }
         Property::LineHeight => {
             style.line_height = match first {
                 CssValue::Keyword(k) if *k == "normal" => LineHeight::Normal,
@@ -1435,7 +1831,181 @@ pub fn apply_values(
             let parts = values.split(|v| *v == CssValue::Comma);
             style.shadow = parts.filter_map(|p| shadow(p, style, c)).collect();
         }
-        Property::Transform => (style.translate_x, style.translate_y) = transform(values, c),
+        Property::Transform => edit(&mut style.transform).operations = operations(values, c)?,
+        Property::Translate => {
+            let at = |i: usize| values.get(i).map_or(Some(Extent::ZERO), |v| extent(v, c));
+            edit(&mut style.transform).shift = match keyword {
+                "none" => (Extent::ZERO, Extent::ZERO),
+                _ => (at(0)?, at(1)?),
+            }
+        }
+        Property::Rotate => {
+            edit(&mut style.transform).turn = match keyword {
+                "none" => 0.0,
+                _ => values.iter().find_map(|v| angle(v, c))?,
+            }
+        }
+        Property::Scale => {
+            let at = |i: usize| {
+                values
+                    .get(i)
+                    .and_then(|v| measure(v, c))
+                    .map(|m| m.number + m.percent / 100.0)
+            };
+            edit(&mut style.transform).scale = match keyword {
+                "none" => (1.0, 1.0),
+                _ => (at(0)?, at(1).or(at(0))?),
+            }
+        }
+        Property::TransformOrigin => {
+            edit(&mut style.transform).origin = place(&values[..values.len().min(2)], c)?;
+        }
+        Property::Filter => {
+            let blurs = values.iter().filter_map(|v| match v {
+                CssValue::Function(name, args) if *name == "blur" => args.first().map_or(Some(0.0), |a| length(a, c)),
+                _ => None,
+            });
+            style.blur = blurs.sum::<f32>().max(0.0);
+        }
+        Property::ContainerType => {
+            style.is_container = values
+                .iter()
+                .any(|v| matches!(v, CssValue::Keyword(k) if matches!(k.as_str(), "inline-size" | "size")));
+        }
+        Property::Zoom => {
+            let own = match keyword {
+                "normal" | "reset" => 1.0,
+                _ => measure(first, c).map(|m| m.number + m.percent / 100.0)?,
+            };
+            style.zoom = (parent.zoom * own).clamp(0.1, 10.0);
+        }
+        Property::ObjectPosition => style.object_place = place(values, c)?,
+        Property::TextDecorationThickness => {
+            style.decoration_thickness = match keyword {
+                "auto" | "from-font" => None,
+                _ => Some(extent(first, c)?.of(style.font_size)),
+            }
+        }
+        Property::TextUnderlineOffset => {
+            style.underline_offset = match keyword {
+                "auto" => None,
+                _ => Some(extent(first, c)?.of(style.font_size)),
+            }
+        }
+        Property::TextShadow => {
+            let parts = values.split(|v| *v == CssValue::Comma);
+            style.text_shadow = parts.filter_map(|p| shadow(p, style, c)).collect();
+        }
+        Property::TextWrap => {
+            style.balanced = keyword == "balance";
+            match keyword {
+                "nowrap" => style.white_space = WhiteSpace::NoWrap,
+                "wrap" if style.white_space == WhiteSpace::NoWrap => style.white_space = WhiteSpace::Normal,
+                _ => {}
+            }
+        }
+        Property::OutlineWidth => style.outline.width = border_width(first, c)?,
+        Property::OutlineStyle => {
+            style.outline.style = match keyword {
+                "auto" => LineStyle::Solid,
+                name => LineStyle::named(name)?,
+            }
+        }
+        Property::OutlineColor => style.outline.color = optional_color(first, style, c)?,
+        Property::OutlineOffset => style.outline.offset = length(first, c)?,
+        Property::Stroke => {
+            let stroke = ink(first, style, c)?;
+            edit(&mut style.drawing).stroke = stroke;
+        }
+        Property::StrokeWidth => edit(&mut style.drawing).width = user_length(first, c)?.max(0.0),
+        Property::FillOpacity => edit(&mut style.drawing).fill_opacity = share(first, c)?,
+        Property::StrokeOpacity => edit(&mut style.drawing).stroke_opacity = share(first, c)?,
+        Property::FillRule => edit(&mut style.drawing).even_odd = keyword == "evenodd",
+        Property::StrokeLinecap => {
+            edit(&mut style.drawing).cap = match keyword {
+                "round" => LineEnd::Round,
+                "square" => LineEnd::Square,
+                _ => LineEnd::Butt,
+            }
+        }
+        Property::StrokeLinejoin => {
+            edit(&mut style.drawing).join = match keyword {
+                "round" => LineJoin::Round,
+                "bevel" => LineJoin::Bevel,
+                _ => LineJoin::Miter,
+            }
+        }
+        Property::StrokeDasharray => {
+            let dashes = values.iter().filter(|v| **v != CssValue::Comma);
+            edit(&mut style.drawing).dashes = match keyword {
+                "none" => Vec::new(),
+                _ => dashes.map(|v| user_length(v, c)).collect::<Option<_>>()?,
+            }
+        }
+        Property::StrokeDashoffset => edit(&mut style.drawing).dash_offset = user_length(first, c)?,
+        Property::TextAnchor => {
+            edit(&mut style.drawing).anchor = match keyword {
+                "middle" => 0.5,
+                "end" => 1.0,
+                _ => 0.0,
+            }
+        }
+        Property::VectorEffect => edit(&mut style.drawing).keeps_width = keyword == "non-scaling-stroke",
+        Property::StopColor => {
+            let stop = ink(first, style, c)?;
+            edit(&mut style.drawing).stop = stop;
+        }
+        Property::StopOpacity => edit(&mut style.drawing).stop_opacity = share(first, c)?,
+        Property::TransitionProperty => edit(&mut style.motion).moved = each(values, moved)?,
+        Property::TransitionDuration => edit(&mut style.motion).durations = each(values, |v| quantity(v.first()?, c))?,
+        Property::TransitionDelay => edit(&mut style.motion).delays = each(values, |v| quantity(v.first()?, c))?,
+        Property::TransitionTimingFunction => edit(&mut style.motion).eases = each(values, |v| ease(v, c))?,
+        Property::AnimationName => {
+            let names = each(values, |v| match v.first()? {
+                CssValue::Keyword(name) => Some(*name),
+                CssValue::Text(name) => Some(Atom::new(name)),
+                _ => None,
+            })?;
+            edit(&mut style.motion).names = names.into_iter().filter(|n| *n != "none").collect();
+        }
+        Property::AnimationDuration => {
+            edit(&mut style.motion).lengths = each(values, |v| match v.first()? {
+                CssValue::Keyword(_) => Some(0.0),
+                value => quantity(value, c),
+            })?;
+        }
+        Property::AnimationDelay => edit(&mut style.motion).waits = each(values, |v| quantity(v.first()?, c))?,
+        Property::AnimationTimingFunction => edit(&mut style.motion).curves = each(values, |v| ease(v, c))?,
+        Property::AnimationIterationCount => {
+            edit(&mut style.motion).counts = each(values, |v| match v.first()? {
+                CssValue::Keyword(k) if *k == "infinite" => Some(f32::INFINITY),
+                value => number(value, c),
+            })?;
+        }
+        Property::AnimationDirection => {
+            edit(&mut style.motion).directions = each(values, |v| match v.first()? {
+                CssValue::Keyword(k) => Some((k.contains("reverse"), k.starts_with("alternate"))),
+                _ => None,
+            })?;
+        }
+        Property::AnimationFillMode => {
+            edit(&mut style.motion).fills = each(values, |v| match v.first()? {
+                CssValue::Keyword(k) => Some((
+                    matches!(k.as_str(), "backwards" | "both"),
+                    matches!(k.as_str(), "forwards" | "both"),
+                )),
+                _ => None,
+            })?;
+        }
+        Property::AnimationPlayState => {
+            edit(&mut style.motion).paused = each(values, |v| {
+                Some(matches!(v.first()?, CssValue::Keyword(k) if *k == "paused"))
+            })?;
+        }
+        Property::AnimationTimeline => {
+            let is_scrolled = !matches!(keyword, "auto" | "none") || matches!(first, CssValue::Function(..));
+            edit(&mut style.motion).is_scrolled = is_scrolled;
+        }
         Property::Clip => style.clipped = is_clipped_away(values, c),
         Property::AspectRatio => {
             let numbers: Vec<f32> = values.iter().filter_map(|v| number(v, c)).collect();
@@ -1448,8 +2018,12 @@ pub fn apply_values(
         Property::ObjectFit => style.object_fit = ObjectFit::named(keyword)?,
         Property::Cursor => style.pointer = keyword == "pointer",
         Property::PointerEvents => style.inert = keyword == "none",
-        Property::Fill => style.fill = optional_color(first, style, c)?,
+        Property::Fill => {
+            let fill = ink(first, style, c)?;
+            edit(&mut style.drawing).fill = fill;
+        }
         Property::Appearance => style.bare = keyword == "none",
+        Property::Isolation => style.isolated = keyword == "isolate",
         Property::AccentColor => style.accent = optional_color(first, style, c)?,
     }
     Some(())
@@ -1466,4 +2040,9 @@ pub fn simple(name: &str, value: &str) -> Vec<Declaration> {
     let mut out = Vec::new();
     parse_declaration(name, &tokenize(value), &mut out);
     out
+}
+
+pub fn ease_from_text(text: &str) -> Option<Ease> {
+    let values = super::value::parse_values(&super::tokenize(text))?;
+    ease(&values, &Context::plain((0.0, 0.0), false))
 }

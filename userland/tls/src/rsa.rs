@@ -75,7 +75,7 @@ pub fn verify_pkcs1(modulus: &[u8], exponent: &[u8], hash: Hash, message: &[u8],
 fn mask(hash: Hash, seed: &[u8], out: &mut [u8]) {
     let mut input = seed.to_vec();
     input.extend_from_slice(&[0; 4]);
-    for (i, chunk) in out.chunks_mut(hash.len()).enumerate() {
+    for (i, chunk) in out.chunks_mut(hash.size()).enumerate() {
         input[seed.len()..].copy_from_slice(&(i as u32).to_be_bytes());
         let digest = hash.of(&input);
         chunk.iter_mut().zip(digest.as_slice()).for_each(|(o, d)| *o ^= d);
@@ -89,7 +89,7 @@ pub fn verify_pss(modulus: &[u8], exponent: &[u8], hash: Hash, message: &[u8], s
     if modulus.first().is_none_or(|top| *top < 0x80) || block.last() != Some(&0xbc) || block[0] & 0x80 != 0 {
         return false;
     }
-    let size = hash.len();
+    let size = hash.size();
     let split = block.len() - size - 1;
     if split < size + 2 {
         return false;

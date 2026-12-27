@@ -1,0 +1,17 @@
+[package]
+name = "nook-browser-core"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+bench = false
+
+[dependencies]
+hxdraw = { path = "../../../../draw" }
+nook-scene = { path = "../../../scene" }
+hxweb-wire = { path = "../../../../web/wire" }
+
+[lints]
+workspace = true

@@ -100,6 +100,8 @@
   const MessageEvent = class MessageEvent extends eventType(Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] }) {};
   const PopStateEvent = class PopStateEvent extends eventType(Event, { state: null }) {};
   const HashChangeEvent = class HashChangeEvent extends eventType(Event, { oldURL: "", newURL: "" }) {};
+  const AnimationEvent = class AnimationEvent extends eventType(Event, { animationName: "", elapsedTime: 0, pseudoElement: "" }) {};
+  const TransitionEvent = class TransitionEvent extends eventType(Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" }) {};
   const PageTransitionEvent = class PageTransitionEvent extends eventType(Event, { persisted: false }) {};
   const ProgressEvent = class ProgressEvent extends eventType(Event, { lengthComputable: false, loaded: 0, total: 0 }) {};
   const ErrorEvent = class ErrorEvent extends eventType(Event, { message: "", filename: "", lineno: 0, colno: 0, error: null }) {};
@@ -109,6 +111,8 @@
   const kinds = {
     click: MouseEvent, dblclick: MouseEvent, auxclick: MouseEvent, contextmenu: MouseEvent, keydown: KeyboardEvent,
     keyup: KeyboardEvent, keypress: KeyboardEvent, focus: FocusEvent, blur: FocusEvent, focusin: FocusEvent, focusout: FocusEvent,
+    ...Object.fromEntries(["run", "start", "end", "cancel"].map((kind) => ["transition" + kind, TransitionEvent])),
+    ...Object.fromEntries(["start", "iteration", "end", "cancel"].map((kind) => ["animation" + kind, AnimationEvent])),
     input: InputEvent, submit: SubmitEvent, pageshow: PageTransitionEvent, wheel: WheelEvent,
   };
 
@@ -605,11 +609,45 @@
       this.ownerElement = element;
       this.name = this.localName = this.nodeName = name;
       this.specified = true;
+      this.namespaceURI = null;
+      Object.defineProperty(this, TOKEN, { value: { text: "" }, configurable: true });
     }
-    get value() { return this.ownerElement.getAttribute(this.name) || ""; }
-    set value(value) { this.ownerElement.setAttribute(this.name, value); }
+    get value() { return this.ownerElement ? this.ownerElement.getAttribute(this.name) || "" : this[TOKEN].text; }
+    set value(value) {
+      if (this.ownerElement) this.ownerElement.setAttribute(this.name, value);
+      else this[TOKEN].text = String(value);
+    }
     get nodeValue() { return this.value; }
+    set nodeValue(value) { this.value = value; }
+    get nodeType() { return 2; }
   }
+
+  class NamedNodeMap {
+    get length() { return this[TOKEN].getAttributeNames().length; }
+    item(index) { return this[index] || null; }
+    getNamedItem(name) { return this[TOKEN].getAttributeNode(name); }
+    setNamedItem(node) { return this[TOKEN].setAttributeNode(node); }
+    removeNamedItem(name) { return this[TOKEN].removeAttributeNode(this.getNamedItem(name)); }
+    *[Symbol.iterator]() { for (const name of this[TOKEN].getAttributeNames()) yield this[TOKEN].getAttributeNode(name); }
+  }
+  const attributesOf = (element) => {
+    const map = new NamedNodeMap();
+    Object.defineProperty(map, TOKEN, { value: element });
+    const nodeAt = (name) => {
+      if (typeof name !== "string") return undefined;
+      const found = /^\d+$/.test(name) ? element.getAttributeNames()[name] : name;
+      return found !== undefined && element.hasAttribute(found) ? element.getAttributeNode(found) : undefined;
+    };
+    return new Proxy(map, {
+      get: (_, name) => (name in map ? map[name] : nodeAt(name)),
+      has: (_, name) => name in map || nodeAt(name) !== undefined,
+      ownKeys: () => element.getAttributeNames().map((_, index) => String(index)),
+      getOwnPropertyDescriptor: (_, name) => {
+        const value = nodeAt(name);
+        return value && { value, enumerable: true, configurable: true };
+      },
+    });
+  };
 
   class Element extends Node {
     get id() { return this.getAttribute("id") || ""; }
@@ -633,14 +671,23 @@
       this.replaceChildren(made);
     }
     getHTML() { return this.innerHTML; }
-    get attributes() {
-      const list = this.getAttributeNames().map((name) => new Attr(this, name));
-      for (const item of list) if (!(item.name in list)) list[item.name] = item;
-      list.getNamedItem = (name) => list.find((item) => item.name === name) || null;
-      list.item = (index) => list[index] || null;
-      return list;
-    }
+    get attributes() { return cached(this, "attributes", () => attributesOf(this)); }
     getAttributeNode(name) { return this.hasAttribute(name) ? new Attr(this, String(name).toLowerCase()) : null; }
+    removeAttributeNode(node) {
+      const { value, name } = node;
+      if (node.ownerElement !== this || !this.hasAttribute(name)) throw new DOMException("The attribute is not here", "NotFoundError");
+      node.ownerElement = null;
+      node.value = value;
+      this.removeAttribute(name);
+      return node;
+    }
+    setAttributeNode(node) {
+      const old = this.getAttributeNode(node.name);
+      const { value } = node;
+      node.ownerElement = this;
+      node.value = value;
+      return old;
+    }
     getAttributeNS(space, name) { return this.getAttribute(name); }
     setAttributeNS(space, name, value) { this.setAttribute(name, value); }
     removeAttributeNS(space, name) { this.removeAttribute(name); }
@@ -1071,6 +1118,49 @@
     get relList() { return cached(this, "rel", () => new DOMTokenList(this, "rel")); },
     get sheet() { return null; },
   });
+  class CSSRule {
+    constructor(text) { Object.defineProperty(this, TOKEN, { value: { text: text.trim() } }); }
+    get cssText() { return this[TOKEN].text; }
+    get type() { return this instanceof CSSStyleRule ? 1 : 4; }
+    get parentRule() { return null; }
+  }
+  class CSSStyleRule extends CSSRule {
+    constructor(text) {
+      super(text);
+      const at = text.indexOf("{");
+      const own = this[TOKEN];
+      own.selector = text.slice(0, at).trim();
+      const holder = { text: text.slice(at + 1, text.lastIndexOf("}")).trim() };
+      holder.getAttribute = () => holder.text;
+      holder.setAttribute = (name, value) => { holder.text = value; };
+      holder.removeAttribute = () => { holder.text = ""; };
+      own.style = new CSSStyleDeclaration(holder, false);
+    }
+    get selectorText() { return this[TOKEN].selector; }
+    get style() { return this[TOKEN].style; }
+    get cssText() { return this[TOKEN].selector + " { " + this[TOKEN].style.cssText + " }"; }
+  }
+  const makeRule = (text) => (/^\s*@/.test(text) || !text.includes("{") ? new CSSRule(text) : new CSSStyleRule(text));
+  const splitRules = (text) => {
+    const out = [];
+    text = text.replace(/\/\*[^]*?\*\//g, "");
+    let depth = 0;
+    let from = 0;
+    let quote = "";
+    for (let at = 0; at < text.length; at++) {
+      const letter = text[at];
+      if (letter === "\\") at++;
+      else if (quote) quote = letter === quote ? "" : quote;
+      else if (letter === '"' || letter === "'") quote = letter;
+      else if (letter === "{") depth++;
+      else if ((letter === "}" && --depth <= 0) || (letter === ";" && depth === 0)) {
+        depth = 0;
+        out.push(text.slice(from, at + 1));
+        from = at + 1;
+      }
+    }
+    return out;
+  };
   class CSSStyleSheet {
     constructor() {
       this.cssRules = [];
@@ -1082,7 +1172,7 @@
     }
     get rules() { return this.cssRules; }
     insertRule(rule, index = 0) {
-      this.cssRules.splice(index, 0, { cssText: String(rule) });
+      this.cssRules.splice(index, 0, makeRule(String(rule)));
       const owner = this.ownerNode;
       if (owner) owner.insertBefore(document.createTextNode(rule), owner.childNodes[index] || null);
       else fillSheet(this);
@@ -1093,10 +1183,11 @@
       this.cssRules.splice(index, 1);
       const owner = this.ownerNode;
       if (!owner) fillSheet(this);
-      else if (owner.childNodes[index]) owner.childNodes[index].remove();
+      else if (owner.childNodes.length === this.cssRules.length + 1) owner.childNodes[index].remove();
+      else owner.textContent = this.cssRules.map((rule) => rule.cssText).join("\n");
     }
     replaceSync(text) {
-      this.cssRules = [{ cssText: String(text) }];
+      this.cssRules = splitRules(String(text)).map(makeRule);
       fillSheet(this);
     }
     replace(text) {
@@ -1119,6 +1210,7 @@
       return cached(this, "sheet", () => {
         const sheet = new CSSStyleSheet();
         sheet.ownerNode = this;
+        sheet.cssRules = splitRules(this.textContent).map(makeRule);
         return sheet;
       });
     },
@@ -1299,26 +1391,664 @@
   reflect(HTMLIFrameElement, "name srcdoc sandbox allow width height loading", asText);
   reflect(HTMLIFrameElement, "src", asUrl);
   mix(HTMLIFrameElement, {
-    get contentWindow() { return null; },
-    get contentDocument() { return null; },
+    get contentWindow() {
+      const window = native.embedded(this);
+      if (window !== null) return windowOf(window);
+      return this.isConnected ? emptyWindowOf(this) : null;
+    },
+    get contentDocument() { return native.embedded(this) === null && this.isConnected ? emptyWindowOf(this).document : null; },
+    getSVGDocument() { return null; },
   });
   const HTMLCanvasElement = html("canvas");
-  reflect(HTMLCanvasElement, "width height", asNumber);
+  const canvasSide = (name, natural) => ({
+    get() {
+      const value = parseInt(this.getAttribute(name), 10);
+      return value >= 0 ? value : natural;
+    },
+    set(value) {
+      this.setAttribute(name, Math.max(0, Math.trunc(value) || 0));
+      if (contexts.has(this)) native.glSize(this);
+    },
+  });
+  const contexts = new WeakMap();
+  reflect(HTMLCanvasElement, "width", () => canvasSide("width", 300));
+  reflect(HTMLCanvasElement, "height", () => canvasSide("height", 150));
+
+  const GL = {
+    DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, COLOR_BUFFER_BIT: 16384, POINTS: 0, LINES: 1, LINE_LOOP: 2, LINE_STRIP: 3, TRIANGLES: 4,
+    TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, ZERO: 0, ONE: 1, SRC_COLOR: 768, ONE_MINUS_SRC_COLOR: 769, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771,
+    DST_ALPHA: 772, ONE_MINUS_DST_ALPHA: 773, DST_COLOR: 774, ONE_MINUS_DST_COLOR: 775, SRC_ALPHA_SATURATE: 776, FUNC_ADD: 32774,
+    FUNC_SUBTRACT: 32778, FUNC_REVERSE_SUBTRACT: 32779, CONSTANT_COLOR: 32769, ONE_MINUS_CONSTANT_COLOR: 32770, CONSTANT_ALPHA: 32771,
+    ONE_MINUS_CONSTANT_ALPHA: 32772, ARRAY_BUFFER: 34962, ELEMENT_ARRAY_BUFFER: 34963, STREAM_DRAW: 35040, STATIC_DRAW: 35044,
+    DYNAMIC_DRAW: 35048, FRONT: 1028, BACK: 1029, FRONT_AND_BACK: 1032, CULL_FACE: 2884, BLEND: 3042, DITHER: 3024, STENCIL_TEST: 2960,
+    DEPTH_TEST: 2929, SCISSOR_TEST: 3089, POLYGON_OFFSET_FILL: 32823, SAMPLE_ALPHA_TO_COVERAGE: 32926, SAMPLE_COVERAGE: 32928, NO_ERROR: 0,
+    INVALID_ENUM: 1280, INVALID_VALUE: 1281, INVALID_OPERATION: 1282, OUT_OF_MEMORY: 1285, INVALID_FRAMEBUFFER_OPERATION: 1286, CW: 2304,
+    CCW: 2305, VIEWPORT: 2978, SCISSOR_BOX: 3088, UNPACK_ALIGNMENT: 3317, PACK_ALIGNMENT: 3333, MAX_TEXTURE_SIZE: 3379, MAX_VIEWPORT_DIMS: 3386,
+    TEXTURE_2D: 3553, DONT_CARE: 4352, FASTEST: 4353, NICEST: 4354, GENERATE_MIPMAP_HINT: 33170, BYTE: 5120, UNSIGNED_BYTE: 5121, SHORT: 5122,
+    UNSIGNED_SHORT: 5123, INT: 5124, UNSIGNED_INT: 5125, FLOAT: 5126, DEPTH_COMPONENT: 6402, ALPHA: 6406, RGB: 6407, RGBA: 6408, LUMINANCE: 6409,
+    LUMINANCE_ALPHA: 6410, UNSIGNED_SHORT_4_4_4_4: 32819, UNSIGNED_SHORT_5_5_5_1: 32820, UNSIGNED_SHORT_5_6_5: 33635, FRAGMENT_SHADER: 35632,
+    VERTEX_SHADER: 35633, MAX_VERTEX_ATTRIBS: 34921, MAX_VERTEX_UNIFORM_VECTORS: 36347, MAX_VARYING_VECTORS: 36348,
+    MAX_COMBINED_TEXTURE_IMAGE_UNITS: 35661, MAX_VERTEX_TEXTURE_IMAGE_UNITS: 35660, MAX_TEXTURE_IMAGE_UNITS: 34930,
+    MAX_FRAGMENT_UNIFORM_VECTORS: 36349, MAX_CUBE_MAP_TEXTURE_SIZE: 34076, MAX_RENDERBUFFER_SIZE: 34024, SHADER_TYPE: 35663, DELETE_STATUS: 35712,
+    COMPILE_STATUS: 35713, LINK_STATUS: 35714, VALIDATE_STATUS: 35715, ATTACHED_SHADERS: 35717, ACTIVE_UNIFORMS: 35718, ACTIVE_ATTRIBUTES: 35721,
+    SHADING_LANGUAGE_VERSION: 35724, VENDOR: 7936, RENDERER: 7937, VERSION: 7938, NEVER: 512, LESS: 513, EQUAL: 514, LEQUAL: 515, GREATER: 516,
+    NOTEQUAL: 517, GEQUAL: 518, ALWAYS: 519, NEAREST: 9728, LINEAR: 9729, NEAREST_MIPMAP_NEAREST: 9984, LINEAR_MIPMAP_NEAREST: 9985,
+    NEAREST_MIPMAP_LINEAR: 9986, LINEAR_MIPMAP_LINEAR: 9987, TEXTURE_MAG_FILTER: 10240, TEXTURE_MIN_FILTER: 10241, TEXTURE_WRAP_S: 10242,
+    TEXTURE_WRAP_T: 10243, TEXTURE_CUBE_MAP: 34067, TEXTURE0: 33984, REPEAT: 10497, CLAMP_TO_EDGE: 33071, MIRRORED_REPEAT: 33648,
+    FLOAT_VEC2: 35664, FLOAT_VEC3: 35665, FLOAT_VEC4: 35666, INT_VEC2: 35667, INT_VEC3: 35668, INT_VEC4: 35669, BOOL: 35670, FLOAT_MAT2: 35674,
+    FLOAT_MAT3: 35675, FLOAT_MAT4: 35676, SAMPLER_2D: 35678, SAMPLER_CUBE: 35680, LOW_FLOAT: 36336, MEDIUM_FLOAT: 36337, HIGH_FLOAT: 36338,
+    LOW_INT: 36339, MEDIUM_INT: 36340, HIGH_INT: 36341, FRAMEBUFFER: 36160, RENDERBUFFER: 36161, COLOR_ATTACHMENT0: 36064,
+    DEPTH_ATTACHMENT: 36096, STENCIL_ATTACHMENT: 36128, DEPTH_STENCIL_ATTACHMENT: 33306, FRAMEBUFFER_COMPLETE: 36053,
+    FRAMEBUFFER_UNSUPPORTED: 36061, DEPTH_COMPONENT16: 33189, STENCIL_INDEX8: 36168, DEPTH_STENCIL: 34041, UNPACK_FLIP_Y_WEBGL: 37440,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441, CONTEXT_LOST_WEBGL: 37442, UNPACK_COLORSPACE_CONVERSION_WEBGL: 37443, BROWSER_DEFAULT_WEBGL: 37444,
+  };
+  const glThing = () => class {
+    constructor(id) { Object.defineProperty(this, TOKEN, { value: id, writable: true }); }
+  };
+  const [WebGLBuffer, WebGLTexture, WebGLShader, WebGLProgram, WebGLUniformLocation, WebGLFramebuffer, WebGLRenderbuffer] = Array.from({ length: 7 }, glThing);
+  const glId = (thing) => (thing ? thing[TOKEN] || 0 : 0);
+  const glLimits = new Map([
+    [GL.MAX_TEXTURE_SIZE, 4096], [GL.MAX_CUBE_MAP_TEXTURE_SIZE, 4096], [GL.MAX_RENDERBUFFER_SIZE, 4096], [GL.MAX_VERTEX_ATTRIBS, 16],
+    [GL.MAX_VERTEX_UNIFORM_VECTORS, 512], [GL.MAX_FRAGMENT_UNIFORM_VECTORS, 512], [GL.MAX_VARYING_VECTORS, 15], [GL.MAX_TEXTURE_IMAGE_UNITS, 16],
+    [GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS, 16], [GL.MAX_VERTEX_TEXTURE_IMAGE_UNITS, 16], [GL.VERSION, "WebGL 1.0"],
+    [GL.SHADING_LANGUAGE_VERSION, "WebGL GLSL ES 1.0"], [GL.VENDOR, "WebKit"], [GL.RENDERER, "WebKit WebGL"], [GL.UNPACK_ALIGNMENT, 4],
+    [GL.PACK_ALIGNMENT, 4], [3410, 8], [3411, 8], [3412, 8], [3413, 8], [3414, 24], [3415, 0], [32936, 1], [32937, 4],
+  ]);
+  class WebGLRenderingContext {
+    constructor(token, canvas, options) {
+      if (token !== TOKEN) illegal();
+      Object.defineProperty(this, "canvas", { value: canvas, enumerable: true });
+      Object.defineProperty(this, TOKEN, { value: options });
+    }
+    get drawingBufferWidth() { return this.canvas.width; }
+    get drawingBufferHeight() { return this.canvas.height; }
+    getContextAttributes() { return { ...this[TOKEN] }; }
+    isContextLost() { return false; }
+    getSupportedExtensions() { return ["OES_standard_derivatives", "OES_element_index_uint"]; }
+    getExtension(name) {
+      const isKnown = this.getSupportedExtensions().some((known) => known.toLowerCase() === String(name).toLowerCase());
+      return isKnown ? { FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 35723 } : null;
+    }
+    getParameter(name) {
+      if (name === GL.VIEWPORT) return new Int32Array(native.gl(this.canvas, "view", null));
+      if (name === GL.MAX_VIEWPORT_DIMS) return new Int32Array([4096, 4096]);
+      const known = glLimits.get(name);
+      return known === undefined ? null : known;
+    }
+    getShaderPrecisionFormat(shader, kind) {
+      return kind >= GL.LOW_INT ? { rangeMin: 24, rangeMax: 24, precision: 0 } : { rangeMin: 127, rangeMax: 127, precision: 23 };
+    }
+    getShaderParameter(shader, name) {
+      if (name === GL.COMPILE_STATUS) return native.gl(this.canvas, "shaderStatus", null, glId(shader));
+      return name === GL.DELETE_STATUS ? false : null;
+    }
+    getShaderInfoLog(shader) { return native.gl(this.canvas, "shaderLog", null, glId(shader)) || ""; }
+    getProgramInfoLog(program) { return native.gl(this.canvas, "programLog", null, glId(program)) || ""; }
+    getProgramParameter(program, name) {
+      if (name === GL.LINK_STATUS || name === GL.VALIDATE_STATUS) return native.gl(this.canvas, "programStatus", null, glId(program));
+      if (name === GL.ACTIVE_ATTRIBUTES) return native.gl(this.canvas, "inputs", null, glId(program));
+      if (name === GL.ACTIVE_UNIFORMS) return native.gl(this.canvas, "uniforms", null, glId(program));
+      return name === GL.DELETE_STATUS ? false : null;
+    }
+    getUniformLocation(program, name) {
+      const place = native.gl(this.canvas, "getUniformLocation", String(name), glId(program));
+      return place === null ? null : new WebGLUniformLocation(place);
+    }
+    getAttribLocation(program, name) { return native.gl(this.canvas, "getAttribLocation", String(name), glId(program)); }
+    bindAttribLocation(program, index, name) { native.gl(this.canvas, "bindAttribLocation", String(name), glId(program), index); }
+    shaderSource(shader, source) { native.gl(this.canvas, "shaderSource", String(source), glId(shader)); }
+    bufferData(target, data, usage) {
+      native.gl(this.canvas, "bufferData", typeof data === "number" ? new Uint8Array(data) : data, target);
+    }
+    bufferSubData(target, offset, data) { native.gl(this.canvas, "bufferSubData", data, target, offset); }
+    texImage2D(target, level, inner, ...rest) {
+      const isSource = rest.length < 5;
+      const [width, height, , format, type, data] = isSource ? [rest[2]?.width || 0, rest[2]?.height || 0, 0, GL.RGBA, GL.UNSIGNED_BYTE, rest[2]?.data] : rest;
+      native.gl(this.canvas, "texture", data || new Uint8Array(0), target, level, format, type, width, height, 0, 0, 0);
+    }
+    texSubImage2D(target, level, x, y, ...rest) {
+      const isSource = rest.length < 4;
+      const [width, height, format, type, data] = isSource ? [rest[2]?.width || 0, rest[2]?.height || 0, GL.RGBA, GL.UNSIGNED_BYTE, rest[2]?.data] : rest;
+      if (data) native.gl(this.canvas, "texture", data, target, level, format, type, width, height, 1, x, y);
+    }
+    texParameterf(target, name, value) { this.texParameteri(target, name, value); }
+    vertexAttribPointer(index, size, type, isNormal, stride, offset) {
+      native.gl(this.canvas, "vertexAttribPointer", null, index, size, type, isNormal ? 1 : 0, stride, offset);
+    }
+    blendFunc(from, to) { native.gl(this.canvas, "blendFunc", null, from, to, from, to); }
+    blendFuncSeparate(from, to, fromAlpha, toAlpha) { native.gl(this.canvas, "blendFunc", null, from, to, fromAlpha, toAlpha); }
+    blendEquation(mode) { native.gl(this.canvas, "blendEquation", null, mode, mode); }
+    blendEquationSeparate(color, alpha) { native.gl(this.canvas, "blendEquation", null, color, alpha); }
+    checkFramebufferStatus() { return GL.FRAMEBUFFER_UNSUPPORTED; }
+    getActiveAttrib(program, index) { return glInfo(native.gl(this.canvas, "input", null, glId(program), index)); }
+    getActiveUniform(program, index) { return glInfo(native.gl(this.canvas, "uniformAt", null, glId(program), index)); }
+  }
+  const glInfo = (text) => {
+    if (typeof text !== "string") return null;
+    const [name, size, type] = text.split(" ");
+    return { name, size: Number(size), type: Number(type) };
+  };
+  const glMethod = (name, run) => Object.defineProperty(WebGLRenderingContext.prototype, name, { value: run, writable: true, configurable: true });
+  for (const [name, value] of Object.entries(GL)) {
+    for (const owner of [WebGLRenderingContext, WebGLRenderingContext.prototype]) Object.defineProperty(owner, name, { value, enumerable: true });
+  }
+  for (const name of "drawArrays drawElements clear activeTexture texParameteri pixelStorei enableVertexAttribArray disableVertexAttribArray enable disable isEnabled viewport scissor depthRange clearColor blendColor clearDepth depthMask colorMask depthFunc cullFace frontFace getError".split(" ")) {
+    glMethod(name, function call(...values) { return native.gl(this.canvas, name, null, ...values); });
+  }
+  for (const name of "useProgram compileShader linkProgram attachShader detachShader deleteBuffer deleteTexture deleteShader deleteProgram".split(" ")) {
+    glMethod(name, function call(first, second) { native.gl(this.canvas, name, null, glId(first), glId(second)); });
+  }
+  for (const name of "bindBuffer bindTexture bindFramebuffer bindRenderbuffer".split(" ")) {
+    glMethod(name, function call(target, thing) { native.gl(this.canvas, name, null, target, glId(thing)); });
+  }
+  for (const [name, type] of [["createBuffer", WebGLBuffer], ["createTexture", WebGLTexture], ["createShader", WebGLShader], ["createProgram", WebGLProgram]]) {
+    glMethod(name, function call(kind = 0) { return new type(native.gl(this.canvas, name, null, kind)); });
+  }
+  for (const [name, type] of [["createFramebuffer", WebGLFramebuffer], ["createRenderbuffer", WebGLRenderbuffer]]) {
+    glMethod(name, function call() { return new type(native.gl(this.canvas, "createOther", null)); });
+  }
+  for (const name of "flush finish hint generateMipmap validateProgram stencilFunc stencilFuncSeparate stencilMask stencilMaskSeparate stencilOp stencilOpSeparate clearStencil lineWidth polygonOffset sampleCoverage renderbufferStorage framebufferRenderbuffer framebufferTexture2D deleteFramebuffer deleteRenderbuffer".split(" ")) {
+    glMethod(name, function call() {});
+  }
+  for (const size of [1, 2, 3, 4]) {
+    for (const kind of ["f", "i"]) {
+      glMethod(`uniform${size}${kind}`, function call(place, ...values) {
+        if (place) native.gl(this.canvas, "uniform", new Float32Array(values), glId(place));
+      });
+      glMethod(`uniform${size}${kind}v`, function call(place, values) {
+        if (place) native.gl(this.canvas, "uniform", values instanceof Float32Array ? values : new Float32Array(values), glId(place));
+      });
+    }
+    glMethod(`vertexAttrib${size}f`, function call(index, ...values) {
+      native.gl(this.canvas, "vertexAttrib", null, index, ...[...values, ...[0, 0, 0, 1].slice(size)]);
+    });
+    glMethod(`vertexAttrib${size}fv`, function call(index, values) { this[`vertexAttrib${size}f`](index, ...values); });
+    if (size === 1) continue;
+    glMethod(`uniformMatrix${size}fv`, function call(place, isTurned, values) {
+      if (place) native.gl(this.canvas, "uniform", values instanceof Float32Array ? values : new Float32Array(values), glId(place));
+    });
+  }
   mix(HTMLCanvasElement, {
-    getContext() { return null; },
+    getContext(kind, options) {
+      const known = contexts.get(this);
+      if (known) return known;
+      if (kind !== "webgl" && kind !== "experimental-webgl") return null;
+      const { alpha = true, preserveDrawingBuffer = false, antialias = true, depth = true, premultipliedAlpha = true } = options || {};
+      if (!native.glOpen(this, preserveDrawingBuffer, !alpha)) return null;
+      const chosen = { alpha, antialias, depth, desynchronized: false, failIfMajorPerformanceCaveat: false, powerPreference: "default", premultipliedAlpha, preserveDrawingBuffer, stencil: false };
+      const context = new WebGLRenderingContext(TOKEN, this, chosen);
+      contexts.set(this, context);
+      return context;
+    },
     toDataURL() { return "data:,"; },
   });
   const HTMLMediaElement = html("");
-  reflect(HTMLMediaElement, "src poster", asUrl);
-  reflect(HTMLMediaElement, "autoplay controls loop muted playsInline", asFlag);
+  reflect(HTMLMediaElement, "poster", asUrl);
+  reflect(HTMLMediaElement, "autoplay controls loop playsInline", asFlag);
+  const [PAUSED, PLAYING, WAITING, SEEKING, ENDED] = [0, 1, 2, 3, 4];
+  const films = new Map();
+  const streams = new Map();
+  class MediaError {
+    constructor(code, message) { this.code = code; this.message = message; }
+  }
+  class TimeRanges {
+    constructor(spans) { Object.defineProperty(this, TOKEN, { value: spans }); }
+    get length() { return this[TOKEN].length; }
+    start(index) { return this.#at(index)[0]; }
+    end(index) { return this.#at(index)[1]; }
+    #at(index) {
+      if (!this[TOKEN][index]) throw new DOMException("There is no such range", "IndexSizeError");
+      return this[TOKEN][index];
+    }
+  }
+  const overlap = (a, b) => a.flatMap(([from, to]) => b.map(([start, end]) => [Math.max(from, start), Math.min(to, end)])).filter(([from, to]) => from < to);
+  const reelOf = (element) => cached(element, "reel", () => ({
+    film: 0, source: null, stream: null, wantsPlay: false, isMuted: element.hasAttribute("muted"), volume: 1, rate: 1, defaultRate: 1,
+    time: 0, at: 0, pace: PAUSED, duration: NaN, width: 0, height: 0, ready: 0, network: 0, spans: [], error: null, promises: [], isSeeking: false,
+    isEnded: false, played: 0, lastTime: 0, object: null,
+  }));
+  const tellReel = (element, ...types) => {
+    for (const type of types) native.job(() => { send(element, new Event(type)); });
+  };
+  const canDecode = (type, isStream) => {
+    const able = native.able();
+    if (!able) return "";
+    const [hasH264, hasVp9, hasAv1] = able;
+    const [, kind = "", rest = ""] = /^\s*([^;]+?)\s*(?:;(.*))?$/.exec(String(type).toLowerCase()) || [];
+    const boxes = isStream ? /^(video|audio)\/(mp4|webm)$|^audio\/(mpeg|aac)$/ : /^(video|audio)\/(mp4|webm|ogg|x-m4a|quicktime)$|^audio\/(mpeg|mp3|aac|wav|x-wav|wave|flac|x-flac)$/;
+    if (!boxes.test(kind)) return "";
+    const codecs = /codecs\s*=\s*("[^"]*"|[^;]*)/.exec(rest);
+    if (!codecs) return isStream && /^(video|audio)\/(mp4|webm)$/.test(kind) ? "maybe" : "maybe";
+    const known = codecs[1].replace(/"/g, "").split(",").map((name) => name.trim()).filter(Boolean);
+    const isKnown = (name) => {
+      if (/^vp0?9/.test(name)) return hasVp9 || !hasH264 || !isStream ? !/^vp09\.0?[23]/.test(name) : false;
+      if (/^av01/.test(name)) return hasAv1;
+      return /^(avc1|avc3|mp4a\.40|mp4a\.67|mp4a\.69|mp4a\.6b|mp4a$|mp3|vp8|opus|vorbis|flac|1$)/.test(name);
+    };
+    return known.every(isKnown) ? "probably" : "";
+  };
+  const spansOf = (reel) => {
+    if (!reel.stream) return reel.spans;
+    const lists = reel.stream[TOKEN].buffers.map((buffer) => buffer[TOKEN].spans);
+    return lists.length ? lists.reduce(overlap) : [];
+  };
+  const timeOf = (reel) => {
+    if (reel.pace !== PLAYING) return reel.time;
+    const time = reel.time + ((native.clock() - reel.at) / 1000) * reel.rate;
+    return Number.isFinite(reel.duration) ? Math.min(time, reel.duration) : time;
+  };
+  const judgeReel = (element, reel) => {
+    if (Number.isNaN(reel.duration)) return;
+    const time = timeOf(reel);
+    const span = spansOf(reel).find(([from, to]) => from <= time + 0.2 && time < to);
+    const isLast = span && span[1] >= reel.duration - 0.2;
+    const ready = reel.isSeeking || !span ? 1 : span[1] - time > 0.5 || isLast ? 4 : 2;
+    const before = reel.ready;
+    reel.ready = ready;
+    if (before < 2 && ready >= 2 && !reel.hasData) {
+      reel.hasData = true;
+      tellReel(element, "loadeddata");
+    }
+    if (before < 3 && ready >= 3) {
+      tellReel(element, "canplay", "canplaythrough");
+      if (reel.wantsPlay) startedReel(element, reel);
+      else if (element.autoplay && reel.isFresh) element.play().catch(() => {});
+      reel.isFresh = false;
+    }
+  };
+  const startedReel = (element, reel) => {
+    tellReel(element, "playing");
+    for (const { resolve } of reel.promises.splice(0)) resolve();
+  };
+  const stopReel = (element, reel, name, text) => {
+    for (const { reject } of reel.promises.splice(0)) reject(new DOMException(text, name));
+  };
+  const failReel = (element, reel, code, text) => {
+    reel.error = new MediaError(code, text);
+    reel.network = 3;
+    stopReel(element, reel, "NotSupportedError", text);
+    tellReel(element, "error");
+  };
+  const soundOf = (reel) => (reel.isMuted ? 0 : Math.round(reel.volume * 100));
+  const chosenFilm = (element) => {
+    if (element.hasAttribute("src")) return element.src;
+    for (const source of element.querySelectorAll("source")) {
+      if (source.src && (!source.type || canDecode(source.type, false))) return source.src;
+    }
+    return "";
+  };
+  const loadReel = (element, isForced) => {
+    const reel = reelOf(element);
+    const source = reel.object || chosenFilm(element);
+    if (!isForced && source === reel.source) return;
+    if (!source && !reel.source) return;
+    if (reel.film) {
+      films.delete(reel.film);
+      native.filmClose(element);
+      if (reel.stream) closeStream(reel.stream);
+      tellReel(element, "abort", "emptied");
+    }
+    stopReel(element, reel, "AbortError", "The media was loaded again");
+    Object.assign(reel, {
+      source, film: 0, stream: null, time: 0, pace: PAUSED, duration: NaN, width: 0, height: 0, ready: 0, network: source ? 2 : 0, spans: [], error: null,
+      isSeeking: false, isEnded: false, hasData: false, isFresh: true,
+    });
+    if (!source) return;
+    tellReel(element, "loadstart");
+    if (!native.able()) return failReel(element, reel, 4, "Media cannot be played here");
+    const stream = typeof source === "string" ? streams.get(source) : source;
+    const film = native.filmOpen(element, stream ? null : source);
+    if (film === null) return failReel(element, reel, 4, "The media address is not allowed");
+    reel.film = film;
+    films.set(film, element);
+    native.filmOrder(film, "sound", soundOf(reel));
+    if (reel.rate !== 1) native.filmOrder(film, "speed", reel.rate * 100);
+    if (reel.wantsPlay) native.filmOrder(film, "play");
+    if (stream) {
+      reel.stream = stream;
+      openStream(stream, element);
+    }
+  };
+  const seekReel = (element, reel, time) => {
+    const target = Math.max(0, Number.isFinite(reel.duration) ? Math.min(time, reel.duration) : time);
+    reel.time = target;
+    reel.at = native.clock();
+    if (!reel.film || Number.isNaN(reel.duration)) return;
+    reel.isSeeking = true;
+    reel.isEnded = false;
+    reel.pace = SEEKING;
+    native.filmOrder(reel.film, "seek", target * 1000);
+    tellReel(element, "seeking");
+    judgeReel(element, reel);
+  };
   mix(HTMLMediaElement, {
-    paused: true, duration: NaN, currentTime: 0, volume: 1, readyState: 0, networkState: 0, ended: false,
-    canPlayType() { return ""; },
-    load() {},
-    pause() {},
-    play() { return Promise.reject(new DOMException("Media is not supported", "NotSupportedError")); },
+    get src() { return asUrl("src").get.call(this); },
+    set src(value) {
+      this.setAttribute("src", value);
+      loadReel(this, true);
+    },
+    get srcObject() { return reelOf(this).object; },
+    set srcObject(value) {
+      reelOf(this).object = value;
+      loadReel(this, true);
+    },
+    get currentSrc() { const { source } = reelOf(this); return typeof source === "string" ? source : ""; },
+    get paused() { return !reelOf(this).wantsPlay; },
+    get ended() { return reelOf(this).isEnded; },
+    get seeking() { return reelOf(this).isSeeking; },
+    get duration() { return reelOf(this).duration; },
+    get readyState() { return reelOf(this).ready; },
+    get networkState() { return reelOf(this).network; },
+    get error() { return reelOf(this).error; },
+    get buffered() { return new TimeRanges(spansOf(reelOf(this))); },
+    get seekable() {
+      const { duration } = reelOf(this);
+      const { buffered } = this;
+      if (Number.isFinite(duration)) return new TimeRanges([[0, duration]]);
+      return new TimeRanges(buffered.length ? [[0, buffered.end(buffered.length - 1)]] : []);
+    },
+    get played() { const reel = reelOf(this); return new TimeRanges(reel.time > 0 ? [[0, timeOf(reel)]] : []); },
+    get currentTime() { return timeOf(reelOf(this)); },
+    set currentTime(value) { seekReel(this, reelOf(this), Number(value)); },
+    get volume() { return reelOf(this).volume; },
+    set volume(value) {
+      if (!(value >= 0 && value <= 1)) throw new DOMException("The volume must be between 0 and 1", "IndexSizeError");
+      const reel = reelOf(this);
+      reel.volume = Number(value);
+      if (reel.film) native.filmOrder(reel.film, "sound", soundOf(reel));
+      tellReel(this, "volumechange");
+    },
+    get muted() { return reelOf(this).isMuted; },
+    set muted(value) {
+      const reel = reelOf(this);
+      if (reel.isMuted === !!value) return;
+      reel.isMuted = !!value;
+      if (reel.film) native.filmOrder(reel.film, "sound", soundOf(reel));
+      tellReel(this, "volumechange");
+    },
+    get defaultMuted() { return this.hasAttribute("muted"); },
+    set defaultMuted(value) { this.toggleAttribute("muted", !!value); },
+    get playbackRate() { return reelOf(this).rate; },
+    set playbackRate(value) {
+      const reel = reelOf(this);
+      reel.time = timeOf(reel);
+      reel.at = native.clock();
+      reel.rate = Math.min(4, Math.max(0.25, Number(value) || 1));
+      if (reel.film) native.filmOrder(reel.film, "speed", reel.rate * 100);
+      tellReel(this, "ratechange");
+    },
+    get defaultPlaybackRate() { return reelOf(this).defaultRate; },
+    set defaultPlaybackRate(value) { reelOf(this).defaultRate = Number(value); },
+    get preload() { return this.getAttribute("preload") || "auto"; },
+    set preload(value) { this.setAttribute("preload", value); },
+    get textTracks() { return cached(this, "textTracks", () => Object.assign(new EventTarget(), { length: 0, [Symbol.iterator]: () => [][Symbol.iterator]() })); },
+    addTextTrack(kind, label = "", language = "") { return Object.assign(new EventTarget(), { kind, label, language, mode: "disabled", cues: [], activeCues: [], addCue() {}, removeCue() {} }); },
+    get mediaKeys() { return null; },
+    setMediaKeys(keys) { return keys ? refused("Protected media is not supported", "NotSupportedError") : Promise.resolve(); },
+    preservesPitch: false,
+    canPlayType(type) { return canDecode(type, false); },
+    load() { loadReel(this, true); },
+    pause() {
+      const reel = reelOf(this);
+      if (!reel.wantsPlay) return;
+      reel.time = timeOf(reel);
+      reel.wantsPlay = false;
+      if (reel.pace === PLAYING) reel.pace = PAUSED;
+      if (reel.film) native.filmOrder(reel.film, "pause");
+      stopReel(this, reel, "AbortError", "Playback was paused");
+      tellReel(this, "timeupdate", "pause");
+    },
+    play() {
+      const reel = reelOf(this);
+      if (!native.used() && soundOf(reel) > 0 && !reel.played) return refused("Playback with sound needs a click first");
+      loadReel(this, false);
+      if (reel.error) return refused(reel.error.message, "NotSupportedError");
+      reel.isFresh = false;
+      if (reel.isEnded) seekReel(this, reel, 0);
+      const wasWaiting = !reel.wantsPlay;
+      reel.wantsPlay = true;
+      reel.played = 1;
+      if (reel.film) native.filmOrder(reel.film, "play");
+      if (wasWaiting) tellReel(this, "play");
+      if (reel.pace === PLAYING) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        reel.promises.push({ resolve, reject });
+        if (reel.ready >= 3) startedReel(this, reel);
+        else if (wasWaiting) tellReel(this, "waiting");
+      });
+    },
+    fastSeek(time) { this.currentTime = time; },
+    captureStream() { throw new DOMException("Capture is not supported", "NotSupportedError"); },
   });
+  handled(HTMLMediaElement.prototype, "abort canplay canplaythrough durationchange emptied ended loadeddata loadedmetadata loadstart pause play playing progress ratechange seeked seeking stalled suspend timeupdate volumechange waiting encrypted".split(" "));
+  const filmNews = {
+    known(element, reel, duration, width, height) {
+      const isFirst = Number.isNaN(reel.duration);
+      const wanted = reel.stream && reel.stream[TOKEN].duration;
+      const next = Number.isNaN(wanted) || wanted === null ? duration : wanted;
+      const isChanged = next !== reel.duration;
+      reel.duration = next;
+      if (reel.stream && Number.isNaN(reel.stream[TOKEN].duration)) reel.stream[TOKEN].duration = duration;
+      const isResized = width > 0 && (width !== reel.width || height !== reel.height);
+      if (width > 0) [reel.width, reel.height] = [width, height];
+      if (isChanged) tellReel(element, "durationchange");
+      if (isResized) tellReel(element, "resize");
+      if (!isFirst) return;
+      reel.ready = 1;
+      reel.network = 1;
+      tellReel(element, "loadedmetadata");
+      if (reel.time > 0) seekReel(element, reel, reel.time);
+    },
+    loaded(element, reel, part, text) {
+      const spans = text ? text.split(" ").map((pair) => pair.split(",").map(Number)) : [];
+      if (reel.stream) fedStream(reel.stream, part, spans);
+      else reel.spans = spans;
+      judgeReel(element, reel);
+      tellReel(element, "progress");
+    },
+    at(element, reel, time, pace) {
+      const before = reel.pace;
+      if (reel.isSeeking && pace === SEEKING) return;
+      const wasSeeking = reel.isSeeking;
+      reel.isSeeking = false;
+      [reel.time, reel.at, reel.pace] = [time, native.clock(), pace];
+      judgeReel(element, reel);
+      if (wasSeeking) tellReel(element, "timeupdate", "seeked");
+      if (pace === PLAYING && before !== PLAYING && (before === WAITING || reel.promises.length)) startedReel(element, reel);
+      if (pace === WAITING && before === PLAYING) tellReel(element, "waiting");
+      if (pace === PLAYING || time !== reel.lastTime) tellReel(element, "timeupdate");
+      reel.lastTime = time;
+      if (pace !== ENDED || reel.isEnded || !reel.wantsPlay) return;
+      if (element.loop) return seekReel(element, reel, 0);
+      reel.isEnded = true;
+      reel.wantsPlay = false;
+      if (reel.film) native.filmOrder(reel.film, "pause");
+      tellReel(element, "timeupdate", "pause", "ended");
+    },
+    failed(element, reel) { failReel(element, reel, reel.ready ? 3 : 4, "The media cannot be decoded"); },
+  };
+  const pressReel = (element, along) => {
+    const reel = reelOf(element);
+    if (along >= 0) element.currentTime = along * reel.duration;
+    else if (element.paused) element.play().catch(() => {});
+    else element.pause();
+  };
+
+  class SourceBufferList extends EventTarget {
+    constructor() {
+      super();
+      Object.defineProperty(this, TOKEN, { value: [] });
+    }
+    get length() { return this[TOKEN].length; }
+    [Symbol.iterator]() { return this[TOKEN].values(); }
+  }
+  const relist = (list, type) => {
+    for (let index = 0; index <= list[TOKEN].length; index++) {
+      if (index < list[TOKEN].length) Object.defineProperty(list, index, { value: list[TOKEN][index], configurable: true, enumerable: true });
+      else delete list[index];
+    }
+    native.job(() => { send(list, new Event(type)); });
+  };
+  class SourceBuffer extends EventTarget {
+    constructor(stream, part, type) {
+      super();
+      Object.defineProperty(this, TOKEN, { value: { stream, part, type, spans: [], isBusy: false, offset: 0 } });
+      this.mode = "segments";
+      this.appendWindowStart = 0;
+      this.appendWindowEnd = Infinity;
+    }
+    get updating() { return this[TOKEN].isBusy; }
+    get buffered() {
+      if (!this[TOKEN].stream) throw new DOMException("The buffer was removed", "InvalidStateError");
+      return new TimeRanges(this[TOKEN].spans);
+    }
+    get timestampOffset() { return this[TOKEN].offset; }
+    set timestampOffset(value) {
+      busyCheck(this);
+      this[TOKEN].offset = Number(value);
+      native.filmOrder(filmOf(this), "shift", this[TOKEN].part, value < 0 ? 1 : 0, Math.abs(value) * 1000);
+    }
+    get textTracks() { return []; }
+    appendBuffer(data) {
+      busyCheck(this);
+      const { stream, part } = this[TOKEN];
+      const film = filmOf(this);
+      if (stream[TOKEN].state === "ended") {
+        stream[TOKEN].state = "open";
+        native.job(() => { send(stream, new Event("sourceopen")); });
+      }
+      const bytes = dataOf(data);
+      begin(this);
+      if (bytes.length) native.filmFeed(film, part, bytes);
+      else native.job(() => finish(this));
+    }
+    abort() {
+      const own = this[TOKEN];
+      const wasBusy = own.isBusy;
+      own.isBusy = false;
+      native.filmOrder(filmOf(this), "restart", own.part);
+      if (wasBusy) native.job(() => { send(this, new Event("abort")); send(this, new Event("updateend")); });
+    }
+    remove(from, to) {
+      busyCheck(this);
+      begin(this);
+      native.filmOrder(filmOf(this), "cut", this[TOKEN].part, from * 1000, Math.min(to, 4e6) * 1000);
+    }
+    changeType(type) {
+      busyCheck(this);
+      if (!MediaSource.isTypeSupported(type)) throw new DOMException("The type is not supported", "NotSupportedError");
+      this[TOKEN].type = type;
+    }
+  }
+  handled(SourceBuffer.prototype, ["updatestart", "update", "updateend", "error", "abort"]);
+  const filmOf = (buffer) => {
+    const { stream } = buffer[TOKEN];
+    const element = stream && stream[TOKEN].element;
+    if (!element) throw new DOMException("The buffer is not in use", "InvalidStateError");
+    return reelOf(element).film;
+  };
+  const busyCheck = (buffer) => {
+    if (buffer[TOKEN].isBusy) throw new DOMException("The buffer is still updating", "InvalidStateError");
+  };
+  const begin = (buffer) => {
+    buffer[TOKEN].isBusy = true;
+    native.job(() => { send(buffer, new Event("updatestart")); });
+  };
+  const finish = (buffer) => {
+    if (!buffer[TOKEN].isBusy) return;
+    buffer[TOKEN].isBusy = false;
+    send(buffer, new Event("update"));
+    send(buffer, new Event("updateend"));
+  };
+  class MediaSource extends EventTarget {
+    constructor() {
+      super();
+      Object.defineProperty(this, TOKEN, { value: { state: "closed", element: null, buffers: [], duration: NaN, last: 0 } });
+      this.sourceBuffers = new SourceBufferList();
+      this.activeSourceBuffers = new SourceBufferList();
+    }
+    static isTypeSupported(type) { return canDecode(type, true) !== ""; }
+    static canConstructInDedicatedWorker = false;
+    get readyState() { return this[TOKEN].state; }
+    get duration() { return this[TOKEN].state === "closed" ? NaN : this[TOKEN].duration; }
+    set duration(value) {
+      const own = this[TOKEN];
+      if (own.state !== "open") throw new DOMException("The source is not open", "InvalidStateError");
+      if (own.duration === value) return;
+      own.duration = Number(value);
+      const reel = reelOf(own.element);
+      if (Number.isNaN(reel.duration)) return;
+      reel.duration = own.duration;
+      tellReel(own.element, "durationchange");
+    }
+    addSourceBuffer(type) {
+      const own = this[TOKEN];
+      if (own.state !== "open") throw new DOMException("The source is not open", "InvalidStateError");
+      if (!MediaSource.isTypeSupported(type)) throw new DOMException("The type is not supported", "NotSupportedError");
+      const buffer = new SourceBuffer(this, own.last++, type);
+      own.buffers.push(buffer);
+      for (const list of [this.sourceBuffers, this.activeSourceBuffers]) {
+        list[TOKEN].push(buffer);
+        relist(list, "addsourcebuffer");
+      }
+      return buffer;
+    }
+    removeSourceBuffer(buffer) {
+      const own = this[TOKEN];
+      const at = own.buffers.indexOf(buffer);
+      if (at < 0) throw new DOMException("The buffer is not here", "NotFoundError");
+      own.buffers.splice(at, 1);
+      if (own.element) native.filmOrder(filmOf(buffer), "cut", buffer[TOKEN].part, 0, 4e9);
+      buffer[TOKEN].stream = null;
+      for (const list of [this.sourceBuffers, this.activeSourceBuffers]) {
+        list[TOKEN].splice(list[TOKEN].indexOf(buffer), 1);
+        relist(list, "removesourcebuffer");
+      }
+    }
+    endOfStream() {
+      const own = this[TOKEN];
+      if (own.state !== "open") throw new DOMException("The source is not open", "InvalidStateError");
+      own.state = "ended";
+      const reel = reelOf(own.element);
+      native.filmOrder(reel.film, "finish");
+      const ends = own.buffers.flatMap((buffer) => buffer[TOKEN].spans.map(([, to]) => to));
+      if (ends.length) {
+        own.duration = reel.duration = Math.max(...ends);
+        tellReel(own.element, "durationchange");
+      }
+      judgeReel(own.element, reel);
+      native.job(() => { send(this, new Event("sourceended")); });
+    }
+    setLiveSeekableRange() {}
+    clearLiveSeekableRange() {}
+  }
+  handled(MediaSource.prototype, ["sourceopen", "sourceended", "sourceclose"]);
+  const openStream = (stream, element) => {
+    Object.assign(stream[TOKEN], { state: "open", element });
+    native.job(() => { send(stream, new Event("sourceopen")); });
+  };
+  const closeStream = (stream) => {
+    Object.assign(stream[TOKEN], { state: "closed", element: null, buffers: [], duration: NaN });
+    for (const list of [stream.sourceBuffers, stream.activeSourceBuffers]) list[TOKEN].length = 0;
+    native.job(() => { send(stream, new Event("sourceclose")); });
+  };
+  const fedStream = (stream, part, spans) => {
+    const buffer = stream[TOKEN].buffers.find((item) => item[TOKEN].part === part);
+    if (!buffer) return;
+    buffer[TOKEN].spans = spans;
+    native.job(() => finish(buffer));
+  };
   const HTMLVideoElement = html("video", HTMLMediaElement);
+  reflect(HTMLVideoElement, "width height", asNumber);
+  mix(HTMLVideoElement, {
+    get videoWidth() { return reelOf(this).width; },
+    get videoHeight() { return reelOf(this).height; },
+    disablePictureInPicture: true,
+    getVideoPlaybackQuality() { return { creationTime: native.clock(), droppedVideoFrames: 0, corruptedVideoFrames: 0, totalVideoFrames: Math.floor(timeOf(reelOf(this)) * 25) }; },
+    requestPictureInPicture() { return refused("Picture in picture is not supported", "NotSupportedError"); },
+    requestVideoFrameCallback(callback) { return requestAnimationFrame((now) => callback(now, { mediaTime: this.currentTime, width: this.videoWidth, height: this.videoHeight, presentedFrames: 1 })); },
+    cancelVideoFrameCallback(id) { cancelAnimationFrame(id); },
+  });
   const HTMLAudioElement = html("audio", HTMLMediaElement);
   const Audio = function Audio(source) {
     const audio = document.createElement("audio");
@@ -1415,7 +2145,7 @@
     get characterSet() { return "UTF-8"; }
     get charset() { return "UTF-8"; }
     get contentType() { return "text/html"; }
-    get cookie() { return native.stored("cookie", "keys", "").map((key) => key + "=" + native.stored("cookie", "get", key)).join("; "); }
+    get cookie() { return native.cookies(); }
     set cookie(value) {
       const [pair, ...rules] = String(value).split(";");
       const at = pair.indexOf("=");
@@ -1427,10 +2157,10 @@
         if (/^max-age$/i.test(key)) isGone = Number(item) <= 0;
         else if (/^expires$/i.test(key) && !isGone) isGone = Date.parse(item) <= Date.now();
       }
-      if (isGone) native.stored("cookie", "remove", name);
-      else native.stored("cookie", "set", name, pair.slice(at + 1).trim());
+      if (rules.some((rule) => /^\s*httponly\s*$/i.test(rule))) return;
+      native.cookie(name, isGone ? null : pair.slice(at + 1).trim(), String(value));
     }
-    get referrer() { return ""; }
+    get referrer() { return native.referrer(); }
     get lastModified() { return "01/01/1970 00:00:00"; }
     get hidden() { return false; }
     get visibilityState() { return "visible"; }
@@ -1460,7 +2190,7 @@
     createTextNode(text) { return native.create("text", text); }
     createComment(text) { return native.create("comment", text); }
     createDocumentFragment() { return native.create("fragment", ""); }
-    createAttribute(name) { return { name, value: "" }; }
+    createAttribute(name) { return new Attr(null, String(name).toLowerCase()); }
     createEvent(kind) {
       const type = { customevent: CustomEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, keyboardevent: KeyboardEvent, uievent: UIEvent }[String(kind).toLowerCase()];
       return new (type || Event)("");
@@ -1566,32 +2296,162 @@
   });
   const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: -1, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
 
+  const NODE_ORDER = 4;
   class Range {
     constructor() {
-      this.startContainer = this.endContainer = this.commonAncestorContainer = document;
+      this.startContainer = this.endContainer = document;
       this.startOffset = this.endOffset = 0;
     }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
-    setStart(node, offset) { this.startContainer = this.commonAncestorContainer = node; this.startOffset = offset; }
-    setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; }
-    selectNode(node) { this.selectNodeContents(node); }
-    selectNodeContents(node) { this.setStart(node, 0); this.setEnd(node, node.childNodes.length); }
-    setStartBefore(node) { this.setStart(node.parentNode, node.parentNode.childNodes.indexOf(node)); }
-    setEndAfter(node) { this.setEnd(node.parentNode, node.parentNode.childNodes.indexOf(node) + 1); }
-    collapse() { this.setEnd(this.startContainer, this.startOffset); }
+    get commonAncestorContainer() {
+      let at = this.startContainer;
+      while (at && !at.contains(this.endContainer)) at = at.parentNode;
+      return at || document;
+    }
+    setStart(node, offset) {
+      this.startContainer = node;
+      this.startOffset = offset;
+      if (comparePlaces(node, offset, this.endContainer, this.endOffset) > 0) this.collapse(true);
+    }
+    setEnd(node, offset) {
+      this.endContainer = node;
+      this.endOffset = offset;
+      if (comparePlaces(this.startContainer, this.startOffset, node, offset) > 0) this.collapse(false);
+    }
+    setStartBefore(node) { this.setStart(node.parentNode, placeOf(node)); }
+    setStartAfter(node) { this.setStart(node.parentNode, placeOf(node) + 1); }
+    setEndBefore(node) { this.setEnd(node.parentNode, placeOf(node)); }
+    setEndAfter(node) { this.setEnd(node.parentNode, placeOf(node) + 1); }
+    selectNode(node) { this.setStartBefore(node); this.setEndAfter(node); }
+    selectNodeContents(node) { this.setStart(node, 0); this.setEnd(node, lengthOf(node)); }
+    collapse(toStart = false) {
+      if (toStart) [this.endContainer, this.endOffset] = [this.startContainer, this.startOffset];
+      else [this.startContainer, this.startOffset] = [this.endContainer, this.endOffset];
+    }
     cloneRange() { return Object.assign(new Range(), this); }
-    deleteContents() { if (this.startContainer.nodeType === 1) this.startContainer.textContent = ""; }
+    comparePoint(node, offset) {
+      if (comparePlaces(node, offset, this.startContainer, this.startOffset) < 0) return -1;
+      return comparePlaces(node, offset, this.endContainer, this.endOffset) > 0 ? 1 : 0;
+    }
+    isPointInRange(node, offset) { return this.comparePoint(node, offset) === 0; }
+    intersectsNode(node) {
+      const { parentNode } = node;
+      if (!parentNode) return true;
+      return comparePlaces(parentNode, placeOf(node), this.endContainer, this.endOffset) < 0
+        && comparePlaces(parentNode, placeOf(node) + 1, this.startContainer, this.startOffset) > 0;
+    }
+    compareBoundaryPoints(how, other) {
+      const mine = how === 0 || how === 3 ? "start" : "end";
+      const theirs = how === 0 || how === 1 ? "start" : "end";
+      return comparePlaces(this[mine + "Container"], this[mine + "Offset"], other[theirs + "Container"], other[theirs + "Offset"]);
+    }
+    cloneContents() { return takeRange(this, false); }
+    extractContents() { return takeRange(this, true); }
+    deleteContents() { takeRange(this, true); }
+    insertNode(node) {
+      const at = this.startContainer;
+      if (at.nodeType === 3) at.parentNode.insertBefore(node, this.startOffset ? at.splitText(this.startOffset) : at);
+      else at.insertBefore(node, at.childNodes[this.startOffset] || null);
+    }
+    surroundContents(node) {
+      node.append(this.extractContents());
+      this.insertNode(node);
+      this.selectNode(node);
+    }
     detach() {}
     createContextualFragment(markup) { return native.parse(markup, "body"); }
-    getBoundingClientRect() { return this.startContainer.nodeType === 1 ? this.startContainer.getBoundingClientRect() : new DOMRect(); }
-    getClientRects() { return []; }
-    toString() { return this.startContainer === this.endContainer ? this.startContainer.textContent : ""; }
+    getBoundingClientRect() {
+      const at = this.startContainer.nodeType === 1 ? this.startContainer.childNodes[this.startOffset] || this.startContainer : this.startContainer;
+      const element = at.nodeType === 1 ? at : at.parentElement;
+      return element ? element.getBoundingClientRect() : new DOMRect();
+    }
+    getClientRects() { return this.collapsed ? [] : [this.getBoundingClientRect()]; }
+    toString() { return takeRange(this, false).textContent; }
   }
+  const placeOf = (node) => Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+  const lengthOf = (node) => (node.childNodes && node.nodeType !== 3 && node.nodeType !== 8 ? node.childNodes.length : node.data.length);
+  const comparePlaces = (a, from, b, to) => {
+    if (a === b) return Math.sign(from - to);
+    if (a.contains(b)) {
+      let child = b;
+      while (child.parentNode !== a) child = child.parentNode;
+      return placeOf(child) < from ? 1 : -1;
+    }
+    if (b.contains(a)) return -comparePlaces(b, to, a, from);
+    return a.compareDocumentPosition(b) & NODE_ORDER ? -1 : 1;
+  };
+  const takeRange = (range, isMoving) => {
+    const out = document.createDocumentFragment();
+    const { startContainer: first, startOffset: from, endContainer: last, endOffset: to } = range;
+    if (range.collapsed) return out;
+    if (first === last && first.nodeType !== 1 && first.nodeType !== 11) {
+      out.append(first.data.slice(from, to));
+      if (isMoving) first.data = first.data.slice(0, from) + first.data.slice(to);
+      return out;
+    }
+    const root = range.commonAncestorContainer;
+    const copy = (node, into) => {
+      if (!range.intersectsNode(node)) return;
+      const isWhole = comparePlaces(node.parentNode, placeOf(node), first, from) >= 0 && comparePlaces(node.parentNode, placeOf(node) + 1, last, to) <= 0;
+      if (isWhole) return void into.append(isMoving ? doomed(node) : node.cloneNode(true));
+      if (node.nodeType !== 1) {
+        const start = node === first ? from : 0;
+        const end = node === last ? to : node.data.length;
+        into.append(node.data.slice(start, end));
+        if (isMoving) cuts.push(() => { node.data = node.data.slice(0, start) + node.data.slice(end); });
+        return;
+      }
+      const shell = node.cloneNode(false);
+      into.append(shell);
+      for (const child of [...node.childNodes]) copy(child, shell);
+    };
+    const cuts = [];
+    const doomed = (node) => {
+      cuts.push(() => node.remove());
+      return node.cloneNode(true);
+    };
+    for (const child of [...root.childNodes]) copy(child, out);
+    cuts.forEach((cut) => cut());
+    if (isMoving) range.collapse(true);
+    return out;
+  };
+  const chosen = { range: null };
+  const chosenAt = (name, missing) => (chosen.range ? chosen.range[name] : missing);
   const selection = {
-    rangeCount: 0, isCollapsed: true, type: "None", anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0,
-    addRange() {}, removeAllRanges() {}, removeRange() {}, empty() {}, collapse() {}, selectAllChildren() {},
-    getRangeAt() { throw new DOMException("There is no selection", "IndexSizeError"); },
-    toString() { return ""; },
+    get rangeCount() { return chosen.range ? 1 : 0; },
+    get isCollapsed() { return chosenAt("collapsed", true); },
+    get type() { return chosen.range ? (chosen.range.collapsed ? "Caret" : "Range") : "None"; },
+    get anchorNode() { return chosenAt("startContainer", null); },
+    get anchorOffset() { return chosenAt("startOffset", 0); },
+    get focusNode() { return chosenAt("endContainer", null); },
+    get focusOffset() { return chosenAt("endOffset", 0); },
+    addRange(range) { chosen.range = chosen.range || range; },
+    removeRange(range) { if (chosen.range === range) chosen.range = null; },
+    removeAllRanges() { chosen.range = null; },
+    empty() { chosen.range = null; },
+    collapse(node, offset = 0) { this.setBaseAndExtent(node, offset, node, offset); },
+    collapseToStart() { chosen.range?.collapse(true); },
+    collapseToEnd() { chosen.range?.collapse(false); },
+    extend(node, offset = 0) { chosen.range?.setEnd(node, offset); },
+    modify() {},
+    selectAllChildren(node) { this.setBaseAndExtent(node, 0, node, node.childNodes.length); },
+    setBaseAndExtent(first, from, last, to) {
+      chosen.range = null;
+      if (!first) return;
+      chosen.range = new Range();
+      const isBackward = comparePlaces(first, from, last, to) > 0;
+      const [start, end] = isBackward ? [[last, to], [first, from]] : [[first, from], [last, to]];
+      chosen.range.setEnd(...end);
+      chosen.range.setStart(...start);
+      chosen.range.setEnd(...end);
+    },
+    containsNode(node) { return !!chosen.range && chosen.range.intersectsNode(node); },
+    deleteFromDocument() { chosen.range?.deleteContents(); },
+    getRangeAt(index) {
+      if (index !== 0 || !chosen.range) throw new DOMException("There is no selection", "IndexSizeError");
+      return chosen.range;
+    },
+    toString() { return chosen.range ? chosen.range.toString() : ""; },
   };
   class DOMParser {
     parseFromString(markup) {
@@ -1670,8 +2530,21 @@
     }
     static canParse(text, base) { return native.url(String(text), base) !== null; }
     static parse(text, base) { return URL.canParse(text, base) ? new URL(text, base) : null; }
-    static createObjectURL() { return "blob:null"; }
-    static revokeObjectURL() {}
+    static createObjectURL(blob) {
+      if (blob instanceof MediaSource) {
+        const address = "blob:" + native.origin() + "/" + crypto.randomUUID();
+        streams.set(address, blob);
+        return address;
+      }
+      if (!(blob instanceof Blob)) throw new TypeError("An object address needs a blob");
+      const address = "blob:" + native.origin() + "/" + crypto.randomUUID();
+      native.blob(address, blob.type, blob[TOKEN]);
+      return address;
+    }
+    static revokeObjectURL(address) {
+      if (streams.has(String(address))) return void setTimeout(() => streams.delete(String(address)), 10000);
+      native.unblob(String(address));
+    }
     get username() { return ""; }
     get password() { return ""; }
     get searchParams() {
@@ -1865,13 +2738,15 @@
 
   class Blob {
     constructor(parts = [], options = {}) {
-      const all = [];
-      for (const part of parts) {
-        const bytes = bytesOf(part);
-        for (let i = 0; i < bytes.length; i++) all.push(bytes[i]);
+      const pieces = Array.from(parts, bytesOf);
+      const all = new Uint8Array(pieces.reduce((sum, piece) => sum + piece.length, 0));
+      let at = 0;
+      for (const piece of pieces) {
+        all.set(piece, at);
+        at += piece.length;
       }
       this.type = String(options.type || "").toLowerCase();
-      Object.defineProperty(this, TOKEN, { value: new Uint8Array(all) });
+      Object.defineProperty(this, TOKEN, { value: all });
     }
     get size() { return this[TOKEN].length; }
     text() { return Promise.resolve(native.decode(this[TOKEN])); }
@@ -2153,8 +3028,6 @@
   Object.assign(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
   const CloseEvent = class CloseEvent extends eventType(Event, { code: 0, reason: "", wasClean: false }) {};
   const AnimationPlaybackEvent = class AnimationPlaybackEvent extends eventType(Event, { currentTime: null, timelineTime: null }) {};
-  const AnimationEvent = class AnimationEvent extends eventType(Event, { animationName: "", elapsedTime: 0, pseudoElement: "" }) {};
-  const TransitionEvent = class TransitionEvent extends eventType(Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" }) {};
   const TouchEvent = class TouchEvent extends eventType(UIEvent, { ...modifiers, touches: [], targetTouches: [], changedTouches: [] }) {};
   const DragEvent = class DragEvent extends eventType(MouseEvent, { dataTransfer: null }) {};
   const ClipboardEvent = class ClipboardEvent extends eventType(Event, { clipboardData: null }) {};
@@ -2182,13 +3055,45 @@
   const SHOWN = Symbol();
   const RENEW = Symbol();
   const running = new Set();
+  const ownWords = ["easing", "offset", "composite"];
   const framesOf = (frames) => {
     if (!frames) return [];
-    if (typeof frames[Symbol.iterator] === "function") return [...frames];
-    const names = Object.keys(frames).filter((name) => name !== "easing" && name !== "offset" && name !== "composite");
-    const count = Math.max(0, ...names.map((name) => [].concat(frames[name]).length));
-    return Array.from({ length: count }, (_, at) => Object.fromEntries(names.map((name) => [name, [].concat(frames[name])[at]])));
+    let list;
+    if (typeof frames[Symbol.iterator] === "function") list = [...frames].map((frame) => ({ ...frame }));
+    else {
+      const names = Object.keys(frames).filter((name) => !ownWords.includes(name));
+      const places = new Map();
+      for (const name of names) {
+        const values = [].concat(frames[name]);
+        values.forEach((value, at) => {
+          const offset = values.length === 1 ? 1 : at / (values.length - 1);
+          places.set(offset, { ...places.get(offset), offset, [name]: value });
+        });
+      }
+      list = [...places.values()].sort((a, b) => a.offset - b.offset);
+    }
+    const last = list.length - 1;
+    list.forEach((frame, at) => {
+      if (typeof frame.offset === "number") return;
+      if (at === last) frame.offset = 1;
+      else if (at === 0) frame.offset = 0;
+      else {
+        const next = list.findIndex((other, i) => i > at && (typeof other.offset === "number" || i === last));
+        const end = typeof list[next].offset === "number" ? list[next].offset : 1;
+        const from = list[at - 1].offset;
+        frame.offset = from + (end - from) / (next - at + 1);
+      }
+    });
+    return list;
   };
+  const cssOf = (frame) => {
+    const lines = Object.keys(frame).filter((name) => !ownWords.includes(name)).map((name) => {
+      const own = name === "cssFloat" ? "float" : name.startsWith("--") ? name : name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+      return own + ":" + frame[name];
+    });
+    return lines.join(";") + ";animation-timing-function:" + (frame.easing || "linear");
+  };
+  let lastMotion = 0;
   class AnimationTimeline {
     get currentTime() { return native.clock(); }
   }
@@ -2207,9 +3112,9 @@
     constructor(target, frames, options) {
       super();
       this.target = target;
-      this.pseudoElement = null;
-      this.composite = "replace";
       const given = typeof options === "number" ? { duration: options } : options || {};
+      this.pseudoElement = given.pseudoElement || null;
+      this.composite = "replace";
       const pick = (name, other) => (given[name] === undefined ? other : given[name]);
       this[STATE] = {
         delay: pick("delay", 0), direction: pick("direction", "normal"), duration: pick("duration", "auto"), easing: pick("easing", "linear"),
@@ -2228,7 +3133,7 @@
       this.id = "";
       this.replaceState = "active";
       this.pending = false;
-      this[STATE] = { play: "idle", start: null, held: null, rate: 1, timer: 0, kept: null };
+      this[STATE] = { play: "idle", start: null, held: null, rate: 1, timer: 0, motion: ++lastMotion };
       this[RENEW]();
     }
     [RENEW]() {
@@ -2251,31 +3156,29 @@
       this[STATE].held = value;
       if (this[STATE].play === "running") this.play();
     }
-    [SHOWN](keeps) {
+    [SHOWN]() {
       const { effect } = this;
       const state = this[STATE];
-      if (state.kept && !keeps) {
-        for (const [name, value] of state.kept) effect.target.style[name] = value;
-        state.kept = null;
-      }
       const frames = effect && effect[TOKEN];
-      if (!keeps || !frames || !frames.length || !effect.target || state.kept) return;
-      const last = frames[state.rate < 0 || effect[STATE].direction === "reverse" ? 0 : frames.length - 1];
-      state.kept = [];
-      for (const name of Object.keys(last)) {
-        if (name === "easing" || name === "offset" || name === "composite") continue;
-        state.kept.push([name, effect.target.style[name]]);
-        effect.target.style[name] = last[name];
-      }
+      const isShown = state.play === "running" || state.play === "paused" || state.play === "finished";
+      if (!effect || !effect.target || !frames.length || !isShown) return native.unmotion(state.motion);
+      const timing = effect[STATE];
+      const rate = Math.abs(state.rate) || 1;
+      const pseudo = String(effect.pseudoElement || "").replace(/:/g, "");
+      const list = frames.map((frame) => [frame.offset, cssOf(frame)]);
+      const back = timing.direction.includes("reverse") !== state.rate < 0;
+      const numbers = [(timing.delay || 0) / rate, (Number(timing.duration) || 0) / rate, timing.iterations, (state.held || 0) / rate];
+      const flags = [back, timing.direction.startsWith("alternate"), /^(backwards|both)$/.test(timing.fill), /^(forwards|both)$/.test(timing.fill), state.play !== "running"];
+      native.motion(effect.target, state.motion, list, numbers, flags, String(timing.easing), pseudo);
     }
     play() {
       const state = this[STATE];
       if (state.play === "finished") this[RENEW]();
       if (state.play === "finished" || state.held === null) state.held = 0;
       native.untimer(state.timer);
-      this[SHOWN](false);
       state.start = native.clock() - state.held / (state.rate || 1);
       state.play = "running";
+      this[SHOWN]();
       running.add(this);
       const end = this.effect ? this.effect.getComputedTiming().endTime : 0;
       if (end !== Infinity && state.rate) state.timer = native.timer(() => this.finish(), Math.max(0, (end - state.held) / Math.abs(state.rate)));
@@ -2285,6 +3188,7 @@
       state.held = this.currentTime || 0;
       native.untimer(state.timer);
       state.play = "paused";
+      this[SHOWN]();
     }
     reverse() {
       this[STATE].rate = -this[STATE].rate;
@@ -2294,8 +3198,11 @@
     updatePlaybackRate(rate) { this[STATE].rate = rate; }
     persist() { this.replaceState = "persisted"; }
     commitStyles() {
-      this[SHOWN](true);
-      this[STATE].kept = null;
+      const { effect } = this;
+      const last = effect && effect[TOKEN][effect[TOKEN].length - 1];
+      if (!last || !effect.target) return;
+      const shown = getComputedStyle(effect.target);
+      for (const name of Object.keys(last)) if (!ownWords.includes(name)) effect.target.style[name] = shown[name] || last[name];
     }
     finish() {
       const state = this[STATE];
@@ -2304,7 +3211,7 @@
       state.held = timing.endTime;
       state.play = "finished";
       running.delete(this);
-      this[SHOWN](timing.fill === "forwards" || timing.fill === "both");
+      this[SHOWN]();
       state.resolve(this);
       send(this, new AnimationPlaybackEvent("finish", { currentTime: state.held, timelineTime: native.clock() }));
     }
@@ -2312,7 +3219,7 @@
       const state = this[STATE];
       if (state.play === "idle") return;
       native.untimer(state.timer);
-      this[SHOWN](false);
+      native.unmotion(state.motion);
       if (state.play !== "finished") state.reject(new DOMException("The animation was cancelled", "AbortError"));
       Object.assign(state, { play: "idle", start: null, held: null });
       this[RENEW]();
@@ -2871,35 +3778,320 @@
     postMessage() {}
     close() {}
   }
+  const localPorts = new Map();
   class MessagePort extends EventTarget {
-    postMessage(data) {
-      const other = this[TOKEN].other;
-      const message = structuredClone(data);
-      native.timer(() => send(other, new MessageEvent("message", { data: message })), 0);
+    postMessage(data, options) {
+      const { id, isShut } = this[TOKEN];
+      if (isShut) return;
+      const { text, ports } = pack(data, transferred(options));
+      native.mail(id, text, ports);
     }
-    start() {}
-    close() {}
+    start() {
+      const state = this[TOKEN];
+      if (state.isOpen) return;
+      state.isOpen = true;
+      const waiting = state.waiting.splice(0);
+      if (waiting.length) native.timer(() => waiting.forEach((text) => tellPort(this, text)), 0);
+    }
+    close() {
+      const { id } = this[TOKEN];
+      this[TOKEN].isShut = true;
+      localPorts.delete(id);
+      native.shut(id);
+    }
+    addEventListener(type, callback, options) { super.addEventListener(type, callback, options); }
   }
+  const tellPort = (port, text) => {
+    const { data, ports } = unpack(text);
+    send(port, new MessageEvent("message", { data, ports }));
+  };
+  const makePort = (id) => {
+    const port = Reflect.construct(MessagePort, []);
+    Object.defineProperty(port, TOKEN, { value: { id, isOpen: false, isShut: false, waiting: [] } });
+    localPorts.set(id, port);
+    return port;
+  };
   class MessageChannel {
     constructor() {
-      this.port1 = new MessagePort();
-      this.port2 = new MessagePort();
-      Object.defineProperty(this.port1, TOKEN, { value: { other: this.port2 } });
-      Object.defineProperty(this.port2, TOKEN, { value: { other: this.port1 } });
+      const [first, second] = native.pair();
+      this.port1 = makePort(first);
+      this.port2 = makePort(second);
     }
   }
-  handled(MessagePort.prototype, ["message"]);
+  handled(MessagePort.prototype, ["message", "messageerror"]);
+  {
+    const { get, set } = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+    Object.defineProperty(MessagePort.prototype, "onmessage", {
+      configurable: true, enumerable: true, get,
+      set(value) {
+        set.call(this, value);
+        this.start();
+      },
+    });
+  }
+
+  const views = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, DataView };
+  const errors = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError };
+  const { stringify, parse } = JSON;
+  const transferred = (options) => (Array.isArray(options) ? options : (options && options.transfer) || []);
+  const bytesText = (buffer) => {
+    const bytes = new Uint8Array(buffer);
+    const parts = [];
+    for (let at = 0; at < bytes.length; at += 8192) parts.push(String.fromCharCode(...bytes.subarray(at, at + 8192)));
+    return native.btoa(parts.join(""));
+  };
+  const textBytes = (text) => {
+    const source = native.atob(text);
+    const bytes = new Uint8Array(source.length);
+    for (let i = 0; i < source.length; i++) bytes[i] = source.charCodeAt(i);
+    return bytes.buffer;
+  };
+  const pack = (root, transfer) => {
+    const table = [];
+    const seen = new Map();
+    const ports = [];
+    const rare = new Map([[undefined, 1], [Infinity, 3], [-Infinity, 4]]);
+    const refuse = () => { throw new DOMException("The value cannot be cloned", "DataCloneError"); };
+    const put = (value) => {
+      if (typeof value === "string" || typeof value === "boolean" || value === null) return value;
+      if (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) return value;
+      if (rare.has(value)) return [-rare.get(value)];
+      if (typeof value === "number") return [value === 0 ? -5 : -2];
+      if (typeof value === "bigint") return [-6, String(value)];
+      if (typeof value !== "object" || value instanceof Node) refuse();
+      if (seen.has(value)) return [seen.get(value)];
+      const at = table.length;
+      seen.set(value, at);
+      table.push(null);
+      table[at] = describe(value);
+      return [at];
+    };
+    const describe = (value) => {
+      if (Array.isArray(value)) return ["a", Array.from(value, put)];
+      if (value instanceof Date) return ["d", put(value.getTime())];
+      if (value instanceof RegExp) return ["r", value.source, value.flags];
+      if (value instanceof Map) return ["m", [...value].map(([key, item]) => [put(key), put(item)])];
+      if (value instanceof Set) return ["s", [...value].map(put)];
+      if (value instanceof ArrayBuffer) return ["b", bytesText(value)];
+      if (ArrayBuffer.isView(value)) return ["v", value[Symbol.toStringTag] || "DataView", bytesText(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength))];
+      if (value instanceof Error) return ["e", value.name, String(value.message)];
+      if (value instanceof MessagePort) {
+        if (!transfer.includes(value)) refuse();
+        const { id } = value[TOKEN];
+        ports.push(id);
+        localPorts.delete(id);
+        value[TOKEN].isShut = true;
+        return ["p", id];
+      }
+      if (value === global || value instanceof EventTarget) refuse();
+      return ["o", Object.keys(value).map((key) => [key, put(value[key])])];
+    };
+    const top = put(root);
+    const extra = transfer.filter((item) => item instanceof MessagePort).map(put);
+    return { text: stringify([top, extra, table]), ports: ports.join(",") };
+  };
+  const unpack = (text) => {
+    const [top, extra, table] = parse(text);
+    const made = new Array(table.length);
+    const get = (value) => {
+      if (!Array.isArray(value)) return value;
+      const [at] = value;
+      if (at < 0) return [undefined, undefined, NaN, Infinity, -Infinity, -0][-at] ?? (at === -6 ? BigInt(value[1]) : at === -1 ? undefined : NaN);
+      return at in made ? made[at] : build(at);
+    };
+    const build = (at) => {
+      const [kind, first, second] = table[at];
+      if (kind === "a") {
+        const list = (made[at] = []);
+        for (const item of first) list.push(get(item));
+        return list;
+      }
+      if (kind === "o") {
+        const object = (made[at] = {});
+        for (const [key, item] of first) Object.defineProperty(object, key, { value: get(item), writable: true, enumerable: true, configurable: true });
+        return object;
+      }
+      if (kind === "m") {
+        const map = (made[at] = new Map());
+        for (const [key, item] of first) map.set(get(key), get(item));
+        return map;
+      }
+      if (kind === "s") {
+        const set = (made[at] = new Set());
+        for (const item of first) set.add(get(item));
+        return set;
+      }
+      if (kind === "d") return (made[at] = new Date(get(first)));
+      if (kind === "r") return (made[at] = new RegExp(first, second));
+      if (kind === "b") return (made[at] = textBytes(first));
+      if (kind === "v") return (made[at] = new (views[first] || Uint8Array)(textBytes(second)));
+      if (kind === "p") return (made[at] = makePort(first));
+      return (made[at] = Object.assign(new (errors[first] || Error)(second), {}));
+    };
+    return { data: get(top), ports: extra.map(get) };
+  };
+
+  class Worker extends EventTarget {
+    constructor(url, options) {
+      super();
+      const { port1, port2 } = new MessageChannel();
+      const { id } = port2[TOKEN];
+      localPorts.delete(id);
+      const window = native.work(String(url), id, String((options && options.name) || ""));
+      if (window === null) throw new DOMException("The worker cannot be started from this address", "SecurityError");
+      Object.defineProperty(this, TOKEN, { value: { port1, window } });
+      port1.onmessage = ({ data, ports }) => {
+        if (data && data[0] === "error") send(this, new ErrorEvent("error", { message: data[1] }));
+        else send(this, new MessageEvent("message", { data: data[1], ports }));
+      };
+    }
+    postMessage(data, options) { this[TOKEN].port1.postMessage(data, options); }
+    terminate() {
+      this[TOKEN].port1.close();
+      native.unwork(this[TOKEN].window);
+    }
+  }
+  handled(Worker.prototype, ["message", "messageerror", "error"]);
+  let workerPort = null;
+  const beWorker = (id, name, address) => {
+    workerPort = makePort(id);
+    const gone = "window document parent top frames frameElement opener localStorage sessionStorage history alert confirm prompt open screen scrollTo scroll scrollBy scrollX scrollY innerWidth innerHeight outerWidth outerHeight pageXOffset pageYOffset length visualViewport matchMedia getComputedStyle getSelection moveTo resizeTo print stop customElements requestAnimationFrame cancelAnimationFrame Window Document HTMLElement Element Node";
+    for (const key of gone.split(" ")) delete global[key];
+    class WorkerGlobalScope extends EventTarget {}
+    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+    Object.setPrototypeOf(global, DedicatedWorkerGlobalScope.prototype);
+    const parts = native.url(address) || native.url();
+    const [href, origin, protocol] = parts;
+    hidden(global, {
+      WorkerGlobalScope, DedicatedWorkerGlobalScope,
+      postMessage: (data, options) => workerPort.postMessage(["message", data], options),
+      close: () => workerPort.close(),
+      importScripts(...urls) {
+        for (const url of urls) {
+          const source = native.imported(String(url));
+          if (source === null) throw new DOMException("The script is on its way", "NetworkError");
+          if (source === false) throw new DOMException("The script cannot be loaded: " + url, "NetworkError");
+          native.evaluate(source);
+        }
+      },
+    });
+    Object.defineProperty(global, "name", { value: name, configurable: true, writable: true });
+    Object.defineProperty(global, "location", { value: Object.assign(new URL(parts ? address : href), {}), configurable: true });
+  };
+  const ownWindow = native.windows()[0];
+  const otherWindows = new Map();
+  const denied = () => { throw new DOMException("The page of another site cannot be touched", "SecurityError"); };
+  const windowOf = (id) => {
+    if (id === ownWindow) return global;
+    if (otherWindows.has(id)) return otherWindows.get(id);
+    const placeOf = new Proxy({}, {
+      get: (_, name) => (name === "replace" || name === "assign" ? (url) => native.go(id, String(url)) : typeof name === "symbol" ? undefined : denied()),
+      set: (_, name, value) => (name === "href" ? (native.go(id, String(value)), true) : denied()),
+    });
+    const parts = {
+      postMessage(data, target, options) {
+        const wanted = target && typeof target === "object" ? target.targetOrigin : target;
+        const list = transferred(target && typeof target === "object" ? target : options);
+        const at = wanted === undefined || wanted === "/" ? native.origin() : String(wanted);
+        const parsed = at === "*" ? null : native.url(at);
+        if (at !== "*" && at !== "null" && !parsed) throw new DOMException("The target origin is not valid: " + at, "SyntaxError");
+        const { text, ports } = pack(data, list);
+        native.post(id, parsed ? parsed[1] : at, text, ports);
+      },
+      focus() {}, blur() {}, close() {},
+    };
+    const known = {
+      window: () => proxy, self: () => proxy, frames: () => proxy, parent: () => windowOf(native.windows(id)[1]), top: () => windowOf(native.windows(id)[2]),
+      length: () => native.windows(id)[3].length, closed: () => !native.windows(id)[4], opener: () => null, location: () => placeOf, then: () => undefined,
+    };
+    const proxy = new Proxy(Object.create(null), {
+      get(_, name) {
+        if (typeof name === "symbol") return undefined;
+        if (name in parts) return parts[name];
+        if (name in known) return known[name]();
+        if (/^\d+$/.test(name)) {
+          const child = native.windows(id)[3][name];
+          return child === undefined ? undefined : windowOf(child);
+        }
+        const child = native.named(id, name);
+        return child === null ? denied() : windowOf(child);
+      },
+      set: (_, name, value) => (name === "location" ? (native.go(id, String(value)), true) : denied()),
+      has: (_, name) => name in parts || name in known,
+      ownKeys: () => [],
+      getOwnPropertyDescriptor: () => undefined,
+      getPrototypeOf: () => null,
+      deleteProperty: denied,
+      defineProperty: denied,
+    });
+    otherWindows.set(id, proxy);
+    return proxy;
+  };
+  const emptyWindows = new WeakMap();
+  const emptyWindowOf = (element) => {
+    if (emptyWindows.has(element)) return emptyWindows.get(element);
+    const own = implementation.createHTMLDocument("");
+    const values = Object.create(null);
+    const about = { href: "about:blank", protocol: "about:", host: "", hostname: "", pathname: "blank", search: "", hash: "", origin: "null", toString: () => "about:blank", replace: (url) => { element.src = url; }, assign: (url) => { element.src = url; } };
+    Object.assign(values, { document: own, parent: global, top: windowOf(native.windows()[2]), frameElement: element, location: about, name: element.name, length: 0, closed: false, opener: null });
+    const written = [];
+    Object.defineProperties(own, {
+      open: { value: () => ((written.length = 0), own), configurable: true },
+      write: { value: (...parts) => void written.push(...parts), configurable: true },
+      writeln: { value: (...parts) => void written.push(...parts, "\n"), configurable: true },
+      close: { value: () => { if (written.length) element.srcdoc = written.splice(0).join(""); }, configurable: true },
+      defaultView: { get: () => proxy, configurable: true },
+    });
+    const proxy = new Proxy(values, {
+      get(_, name) {
+        if (name === "window" || name === "self" || name === "frames" || name === "globalThis") return proxy;
+        return name in values ? values[name] : global[name];
+      },
+      set(_, name, value) {
+        if (name === "location") element.src = value;
+        else values[name] = value;
+        return true;
+      },
+      has: (_, name) => name in values || name in global,
+    });
+    emptyWindows.set(element, proxy);
+    return proxy;
+  };
   handled(BroadcastChannel.prototype, ["message"]);
 
-  const agent = "Mozilla/5.0 (X11; HamixOS x86_64) NookBrowser/1.0";
+  const refused = (text, name = "NotAllowedError") => Promise.reject(new DOMException(text, name));
+  const agent = native.agent();
   const navigator = {
-    userAgent: agent, appVersion: agent.slice(8), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko", platform: "HamixOS",
-    vendor: "", language: "en-US", languages: ["en-US", "en"], onLine: true, cookieEnabled: true, doNotTrack: "1", hardwareConcurrency: 4,
+    userAgent: agent, appVersion: agent.slice(8), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", platform: /\(X11; (.*?)\)/.exec(agent)[1],
+    vendor: "", vendorSub: "", language: "en-US", languages: ["en-US", "en"], onLine: true, cookieEnabled: true, doNotTrack: "1", hardwareConcurrency: 4,
     maxTouchPoints: 0, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false,
     javaEnabled: () => false, sendBeacon: () => true, userActivation: { hasBeenActive: false, isActive: false },
     storage: { estimate: () => Promise.resolve({ usage: 0, quota: 5242880 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }, vibrate: () => false,
     clipboard: { writeText: () => Promise.reject(new DOMException("The clipboard is not available", "NotAllowedError")) },
-    permissions: { query: () => Promise.resolve({ state: "denied", addEventListener() {} }) },
+    permissions: { query: ({ name }) => Promise.resolve({ name, state: "denied", onchange: null, addEventListener() {}, removeEventListener() {} }) },
+    globalPrivacyControl: true, deviceMemory: 4, connection: Object.assign(new EventTarget(), { effectiveType: "4g", type: "unknown", downlink: 10, rtt: 50, saveData: false }),
+    getGamepads: () => [], getBattery: () => refused("The battery is not available"), requestMediaKeySystemAccess: () => refused("Protected media is not supported", "NotSupportedError"),
+    geolocation: {
+      getCurrentPosition: (_, failed) => { if (failed) setTimeout(failed, 0, { code: 1, message: "The location is not available" }); },
+      watchPosition: (_, failed) => { if (failed) setTimeout(failed, 0, { code: 1, message: "The location is not available" }); return 0; },
+      clearWatch() {},
+    },
+    mediaCapabilities: {
+      decodingInfo: async ({ video, audio, type }) => {
+        const supported = [video, audio].every((part) => !part || canDecode(part.contentType, type === "media-source") !== "");
+        const able = native.able();
+        const isHard = supported && !!video && !!able && (/avc/.test(video.contentType) ? able[0] : /vp0?9/.test(video.contentType) ? able[1] : able[2]);
+        return { supported, smooth: supported && (isHard || !video || video.height <= 720), powerEfficient: isHard, keySystemAccess: null };
+      },
+    },
+    credentials: { get: () => Promise.resolve(null), create: () => refused("Credentials are not supported"), store: () => Promise.resolve(), preventSilentAccess: () => Promise.resolve() },
+    mediaSession: { metadata: null, playbackState: "none", setActionHandler() {}, setPositionState() {} },
+    mediaDevices: Object.assign(new EventTarget(), { enumerateDevices: () => Promise.resolve([]), getUserMedia: () => refused("Capture is not available"), getSupportedConstraints: () => ({}) }),
+    wakeLock: { request: () => refused("The screen cannot be kept awake") },
+    locks: {
+      request: async (name, options, work = options) => work({ name, mode: "exclusive" }),
+      query: () => Promise.resolve({ held: [], pending: [] }),
+    },
   };
   const marks = [];
   const performance = {
@@ -2913,6 +4105,9 @@
     measure(name) { return { name, entryType: "measure", startTime: 0, duration: native.clock() }; },
     clearMarks() { marks.length = 0; },
     clearMeasures() {},
+    clearResourceTimings() {},
+    eventCounts: new Map(),
+    toJSON: () => ({ timeOrigin: performance.timeOrigin, timing: performance.timing, navigation: performance.navigation }),
     getEntries: () => marks.slice(),
     getEntriesByType: (kind) => marks.filter((mark) => mark.entryType === kind),
     getEntriesByName: (name) => marks.filter((mark) => mark.name === name),
@@ -2920,7 +4115,110 @@
     setResourceTimingBufferSize() {},
   };
   const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const dataOf = (source) => {
+    if (source instanceof ArrayBuffer) return new Uint8Array(source);
+    if (!ArrayBuffer.isView(source)) throw new TypeError("The data must be bytes");
+    return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  };
+  const isSecure = native.url()[2] === "https:" || /^(localhost|127\.0\.0\.1)(:|$)/.test(native.url()[3]);
+  class CryptoKey {}
+  const makeKey = (bytes, algorithm, extractable, usages) => {
+    const key = new CryptoKey();
+    Object.assign(key, { type: "secret", algorithm, extractable: !!extractable, usages: [...usages] });
+    Object.defineProperty(key, TOKEN, { value: { bytes: bytes.slice() } });
+    return key;
+  };
+  const refuseSecret = (name = "NotSupportedError") => { throw new DOMException("The algorithm or its parameters are not supported", name); };
+  const named = (algorithm) => (typeof algorithm === "string" ? { name: algorithm } : { ...algorithm });
+  const digestOf = (algorithm) => {
+    const size = /^SHA-(256|384|512)$/i.exec(named(algorithm).name);
+    return size ? Number(size[1]) : refuseSecret();
+  };
+  const secretKind = (algorithm) => {
+    const own = named(algorithm);
+    own.name = String(own.name).toUpperCase();
+    if (!["HMAC", "AES-GCM", "AES-CTR", "PBKDF2", "HKDF"].includes(own.name)) refuseSecret();
+    if (own.name === "HMAC") own.hash = { name: "SHA-" + digestOf(own.hash) };
+    return own;
+  };
+  const usable = (key, usage) => {
+    if (!(key instanceof CryptoKey) || !key.usages.includes(usage)) refuseSecret("InvalidAccessError");
+    return key[TOKEN].bytes;
+  };
+  const derive = (algorithm, key, bits) => {
+    const own = secretKind(algorithm);
+    const size = digestOf(own.hash);
+    const secret = key[TOKEN].bytes;
+    const length = bits / 8;
+    if (own.name === "PBKDF2") return native.stretch(size, secret, dataOf(own.salt), own.iterations, length);
+    if (own.name !== "HKDF" || length > (255 * size) / 8) refuseSecret();
+    const info = dataOf(own.info);
+    const start = native.hmac(size, dataOf(own.salt), secret);
+    const out = new Uint8Array(length);
+    let last = new Uint8Array(0);
+    for (let at = 0, round = 1; at < length; at += last.length, round++) {
+      last = native.hmac(size, start, new Uint8Array([...last, ...info, round]));
+      out.set(last.subarray(0, length - at), at);
+    }
+    return out;
+  };
+  const cipher = (algorithm, key, data, usage) => {
+    const own = secretKind(algorithm);
+    const secret = usable(key, usage);
+    let out = null;
+    if (own.name === "AES-CTR") out = native.counted(secret, dataOf(own.counter), dataOf(data));
+    if (own.name === "AES-GCM") {
+      const extra = own.additionalData ? dataOf(own.additionalData) : new Uint8Array(0);
+      if (own.tagLength !== undefined && own.tagLength !== 128) refuseSecret();
+      out = native[usage === "encrypt" ? "seal" : "unseal"](secret, dataOf(own.iv), extra, dataOf(data));
+    }
+    return out ? out.buffer : refuseSecret("OperationError");
+  };
+  class SubtleCrypto {
+    async digest(algorithm, data) { return native.digest(digestOf(algorithm), dataOf(data)).buffer; }
+    async importKey(format, data, algorithm, extractable, usages) {
+      const own = secretKind(algorithm);
+      if (format !== "raw" && !(format === "jwk" && data.kty === "oct")) refuseSecret();
+      const bytes = format === "raw" ? dataOf(data) : Uint8Array.from(atob(data.k.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+      if (own.name.startsWith("AES") && ![16, 24, 32].includes(bytes.length)) refuseSecret("DataError");
+      own.length = bytes.length * 8;
+      return makeKey(bytes, own, extractable, usages);
+    }
+    async exportKey(format, key) {
+      if (!key.extractable) refuseSecret("InvalidAccessError");
+      const { bytes } = key[TOKEN];
+      if (format === "raw") return bytes.slice().buffer;
+      if (format !== "jwk") refuseSecret();
+      const k = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      return { kty: "oct", k, ext: true, key_ops: [...key.usages] };
+    }
+    async generateKey(algorithm, extractable, usages) {
+      const own = secretKind(algorithm);
+      if (own.name === "PBKDF2" || own.name === "HKDF") refuseSecret();
+      own.length = own.length || (own.hash.name === "SHA-256" ? 512 : 1024);
+      return makeKey(native.random(own.length / 8), own, extractable, usages);
+    }
+    async sign(algorithm, key, data) {
+      if (named(algorithm).name.toUpperCase() !== "HMAC") refuseSecret();
+      return native.hmac(digestOf(key.algorithm.hash), usable(key, "sign"), dataOf(data)).buffer;
+    }
+    async verify(algorithm, key, signature, data) {
+      if (named(algorithm).name.toUpperCase() !== "HMAC") refuseSecret();
+      const ours = native.hmac(digestOf(key.algorithm.hash), usable(key, "verify"), dataOf(data));
+      const theirs = dataOf(signature);
+      return ours.length === theirs.length && ours.reduce((all, byte, index) => all | (byte ^ theirs[index]), 0) === 0;
+    }
+    async encrypt(algorithm, key, data) { return cipher(algorithm, key, data, "encrypt"); }
+    async decrypt(algorithm, key, data) { return cipher(algorithm, key, data, "decrypt"); }
+    async deriveBits(algorithm, key, bits) { return derive(algorithm, key, bits).buffer; }
+    async deriveKey(algorithm, key, wanted, extractable, usages) {
+      const own = secretKind(wanted);
+      own.length = own.length || 256;
+      return makeKey(derive(algorithm, key, own.length), own, extractable, usages);
+    }
+  }
   const crypto = {
+    subtle: isSecure ? new SubtleCrypto() : undefined,
     getRandomValues(into) {
       const bytes = new Uint8Array(into.buffer, into.byteOffset, into.byteLength);
       if (bytes.length > 65536) throw new DOMException("Too many random bytes", "QuotaExceededError");
@@ -2954,6 +4252,19 @@
   for (const name of ["scrollX", "pageXOffset"]) settable(name, () => 0);
   const local = makeStorage("local");
   const session = makeStorage("session");
+  settable("top", () => windowOf(native.windows()[2]));
+  settable("parent", () => windowOf(native.windows()[1]));
+  settable("length", () => native.windows()[3].length);
+  pinned("name", () => native.windows()[5], (value) => native.rename(String(value)));
+  for (let at = 0; at < 24; at++) {
+    Object.defineProperty(global, at, {
+      configurable: true,
+      get() {
+        const child = native.windows()[3][at];
+        return child === undefined ? undefined : windowOf(child);
+      },
+    });
+  }
   settable("localStorage", () => local);
   settable("sessionStorage", () => session);
   const scrollTo = (x, y) => {
@@ -2973,8 +4284,7 @@
   hidden(Window.prototype, { constructor: Window });
 
   hidden(global, {
-    window: global, self: global, top: global, parent: global, frames: global, opener: null, frameElement: null, name: "", closed: false,
-    length: 0, devicePixelRatio: 1, isSecureContext: native.url()[2] === "https:", origin: native.url()[1], crossOriginIsolated: false,
+    window: global, self: global, frames: global, opener: null, frameElement: null, closed: false, devicePixelRatio: 1, isSecureContext: isSecure, origin: native.origin(), crossOriginIsolated: false,
     document, history, navigator, performance, crypto, console, screen: plainScreen, customElements, CSS,
     setTimeout: timers(false), setInterval: timers(true), clearTimeout: untimer, clearInterval: untimer,
     requestAnimationFrame, cancelAnimationFrame(id) { frames.waiting.delete(id); },
@@ -2999,9 +4309,13 @@
     alert(text) { native.log("alert: " + text); },
     confirm: () => false,
     prompt: () => null,
-    postMessage(data) {
-      const message = structuredClone(data);
-      native.timer(() => send(global, new MessageEvent("message", { data: message, origin: native.url()[1], source: global })), 0);
+    postMessage(data, target, options) {
+      const wanted = target && typeof target === "object" ? target.targetOrigin : target;
+      const list = transferred(target && typeof target === "object" ? target : options);
+      const at = wanted === undefined || wanted === "/" ? native.origin() : String(wanted);
+      const parsed = at === "*" ? null : native.url(at);
+      const { text, ports } = pack(data, list);
+      native.post(ownWindow, parsed ? parsed[1] : at, text, ports);
     },
     atob(text) {
       const found = native.atob(String(text));
@@ -3015,8 +4329,8 @@
     },
   });
   const titled = plain(
-    "Navigator", "Screen", "Selection", "Crypto", "Performance", "DOMImplementation", "CSSRule", "CSSStyleRule", "CSSMediaRule", "StyleSheet", "FontFaceSet",
-    "NamedNodeMap", "DOMStringMap", "FileList", "Touch", "CustomElementRegistry", "ResizeObserverEntry", "PerformanceEntry",
+    "Navigator", "Screen", "Selection", "Crypto", "Performance", "DOMImplementation", "CSSMediaRule", "StyleSheet", "FontFaceSet",
+    "DOMStringMap", "FileList", "Touch", "CustomElementRegistry", "ResizeObserverEntry", "PerformanceEntry",
     "PerformanceResourceTiming", "PerformanceNavigationTiming", "MediaError", "TimeRanges", "IdleDeadline", "ProcessingInstruction", "CDATASection",
   );
   for (const [name, value] of Object.entries({ Navigator: navigator, Screen: plainScreen, Selection: selection, Crypto: crypto, Performance: performance, DOMImplementation: implementation, FontFaceSet: fonts, CustomElementRegistry: customElements })) {
@@ -3030,10 +4344,10 @@
     SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGPathElement, SVGGElement, SVGUseElement, SVGTextElement, ReadableStream, WritableStream, TransformStream,
     TextDecoderStream, TextEncoderStream, FileReader, WebSocket, EventSource, CloseEvent, AnimationEvent, TransitionEvent, TouchEvent, DragEvent, ClipboardEvent,
     CompositionEvent, BeforeUnloadEvent, ToggleEvent, SecurityPolicyViolationEvent, DataTransfer, DOMPoint, DOMPointReadOnly, VisualViewport,
-    AbortController, AbortSignal, Attr, Audio, Blob, BroadcastChannel, CSSStyleDeclaration, CSSStyleSheet: ConstructedSheet, CharacterData, Comment, CustomEvent,
+    AbortController, AbortSignal, CryptoKey, MediaError, MediaSource, NamedNodeMap, SourceBuffer, SourceBufferList, TimeRanges, SubtleCrypto, Worker, CSSRule, CSSStyleRule, Attr, Audio, Blob, BroadcastChannel, CSSStyleDeclaration, CSSStyleSheet: ConstructedSheet, CharacterData, Comment, CustomEvent,
     DOMException, DOMParser, DOMRect, DOMRectReadOnly, DOMTokenList, Document, HTMLDocument: Document, DocumentFragment, DocumentType, Element, ElementInternals, ErrorEvent, Event,
     EventTarget, File, FocusEvent, FormData, HTMLAnchorElement, HTMLAudioElement, HTMLBRElement, HTMLBaseElement, HTMLBodyElement,
-    HTMLAllCollection, HTMLButtonElement, HTMLCanvasElement, HTMLCollection, HTMLDetailsElement, HTMLDialogElement, HTMLDivElement, HTMLElement,
+    HTMLAllCollection, HTMLButtonElement, HTMLCanvasElement, WebGLRenderingContext, WebGLBuffer, WebGLTexture, WebGLShader, WebGLProgram, WebGLUniformLocation, WebGLFramebuffer, WebGLRenderbuffer, HTMLCollection, HTMLDetailsElement, HTMLDialogElement, HTMLDivElement, HTMLElement,
     HTMLFieldSetElement, HTMLFormElement, HTMLHRElement, HTMLHeadElement, HTMLHeadingElement, HTMLHtmlElement, HTMLIFrameElement,
     HTMLImageElement, HTMLInputElement, HTMLLIElement, HTMLLabelElement, HTMLLegendElement, HTMLLinkElement, HTMLMediaElement,
     HTMLMetaElement, HTMLOListElement, HTMLOptGroupElement, HTMLOptionElement, HTMLOutputElement, HTMLParagraphElement,
@@ -3243,7 +4557,15 @@
     }
   };
   return {
+    films() {
+      for (const element of document.querySelectorAll("video, audio")) loadReel(element, false);
+    },
+    film(id, what, ...news) {
+      const element = films.get(id);
+      if (element) filmNews[what](element, reelOf(element), ...news);
+    },
     fire(target, type, init) {
+      if (type === "\0press") return pressReel(target, init.detail);
       const event = new (kinds[type] || (/^mouse/.test(type) ? MouseEvent : /^pointer/.test(type) ? PointerEvent : Event))(type, {
         bubbles: !quiet.has(type),
         cancelable: !quiet.has(type) && !solid.has(type),
@@ -3261,6 +4583,27 @@
       send(global, new HashChangeEvent("hashchange", { oldURL, newURL }));
     },
     records: deliver,
+    window: windowOf,
+    work: beWorker,
+    working() {
+      workerPort.onmessage = ({ data, ports }) => {
+        const event = new MessageEvent("message", { data, ports });
+        event.isTrusted = true;
+        send(global, event);
+      };
+    },
+    message(from, origin, text) {
+      const { data, ports } = unpack(text);
+      const event = new MessageEvent("message", { data, origin, ports, source: windowOf(from) });
+      event.isTrusted = true;
+      send(global, event);
+    },
+    port(id, text) {
+      const port = localPorts.get(id);
+      if (!port) return;
+      if (port[TOKEN].isOpen) tellPort(port, text);
+      else port[TOKEN].waiting.push(text);
+    },
     failed,
     slots(host) {
       if (!changedHosts.size) native.job(tellSlots);

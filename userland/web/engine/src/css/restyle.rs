@@ -108,7 +108,12 @@ impl Traces {
     }
 }
 
-type Key = (*const Style, Vec<*const Declaration>, Option<Rc<str>>);
+type Key = (
+    *const Style,
+    Vec<*const Declaration>,
+    Option<Rc<str>>,
+    Option<(u32, u32)>,
+);
 
 struct Known {
     parent: Rc<Style>,
@@ -124,6 +129,7 @@ pub struct StyleStore {
     branches: HashSet<NodeId>,
     singles: HashSet<NodeId>,
     is_whole: bool,
+    pub(super) containers: QuickMap<NodeId, (f32, f32)>,
 }
 
 fn words(text: Option<&str>) -> HashSet<&str> {
@@ -182,6 +188,7 @@ impl StyleStore {
         };
         match change {
             Change::All => self.is_whole = true,
+            Change::Container(node) => self.mark(document, *node),
             Change::Control(node) => match looks_within(&|_| true) {
                 true => self.is_whole = true,
                 false => self.mark_around(document, *node),
@@ -278,6 +285,10 @@ impl StyleStore {
                 }
             }
         }
+    }
+
+    pub fn resize_container(&mut self, node: NodeId, size: (f32, f32)) -> bool {
+        self.containers.insert(node, size) != Some(size)
     }
 
     pub fn is_branch_dirty(&self, node: NodeId) -> bool {

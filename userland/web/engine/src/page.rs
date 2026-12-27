@@ -1,33 +1,42 @@
-use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use hximage::Bitmap;
-use hxweb_wire::{Destination, Reply, Request, Response, Url};
-use nook_scene::Scene;
+use hxweb_wire::{Destination, Drawn, Failure, Hardware, Reply, Request, Response, Url};
+use nook_scene::{Matrix, Scene, Typefaces};
 
 use crate::atom::Atom;
 use crate::controls::{self, ControlKind};
 use crate::css::{
-    Cascade, ContentPart, ElementState, Image, Medium, Scopes, Sheet, Size, StyleStore, Stylesheet, css_text,
-    media_matches, parse_stylesheet,
+    Cascade, ContentPart, ElementState, Keyframe, Medium, Position, Scopes, Sheet, Size, StyleStore, Stylesheet,
+    css_text, media_matches, parse_stylesheet,
 };
-use crate::dom::{Document, Element, NodeId, ROOT};
+use crate::dom::{Change, Document, Element, NodeId, ROOT};
+use crate::family::{Family, Kin};
 use crate::html;
 use crate::layout::{
-    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, Styles, build, font_style,
+    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style,
 };
-use crate::paint::{Canvas, Focus, Painted};
+use crate::motion::{Fresh, Happening, Motions, Slot as Place, Spot, Timing};
+use crate::paint::{Canvas, Focus, Painted, matrix_of};
 use crate::pictures::{self, Pictures};
-use crate::resources::{self, Resources, Slot};
-use crate::script::{Machine, Web};
+use crate::resources::{self, Artwork, Resources, Slot};
+use crate::script::{Machine, Web, policy::Policy};
+use crate::svg::Looks;
+use crate::tab::Work;
 
 const DEFAULT_SHEET: &str = include_str!("data/default.css");
 const MAX_IMPORTS: usize = 64;
 const MAX_PARSED: usize = 1000;
 const MAX_IMAGES: usize = 3000;
+const MAX_FONTS: u32 = 200;
+const MAX_SPRITES: usize = 64;
+const MAX_PASSES: usize = 4;
+const MARGIN: f32 = 200.0;
 
 pub struct Style {
     pub node: NodeId,
@@ -40,10 +49,14 @@ pub struct Style {
     pub imports: Vec<Style>,
 }
 
-enum Wanted {
+pub enum Wanted {
     Sheet(NodeId, Vec<usize>),
     Image(Rc<str>),
+    Font(Rc<str>),
+    Sprite(Rc<str>),
     Script(NodeId),
+    Work(String),
+    Film(u32),
     Data,
 }
 
@@ -73,6 +86,56 @@ impl Hash for SheetList {
     }
 }
 
+#[derive(Clone)]
+pub struct WorkerJob {
+    pub window: u32,
+    pub port: u32,
+    pub url: Url,
+    pub name: String,
+}
+
+pub struct BlobData {
+    pub kind: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct Home {
+    pub storage: Storage,
+    pub window: u32,
+    pub kin: Kin,
+    pub is_opaque: bool,
+    pub blobs: Blobs,
+    pub partition: String,
+    pub referrer: String,
+    pub inherited: Option<Policy>,
+    pub able: Rc<Cell<Option<Hardware>>>,
+    pub paints: Rc<Cell<bool>>,
+    pub used: Rc<Cell<bool>>,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        let window = next_number();
+        let mut family = Family::default();
+        family.add(window, None, "");
+        Self {
+            storage: Storage::default(),
+            window,
+            kin: Rc::new(RefCell::new(family)),
+            is_opaque: false,
+            blobs: Blobs::default(),
+            partition: String::new(),
+            referrer: String::new(),
+            inherited: None,
+            able: Rc::default(),
+            paints: Rc::default(),
+            used: Rc::default(),
+        }
+    }
+}
+
+pub type Blobs = Rc<RefCell<HashMap<String, BlobData>>>;
 pub type Storage = Rc<RefCell<HashMap<String, BTreeMap<String, String>>>>;
 
 pub struct Page {
@@ -84,10 +147,14 @@ pub struct Page {
     pub medium: Medium,
     pub painted: Painted,
     pub frames: Vec<Frame>,
-    pub styles: Styles,
     pub done: u32,
     pub total: u32,
-    fonts: &'static Fonts,
+    fonts: Rc<Fonts>,
+    motions: Motions,
+    clock: Instant,
+    sprites: HashSet<Rc<str>>,
+    pub looks: Looks,
+    is_unpainted: bool,
     sheets: Vec<Style>,
     default: Rc<Stylesheet>,
     cascade: Option<Rc<Scopes>>,
@@ -103,14 +170,21 @@ pub struct Page {
     laid_version: u64,
     is_measured: bool,
     places: OnceCell<HashMap<NodeId, Bounds>>,
-    pub storage: Storage,
+    pub home: Home,
+    pub cookies: BTreeMap<String, String>,
+    pub new_cookies: Vec<String>,
+    pub embeds: HashMap<NodeId, u32>,
+    pub job: Option<WorkerJob>,
+    pub imports: HashMap<String, Option<String>>,
+    pub missing: Option<Url>,
+    pub early_mail: Vec<(u32, String)>,
     pub web: Option<Box<Web>>,
     pub machine: Option<Box<Machine>>,
 }
 
 static LAST_REQUEST: AtomicU32 = AtomicU32::new(0);
 
-pub fn next_request() -> u32 {
+pub fn next_number() -> u32 {
     LAST_REQUEST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
@@ -118,6 +192,7 @@ pub struct Frameful {
     pub scene: Scene,
     pub bitmaps: Vec<(u32, Bitmap)>,
     pub forget: Vec<u32>,
+    pub drawn: Vec<Drawn>,
 }
 
 fn base_of(document: &Document, url: &Url) -> Url {
@@ -126,7 +201,7 @@ fn base_of(document: &Document, url: &Url) -> Url {
 }
 
 impl Page {
-    pub fn new(url: Url, html: &str, medium: Medium, fonts: &'static Fonts, scripting: bool) -> Self {
+    pub fn new(url: Url, html: &str, medium: Medium, fonts: &'static Typefaces<'static>, scripting: bool) -> Self {
         let document = html::parse(html, scripting);
         let base = base_of(&document, &url);
         let mut page = Self {
@@ -138,10 +213,14 @@ impl Page {
             medium,
             painted: Painted::default(),
             frames: Vec::new(),
-            styles: Styles::default(),
             done: 0,
             total: 0,
-            fonts,
+            fonts: Rc::new(Fonts::new(fonts)),
+            motions: Motions::default(),
+            clock: Instant::now(),
+            sprites: HashSet::new(),
+            looks: Looks::default(),
+            is_unpainted: false,
             sheets: Vec::new(),
             default: Rc::new(parse_stylesheet(DEFAULT_SHEET, &|_| None)),
             cascade: None,
@@ -157,7 +236,14 @@ impl Page {
             laid_version: u64::MAX,
             is_measured: false,
             places: OnceCell::new(),
-            storage: Storage::default(),
+            home: Home::new(),
+            cookies: BTreeMap::new(),
+            new_cookies: Vec::new(),
+            embeds: HashMap::new(),
+            job: None,
+            imports: HashMap::new(),
+            missing: None,
+            early_mail: Vec::new(),
             web: None,
             machine: None,
         };
@@ -168,8 +254,8 @@ impl Page {
     pub fn from_response(
         response: &Response,
         medium: Medium,
-        fonts: &'static Fonts,
-        storage: Option<Storage>,
+        fonts: &'static Typefaces<'static>,
+        home: Option<Home>,
     ) -> Option<Self> {
         let url = Url::parse(&response.url)?;
         let kind = response.header("content-type").unwrap_or("text/html");
@@ -181,9 +267,10 @@ impl Page {
             return Some(Self::new(url, &markup, medium, fonts, false));
         }
         if is_markup {
-            let mut page = Self::new(url, &text, medium, fonts, storage.is_some());
-            if let Some(storage) = storage {
-                page.storage = storage;
+            let mut page = Self::new(url, &text, medium, fonts, home.is_some());
+            if let Some(home) = home {
+                page.home = home;
+                page.know_cookies(response.cookies.as_deref());
                 page.begin_scripts(response);
             }
             return Some(page);
@@ -201,11 +288,19 @@ impl Page {
     }
 
     fn ask(&mut self, destination: Destination, url: &str, wanted: Wanted) {
-        let id = next_request();
+        let id = next_number();
         self.total += 1;
         self.wanted.insert(id, wanted);
         self.queue
             .push(Request::get(id, destination, url.into(), Some(self.url.to_string())));
+    }
+
+    pub fn expect(&mut self, id: u32, wanted: Wanted) {
+        self.wanted.insert(id, wanted);
+    }
+
+    pub fn queue_request(&mut self, request: Request) {
+        self.queue.push(request);
     }
 
     pub fn ask_script(&mut self, url: &str, node: NodeId) {
@@ -213,7 +308,7 @@ impl Page {
     }
 
     pub fn ask_data(&mut self, url: &str, method: String, headers: Vec<(String, String)>, body: Vec<u8>) -> u32 {
-        let id = next_request();
+        let id = next_number();
         let mut request = Request::get(id, Destination::Data, url.into(), Some(self.url.to_string()));
         request.method = method;
         request.headers = headers;
@@ -224,7 +319,7 @@ impl Page {
     }
 
     pub fn ask_module(&mut self, url: &str) -> u32 {
-        let id = next_request();
+        let id = next_number();
         self.wanted.insert(id, Wanted::Data);
         self.queue.push(Request::get(
             id,
@@ -236,7 +331,73 @@ impl Page {
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
+        if let Some(first) = self.queue.first_mut() {
+            first.cookies = std::mem::take(&mut self.new_cookies);
+        }
         std::mem::take(&mut self.queue)
+    }
+
+    pub fn know_cookies(&mut self, line: Option<&str>) {
+        let Some(line) = line.filter(|_| !self.home.is_opaque && self.new_cookies.is_empty()) else {
+            return;
+        };
+        let pairs = line.split("; ").filter_map(|pair| pair.split_once('='));
+        self.cookies = pairs.map(|(name, value)| (name.into(), value.into())).collect();
+    }
+
+    pub fn answer_blob(&self, request: &Request) -> Reply {
+        let address = request.url.split('#').next().unwrap_or("");
+        let blobs = self.home.blobs.borrow();
+        let outcome = match blobs.get(address) {
+            Some(blob) => Ok(Response {
+                status: 200,
+                url: request.url.clone(),
+                headers: vec![("Content-Type".into(), blob.kind.clone())],
+                cookies: None,
+                body: blob.bytes.clone(),
+            }),
+            None => Err((Failure::BadUrl, request.url.clone())),
+        };
+        Reply {
+            id: request.id,
+            outcome,
+        }
+    }
+
+    pub fn ask_work(&mut self, url: &Url) {
+        let url = url.to_string();
+        self.ask(Destination::Script, &url, Wanted::Work(url.clone()));
+    }
+
+    pub fn origin(&self) -> String {
+        match self.home.is_opaque {
+            true => "null".into(),
+            false => self.url.origin().to_string(),
+        }
+    }
+
+    pub fn content_box(&self, node: NodeId) -> Option<Bounds> {
+        let frame = self.frames.iter().find(|f| f.node == Some(node) && !f.anonymous)?;
+        Some(frame.content_box())
+    }
+
+    pub fn embed(&mut self, node: NodeId) -> Option<u32> {
+        if let Some(window) = self.embeds.get(&node) {
+            return Some(*window);
+        }
+        let element = self.document.element(node).filter(|e| e.tag.as_str() == "iframe")?;
+        let address = element.get("src").and_then(|s| self.resources.base.join(s.trim()));
+        let has_page = element.has("srcdoc") || address.is_some_and(|u| u.is_web());
+        if !has_page || !self.document.is_connected(node) {
+            return None;
+        }
+        let window = next_number();
+        let name = element.get("name").unwrap_or("");
+        let is_added = self.home.kin.borrow_mut().add(window, Some(self.home.window), name);
+        is_added.then(|| {
+            self.embeds.insert(node, window);
+            window
+        })
     }
 
     pub fn is_waiting_for_styles(&self) -> bool {
@@ -244,11 +405,15 @@ impl Page {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.wanted.values().any(|w| !matches!(w, Wanted::Data))
+        self.wanted
+            .values()
+            .any(|w| !matches!(w, Wanted::Data | Wanted::Film(_)))
     }
 
     pub fn is_content(&self, id: u32) -> bool {
-        self.wanted.get(&id).is_some_and(|w| !matches!(w, Wanted::Data))
+        self.wanted
+            .get(&id)
+            .is_some_and(|w| !matches!(w, Wanted::Data | Wanted::Film(_)))
     }
 
     pub fn owns(&self, id: u32) -> bool {
@@ -399,14 +564,21 @@ impl Page {
         };
         self.is_measured = false;
         if matches!(wanted, Wanted::Data) {
+            if let Ok(response) = &reply.outcome {
+                self.know_cookies(response.cookies.as_deref());
+            }
             self.call_arrived(reply.id, reply.outcome);
             return false;
         }
-        self.done += 1;
         let response: Option<Response> = match reply.outcome {
             Ok(response) if (200..300).contains(&response.status) => Some(response),
             Ok(_) | Err(_) => None,
         };
+        if let Wanted::Film(film) = wanted {
+            self.film_arrived(film, response);
+            return false;
+        }
+        self.done += 1;
         match (wanted, response) {
             (Wanted::Sheet(node, path), Some(response)) => {
                 let is_style = response.header("content-type").is_none_or(|k| k.contains("css"));
@@ -426,7 +598,25 @@ impl Page {
                     self.link_settled(node, false);
                 }
             }
-            (Wanted::Data, _) => {}
+            (Wanted::Data | Wanted::Film(_), _) => {}
+            (Wanted::Work(url), response) => {
+                let text = response.map(|r| html::decode(&r.body, r.header("content-type")).into_owned());
+                self.imports.insert(url, text);
+                self.begin_worker();
+                return false;
+            }
+            (Wanted::Font(url), response) => {
+                self.fonts.settle(&url, response.as_ref().map(|r| &r.body[..]));
+                self.document.restyle();
+            }
+            (Wanted::Sprite(address), Some(response)) => {
+                if let Slot::Ready(loaded) = resources::load(response.body)
+                    && let Artwork::Vector(sprite) = loaded.artwork
+                {
+                    self.document.add_sprite(address, &sprite);
+                }
+            }
+            (Wanted::Sprite(_), None) => {}
             (Wanted::Script(node), response) => {
                 self.script_arrived(node, response);
                 return false;
@@ -594,6 +784,9 @@ impl Page {
             browser,
             shadows,
         });
+        let sheets = std::iter::once(&scopes.document).chain(scopes.shadows.values());
+        let faces: Vec<_> = sheets.flat_map(|c| c.faces.iter().cloned()).collect();
+        self.fonts.set_rules(&faces);
         self.cascade = Some(scopes.clone());
         scopes
     }
@@ -605,16 +798,24 @@ impl Page {
         reacts
     }
 
+    fn want_sprites(&mut self) {
+        for address in std::mem::take(&mut self.looks.missing) {
+            let url = self.resources.base.join(&address);
+            let url = url.filter(|u| u.origin() == self.url.origin() && self.sprites.len() < MAX_SPRITES);
+            if let Some(url) = url.filter(|_| !self.sprites.contains(&address)) {
+                self.sprites.insert(address.clone());
+                self.ask(Destination::Image, &url.to_string(), Wanted::Sprite(address));
+            }
+        }
+    }
+
     fn want_images(&mut self) {
+        self.want_sprites();
         let mut urls: Vec<Rc<str>> = Vec::new();
         for frame in &self.frames {
             let style = &frame.style;
-            for image in style.background_image.iter() {
-                if let Image::Url(url) = image {
-                    urls.push(self.resources.resolve(url));
-                }
-            }
-            urls.extend(style.mask_image.as_ref().map(|m| self.resources.resolve(m)));
+            let backings = style.background.urls().chain(style.mask.urls());
+            urls.extend(backings.map(|u| self.resources.resolve(u)));
             if let Kind::Replaced(replaced) = &frame.kind
                 && let Source::Image(url) = &replaced.source
             {
@@ -647,19 +848,186 @@ impl Page {
     }
 
     fn lay_out(&mut self) {
+        self.motions.begin(self.clock.elapsed().as_secs_f64() * 1000.0);
+        let mut changes = self.document.take_changes();
+        for _ in 0..MAX_PASSES {
+            self.lay_pass(&changes);
+            changes = self.resized_containers();
+            let has_faces = self.want_fonts();
+            if changes.is_empty() && !has_faces {
+                break;
+            }
+        }
+        self.motions.end();
+        self.store.forget_hidden(&self.looks.styles);
+        self.pictures.forget_stamps();
+        self.places = OnceCell::new();
+        self.is_unpainted = false;
+        self.laid_version = self.document.version;
+    }
+
+    fn lay_pass(&mut self, changes: &[Change]) {
         let cascade = self.cascade();
         let viewport = (self.medium.width, self.medium.height);
-        let changes = self.document.take_changes();
-        self.store.prepare(&cascade, &self.document, &changes, self.state);
-        let mut matcher = crate::css::Matcher::new(&cascade, &self.document, self.state, &mut self.store);
-        let tree = build(&self.document, &mut matcher, &self.resources);
-        let mut layouter = Layouter::new(tree.frames, self.fonts, &self.document, viewport);
+        self.store.prepare(&cascade, &self.document, changes, self.state);
+        let mut matcher = crate::css::Matcher::new(&cascade, &self.document, self.state, &mut self.store, &self.fonts);
+        let tree = build(&self.document, &mut matcher, &self.resources, &mut self.motions);
+        let mut layouter = Layouter::new(tree.frames, &self.fonts, &self.document, viewport);
         layouter.run(tree.root);
         self.frames = layouter.frames;
-        self.styles = tree.styles;
-        self.store.forget_hidden(&self.styles);
+        self.looks = tree.looks;
+    }
+
+    fn resized_containers(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for frame in self.frames.iter().filter(|f| f.style.is_container && !f.anonymous) {
+            let area = frame.content_box();
+            let node = frame
+                .node
+                .filter(|n| self.store.resize_container(*n, (area.width, area.height)));
+            changes.extend(node.map(Change::Container));
+        }
+        changes
+    }
+
+    fn want_fonts(&mut self) -> bool {
+        let mut has_faces = false;
+        for url in self.fonts.take_asked() {
+            if url.starts_with("data:") {
+                let bytes = resources::decode_data_url(&url).map(|d| d.1);
+                self.fonts.settle(&url, bytes.as_deref());
+                has_faces = true;
+            } else if self.total < MAX_FONTS + MAX_IMAGES as u32 {
+                self.ask(Destination::Font, &url.clone(), Wanted::Font(url));
+            }
+        }
+        has_faces
+    }
+
+    pub fn motion_deadline(&self) -> Option<Instant> {
+        let at = self.motions.next()?;
+        Some(self.clock + Duration::from_secs_f64((at / 1000.0).max(0.0)))
+    }
+
+    pub fn animate(&mut self, spot: Spot, id: u32, frames: Rc<[Keyframe]>, timing: Timing, local: f64) {
+        self.motions.now = self.clock.elapsed().as_secs_f64() * 1000.0;
+        self.motions.play(spot, id, frames, timing, local);
+        self.document.touch();
+    }
+
+    pub fn stop_animation(&mut self, id: u32) {
+        if self.motions.stop(id) {
+            self.document.touch();
+        }
+    }
+
+    pub fn take_happenings(&mut self) -> Vec<Happening> {
+        self.motions.take_happenings()
+    }
+
+    pub fn tick(&mut self, top: f32) -> Work {
+        let tick = self.motions.tick(self.clock.elapsed().as_secs_f64() * 1000.0);
+        let has_children = |f: &Fresh| f.is_drawn && self.document.child_elements(f.spot.0).next().is_some();
+        if !tick.laid.is_empty() || tick.painted.iter().any(has_children) {
+            self.is_measured = false;
+            return Work::Layout;
+        }
+        if tick.painted.is_empty() {
+            return match std::mem::take(&mut self.is_unpainted) {
+                true => Work::Paint,
+                false => Work::Nothing,
+            };
+        }
+        let is_seen = tick.painted.iter().any(|f| self.is_in_view(f.spot.0, top));
+        self.restyle(&tick.painted);
+        self.is_unpainted = !is_seen;
+        if is_seen { Work::Paint } else { Work::Nothing }
+    }
+
+    fn is_in_view(&self, node: NodeId, top: f32) -> bool {
+        let is_near = |b: Bounds| b.bottom() > top - MARGIN && b.y < top + self.medium.height + MARGIN;
+        let shown = self.document.flat_ancestors(node).find_map(|n| self.bounds(n));
+        let floats = |n: NodeId| {
+            let style = self.looks.styles.get(&n);
+            style.is_some_and(|s| matches!(s.position, Position::Fixed | Position::Sticky))
+        };
+        shown.is_none_or(is_near) || self.document.flat_ancestors(node).any(floats)
+    }
+
+    fn restyle(&mut self, fresh: &[Fresh]) {
+        let by_spot: HashMap<Spot, &Fresh> = fresh.iter().map(|f| (f.spot, f)).collect();
+        for frame in &mut self.frames {
+            let spot = frame.node.zip(frame.slot);
+            if let Some(own) = spot.and_then(|s| by_spot.get(&s)) {
+                frame.style = own.style.clone();
+            }
+        }
+        for own in fresh {
+            if own.spot.1 == Place::Own {
+                self.looks.styles.insert(own.spot.0, own.style.clone());
+            }
+            if own.old.color != own.style.color || own.old.visibility != own.style.visibility {
+                self.tint(own);
+            }
+        }
         self.places = OnceCell::new();
-        self.laid_version = self.document.version;
+        self.pictures.forget_stamps();
+    }
+
+    fn tint(&mut self, own: &Fresh) {
+        let (old, new) = (&own.old, &own.style);
+        let mut known: HashMap<*const crate::css::Style, Rc<crate::css::Style>> = HashMap::new();
+        let mut tinted = |style: &Rc<crate::css::Style>| {
+            let is_same = style.color != old.color && style.visibility != old.visibility;
+            if is_same || Rc::ptr_eq(style, new) {
+                return None;
+            }
+            let fresh = known.entry(Rc::as_ptr(style)).or_insert_with(|| {
+                let mut out = (**style).clone();
+                if out.color == old.color {
+                    out.color = new.color;
+                }
+                if out.visibility == old.visibility {
+                    out.visibility = new.visibility;
+                }
+                Rc::new(out)
+            });
+            Some(fresh.clone())
+        };
+        let is_own = |f: &Frame| f.node.zip(f.slot) == Some(own.spot);
+        let mut inside: Vec<Option<bool>> = vec![None; self.frames.len()];
+        let mut chain = Vec::new();
+        for start in 0..self.frames.len() {
+            let mut at = Some(start);
+            let mut found = false;
+            while let Some(index) = at {
+                if let Some(known) = inside[index] {
+                    found = known;
+                    break;
+                }
+                chain.push(index);
+                if is_own(&self.frames[index]) {
+                    found = true;
+                    break;
+                }
+                at = self.frames[index].parent.map(|p| p.0 as usize);
+            }
+            chain.drain(..).for_each(|i| inside[i] = Some(found));
+        }
+        for (frame, _) in self.frames.iter_mut().zip(&inside).filter(|(_, i)| **i == Some(true)) {
+            if let Some(style) = tinted(&frame.style) {
+                frame.style = style;
+            }
+        }
+        if own.spot.1 != Place::Own {
+            return;
+        }
+        let nodes: Vec<NodeId> = self.document.descendants(own.spot.0).collect();
+        for node in nodes {
+            if let Some(style) = self.looks.styles.get(&node).and_then(&mut tinted) {
+                self.looks.styles.insert(node, style);
+            }
+        }
     }
 
     pub fn is_stale(&self) -> bool {
@@ -698,37 +1066,77 @@ impl Page {
         let canvas = Canvas::new(
             &self.document,
             &self.frames,
-            self.fonts,
+            &self.fonts,
             &self.resources,
             &mut self.pictures,
             self.focus,
             FrameId(0),
+            &self.looks,
         );
         self.painted = canvas.run(self.medium.width, self.medium.height);
+        for (film, room) in std::mem::take(&mut self.painted.films) {
+            self.resources.reels.set_room(film, room);
+        }
     }
 
     pub fn show(&mut self) -> Frameful {
         let mut bitmaps = Vec::new();
         for (id, key) in self.pictures.take_fresh() {
-            if let Some(bitmap) = pictures::render(&key, &self.document, &self.resources, self.fonts) {
+            if let Some(bitmap) = pictures::render(&key, &self.document, &self.resources, &self.looks, &self.fonts) {
                 bitmaps.push((id, bitmap));
             }
         }
         Frameful {
             scene: std::mem::take(&mut self.painted.scene),
             bitmaps,
+            drawn: self.fonts.take_drawn(),
             forget: self.pictures.take_unused(),
+        }
+    }
+
+    fn moved_bounds(&self, frame: &Frame, moves: &[Option<Matrix>]) -> Bounds {
+        let own = frame.bounds();
+        let mut matrix = matrix_of(frame);
+        let mut at = frame.parent;
+        while let Some(index) = at.map(|p| p.0 as usize) {
+            if let Some(outer) = moves[index] {
+                matrix = Some(matrix.map_or(outer, |m| outer.then(m)));
+            }
+            at = self.frames[index].parent;
+        }
+        let Some(matrix) = matrix else {
+            return own;
+        };
+        let corners = [
+            matrix.apply(own.x, own.y),
+            matrix.apply(own.right(), own.y),
+            matrix.apply(own.x, own.bottom()),
+            matrix.apply(own.right(), own.bottom()),
+        ];
+        let low = |pick: fn(&(f32, f32)) -> f32| corners.iter().map(pick).fold(f32::MAX, f32::min);
+        let high = |pick: fn(&(f32, f32)) -> f32| corners.iter().map(pick).fold(f32::MIN, f32::max);
+        let (x, y) = (low(|c| c.0), low(|c| c.1));
+        Bounds {
+            x,
+            y,
+            width: high(|c| c.0) - x,
+            height: high(|c| c.1) - y,
         }
     }
 
     pub fn bounds(&self, node: NodeId) -> Option<Bounds> {
         let places = self.places.get_or_init(|| {
             let mut places: HashMap<NodeId, Bounds> = HashMap::new();
+            let moves: Vec<Option<Matrix>> = self.frames.iter().map(matrix_of).collect();
+            let has_moves = moves.iter().any(Option::is_some);
             for frame in self.frames.iter().filter(|f| !f.anonymous) {
                 let Some(node) = frame.node else {
                     continue;
                 };
-                let bounds = frame.bounds();
+                let bounds = match has_moves {
+                    true => self.moved_bounds(frame, &moves),
+                    false => frame.bounds(),
+                };
                 places
                     .entry(node)
                     .and_modify(|b| *b = b.union(&bounds))
@@ -749,6 +1157,7 @@ impl Page {
 
     pub fn variable(&self, node: NodeId, name: &str) -> String {
         let tokens = self
+            .looks
             .styles
             .get(&node)
             .and_then(|s| s.variables.get(&Atom::new(name)).cloned());

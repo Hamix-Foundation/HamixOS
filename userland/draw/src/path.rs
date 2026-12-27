@@ -11,6 +11,9 @@ const MAX_SEGMENTS: usize = 64;
 const CIRCLE_STEP_PIXELS: f32 = 2.0;
 const MIN_CIRCLE_POINTS: usize = 8;
 const MAX_CIRCLE_POINTS: usize = 64;
+const MAX_DASHES: usize = 10_000;
+const SMOOTH_TURN: f32 = 0.94;
+const MITER_REACH: f32 = 0.125;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -48,6 +51,37 @@ struct Subpath {
     closed: bool,
 }
 
+impl Subpath {
+    fn line(&self) -> Vec<(f32, f32)> {
+        let mut line = self.points.clone();
+        line.extend(self.points.first().filter(|_| self.closed));
+        line
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Debug)]
+pub struct Nib {
+    pub width: f32,
+    pub cap: Cap,
+    pub join: Join,
+    pub dashes: Vec<f32>,
+    pub offset: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Path {
     subpaths: Vec<Subpath>,
@@ -78,6 +112,49 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
         r = 0.5 * (r + d / r);
     }
     r
+}
+
+fn dashed(line: &[(f32, f32)], nib: &Nib, total: f32) -> Vec<Vec<(f32, f32)>> {
+    let count = nib.dashes.len();
+    let whole = if count % 2 == 1 { 2.0 * total } else { total };
+    let mut left = nib.offset - whole * floor(nib.offset / whole);
+    let mut index = 0;
+    while left >= nib.dashes[index % count] && index < 2 * count {
+        left -= nib.dashes[index % count];
+        index += 1;
+    }
+    let mut room = nib.dashes[index % count] - left;
+    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut open = index % 2 == 0;
+    if open {
+        out.extend(line.first().map(|p| alloc::vec![*p]));
+    }
+    for pair in line.windows(2) {
+        let (p, q) = (pair[0], pair[1]);
+        let length = distance(p, q);
+        let mut done = 0.0;
+        while length - done > room {
+            if out.len() > MAX_DASHES {
+                return out;
+            }
+            done += room;
+            let t = done / length;
+            let at = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+            match open {
+                true => out.last_mut().into_iter().for_each(|l| l.push(at)),
+                false => out.push(alloc::vec![at]),
+            }
+            open = !open;
+            index += 1;
+            room = nib.dashes[index % count].max(1e-3);
+        }
+        room -= length - done;
+        if open {
+            out.last_mut().into_iter().for_each(|l| l.push(q));
+        }
+    }
+    out.iter_mut().for_each(|l| l.dedup_by(|a, b| distance(*a, *b) < 1e-3));
+    out
 }
 
 impl Default for Path {
@@ -191,39 +268,128 @@ impl Path {
     }
 
     pub fn stroke(&self, width: f32) -> Self {
-        let half = width / 2.0;
+        self.outlined(&Nib {
+            width,
+            cap: Cap::Round,
+            join: Join::Round,
+            dashes: Vec::new(),
+            offset: 0.0,
+        })
+    }
+
+    pub fn length(&self) -> f32 {
+        let lines = self.subpaths.iter().map(Subpath::line);
+        lines
+            .map(|l| l.windows(2).map(|w| distance(w[0], w[1])).sum::<f32>())
+            .sum()
+    }
+
+    pub fn outlined(&self, nib: &Nib) -> Self {
         let mut out = Self::default();
         for subpath in &self.subpaths {
-            let points = &subpath.points;
-            let mut joints: Vec<(f32, f32)> = points.clone();
-            let mut pairs: Vec<((f32, f32), (f32, f32))> = points.windows(2).map(|w| (w[0], w[1])).collect();
-            if subpath.closed && points.len() > 2 {
-                pairs.push((points[points.len() - 1], points[0]));
+            let mut line = subpath.line();
+            line.dedup_by(|a, b| distance(*a, *b) < 1e-3);
+            let total: f32 = nib.dashes.iter().sum();
+            if total <= 1e-3 {
+                out.trace(&line, subpath.closed, nib);
+                continue;
             }
-            joints.dedup();
-            for (p, q) in pairs {
-                let length = distance(p, q);
-                if length < 1e-3 {
-                    continue;
-                }
-                let (nx, ny) = (-(q.1 - p.1) / length * half, (q.0 - p.0) / length * half);
-                out.subpaths.push(Subpath {
-                    points: alloc::vec![
-                        (p.0 + nx, p.1 + ny),
-                        (q.0 + nx, q.1 + ny),
-                        (q.0 - nx, q.1 - ny),
-                        (p.0 - nx, p.1 - ny)
-                    ],
-                    closed: true,
-                });
-            }
-            for (x, y) in joints {
-                let mut dot = Self::default();
-                dot.circle(x, y, half);
-                out.subpaths.extend(dot.subpaths);
+            for dash in dashed(&line, nib, total) {
+                out.trace(&dash, false, nib);
             }
         }
         out
+    }
+
+    fn polygon(&mut self, mut points: Vec<(f32, f32)>) {
+        let next = points.iter().cycle().skip(1);
+        let area: f32 = points.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
+        if area > 0.0 {
+            points.reverse();
+        }
+        self.subpaths.push(Subpath { points, closed: true });
+    }
+
+    fn dot(&mut self, at: (f32, f32), half: f32) {
+        let mut dot = Self::default();
+        dot.circle(at.0, at.1, half);
+        dot.subpaths.into_iter().for_each(|s| self.polygon(s.points));
+    }
+
+    fn trace(&mut self, line: &[(f32, f32)], closed: bool, nib: &Nib) {
+        let half = nib.width / 2.0;
+        if let [only] = line {
+            match nib.cap {
+                Cap::Butt => {}
+                Cap::Round => self.dot(*only, half),
+                Cap::Square => {
+                    let (x, y) = *only;
+                    self.polygon(alloc::vec![
+                        (x - half, y - half),
+                        (x + half, y - half),
+                        (x + half, y + half),
+                        (x - half, y + half)
+                    ]);
+                }
+            }
+            return;
+        }
+        let along = |a: (f32, f32), b: (f32, f32)| {
+            let length = distance(a, b).max(1e-6);
+            ((b.0 - a.0) / length * half, (b.1 - a.1) / length * half)
+        };
+        let last = line.len().saturating_sub(1);
+        for (i, pair) in line.windows(2).enumerate() {
+            let (mut p, mut q) = (pair[0], pair[1]);
+            let (dx, dy) = along(p, q);
+            if nib.cap == Cap::Square && !closed {
+                if i == 0 {
+                    p = (p.0 - dx, p.1 - dy);
+                }
+                if i + 1 == last {
+                    q = (q.0 + dx, q.1 + dy);
+                }
+            }
+            self.polygon(alloc::vec![
+                (p.0 - dy, p.1 + dx),
+                (q.0 - dy, q.1 + dx),
+                (q.0 + dy, q.1 - dx),
+                (p.0 + dy, p.1 - dx)
+            ]);
+            let after = match (line.get(i + 2), closed) {
+                (Some(after), _) => *after,
+                (None, true) => line[1],
+                (None, false) => continue,
+            };
+            self.joint(pair[1], (dx, dy), along(pair[1], after), nib);
+        }
+        if nib.cap == Cap::Round && !closed && line.len() > 1 {
+            self.dot(line[0], half);
+            self.dot(line[last], half);
+        }
+    }
+
+    fn joint(&mut self, at: (f32, f32), a: (f32, f32), b: (f32, f32), nib: &Nib) {
+        let half = nib.width / 2.0;
+        let square = (half * half).max(1e-9);
+        let turn = (a.0 * b.1 - a.1 * b.0) / square;
+        let same = (a.0 * b.0 + a.1 * b.1) / square;
+        if same > SMOOTH_TURN && turn > -1e-3 && turn < 1e-3 {
+            return;
+        }
+        if nib.join == Join::Round && same < SMOOTH_TURN {
+            return self.dot(at, half);
+        }
+        let side = if turn > 0.0 { 1.0 } else { -1.0 };
+        let (from, to) = ((a.1 * side, -a.0 * side), (b.1 * side, -b.0 * side));
+        let corner = |p: (f32, f32)| (at.0 + p.0, at.1 + p.1);
+        let mut points = alloc::vec![at, corner(from)];
+        let reach = 1.0 + same;
+        if (nib.join == Join::Miter || same >= SMOOTH_TURN) && reach > MITER_REACH {
+            points.push(corner(((from.0 + to.0) / reach, (from.1 + to.1) / reach)));
+        }
+        points.push(corner(to));
+        self.polygon(points);
     }
 
     fn edges(&self) -> impl Iterator<Item = ((f32, f32), (f32, f32))> + '_ {
@@ -233,7 +399,7 @@ impl Path {
         })
     }
 
-    fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
         self.subpaths
             .iter()
             .flat_map(|s| s.points.iter())

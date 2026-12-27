@@ -46,6 +46,7 @@ pub struct Node {
 #[derive(Clone, Debug)]
 pub enum Change {
     All,
+    Container(NodeId),
     Control(NodeId),
     Text(NodeId),
     Children(NodeId, NodeId),
@@ -67,6 +68,7 @@ pub struct Document {
     shadows: HashMap<NodeId, Shadow>,
     hosts: HashMap<NodeId, NodeId>,
     defined: HashSet<Atom>,
+    sprites: HashMap<Rc<str>, NodeId>,
     pub quirks: bool,
     pub version: u64,
     changes: Vec<Change>,
@@ -132,6 +134,7 @@ impl Document {
             shadows: HashMap::new(),
             hosts: HashMap::new(),
             defined: HashSet::new(),
+            sprites: HashMap::new(),
             quirks: false,
             version: 0,
             changes: Vec::new(),
@@ -194,6 +197,10 @@ impl Document {
         } else {
             self.changes = vec![Change::All];
         }
+    }
+
+    pub const fn touch(&mut self) {
+        self.version += 1;
     }
 
     pub fn restyle(&mut self) {
@@ -562,6 +569,42 @@ impl Document {
         let text = self.text_content(title);
         let words: Vec<&str> = text.split_whitespace().collect();
         (!words.is_empty()).then(|| words.join(" "))
+    }
+
+    pub fn has_sprite(&self, address: &str) -> bool {
+        self.sprites.contains_key(address)
+    }
+
+    pub fn add_sprite(&mut self, address: Rc<str>, other: &Self) {
+        let root = self.import(other, ROOT);
+        self.sprites.insert(address, root);
+    }
+
+    fn import(&mut self, other: &Self, id: NodeId) -> NodeId {
+        let content = match &other.node(id).content {
+            Content::Document => Content::Fragment,
+            content => content.clone(),
+        };
+        let copy = self.create(content);
+        for child in other.children(id) {
+            let child = self.import(other, child);
+            self.append(copy, child);
+        }
+        copy
+    }
+
+    pub fn used(&self, node: NodeId) -> Result<NodeId, Option<&str>> {
+        let element = self.element(node).ok_or(None)?;
+        let href = element.get("href").or(element.get("xlink:href")).ok_or(None)?;
+        let (address, id) = href.trim().split_once('#').ok_or(None)?;
+        if address.is_empty() {
+            let near = self.by_id_within(self.tree_root(node), id);
+            return near.or_else(|| self.by_id(id)).ok_or(None);
+        }
+        match self.sprites.get(address) {
+            Some(root) => self.by_id_within(*root, id).ok_or(None),
+            None => Err(Some(address)),
+        }
     }
 
     pub fn copy(&mut self, id: NodeId, deep: bool) -> NodeId {

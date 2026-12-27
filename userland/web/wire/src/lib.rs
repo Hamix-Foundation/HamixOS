@@ -4,13 +4,34 @@
 extern crate alloc;
 
 mod fetch;
+mod film;
 mod page;
 mod url;
 
 pub use fetch::{Destination, Failure, Reply, Request, Response};
-pub use page::{Command, Key, Modifiers, Pointer, Report};
+pub use film::{Hardware, Notice, Order, Pace, UNKNOWN_LENGTH};
+pub use page::{Command, Drawn, Key, Modifiers, Pointer, Report};
 pub use url::{Origin, Url, decode_percent, encode_form};
 
+#[cfg(target_arch = "aarch64")]
+macro_rules! machine {
+    () => {
+        "aarch64"
+    };
+}
+#[cfg(not(target_arch = "aarch64"))]
+macro_rules! machine {
+    () => {
+        "x86_64"
+    };
+}
+
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (X11; HamixOS ",
+    machine!(),
+    ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 NookBrowser/",
+    env!("CARGO_PKG_VERSION")
+);
 pub const MAX_MESSAGE: usize = 160 << 20;
 
 #[cfg(test)]

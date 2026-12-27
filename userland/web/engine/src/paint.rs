@@ -1,18 +1,19 @@
 use std::rc::Rc;
 
-use hxdraw::{Color, Rect};
-use nook_scene::{Fill, Item, Layer, Scene, Stop, TextRun};
+use hxdraw::{Color, Radii, Rect};
+use nook_scene::{Blend, Fill, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil};
 
 use crate::controls::{self, ControlKind};
 use crate::css::{
-    BackgroundSize, Extent, Gradient, Image, LineStyle, ObjectFit, Overflow, Position, Repeat, Rgba, Size, Style,
-    Visibility,
+    BackgroundSize, Backing, Extent, Gradient, GradientForm, Image, LineStyle, ObjectFit, Overflow, Position, Reach,
+    Repeat, Rgba, Shadow, Size, Style, Visibility, transform_matrix,
 };
 use crate::dom::{Document, NodeId};
-use crate::html::outer_html;
 use crate::layout::{Bounds, Fonts, Frame, FrameId, Kind, Line, Marker, PartKind, Replaced, Source, font_style};
 use crate::pictures::{PictureKey, PictureSource, Pictures};
+use crate::reels::{BAR_EDGE, Reel, bar_of};
 use crate::resources::Resources;
+use crate::svg::Looks;
 
 const PAPER: Color = Color(0xffff_ffff);
 const MAX_TILES: i32 = 2000;
@@ -25,6 +26,7 @@ const ACCENT: Rgba = Rgba::new(0x2f, 0x6f, 0xd0, 255);
 pub enum Space {
     Clip(Rect),
     Layer(Layer),
+    Moved(Option<Matrix>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +50,25 @@ pub struct Painted {
     pub hits: Vec<Hit>,
     pub spaces: Vec<(usize, Space)>,
     pub caret: Option<Bounds>,
+    pub films: Vec<(u32, (u32, u32))>,
+}
+
+fn fitted(style: &Style, fit: ObjectFit, natural: (f32, f32), area: &Bounds) -> Bounds {
+    let (across, along) = (area.width / natural.0, area.height / natural.1);
+    let scale = match fit {
+        ObjectFit::Fill => None,
+        ObjectFit::Contain => Some(across.min(along)),
+        ObjectFit::Cover => Some(across.max(along)),
+        ObjectFit::None => Some(1.0),
+        ObjectFit::ScaleDown => Some(across.min(along).min(1.0)),
+    };
+    let (w, h) = scale.map_or((area.width, area.height), |s| (natural.0 * s, natural.1 * s));
+    Bounds {
+        x: area.x + style.object_place.0.of(area.width - w),
+        y: area.y + style.object_place.1.of(area.height - h),
+        width: w,
+        height: h,
+    }
 }
 
 pub struct Canvas<'a> {
@@ -58,6 +79,7 @@ pub struct Canvas<'a> {
     pub pictures: &'a mut Pictures,
     pub focus: Option<Focus>,
     pub root: FrameId,
+    looks: &'a Looks,
     out: Painted,
     space: usize,
     clips: usize,
@@ -90,21 +112,108 @@ fn snapped(b: &Bounds) -> Rect {
     )
 }
 
-fn digest(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    })
-}
-
-fn radius(style: &Style, width: f32, height: f32) -> u32 {
-    let corners = [
+fn corners(style: &Style, width: f32, height: f32) -> Radii {
+    let sides = [
         style.radius_top_left,
         style.radius_top_right,
         style.radius_bottom_right,
         style.radius_bottom_left,
     ];
-    let least = corners.iter().map(|c: &Extent| c.of(width)).fold(f32::MAX, f32::min);
-    least.min(width / 2.0).min(height / 2.0).max(0.0).round() as u32
+    if sides.iter().all(|c| *c == Extent::ZERO) {
+        return Radii::default();
+    }
+    let [a, b, c, d] = sides.map(|c| c.of(width.min(height)).max(0.0));
+    let shares = [width / (a + b), width / (c + d), height / (b + c), height / (d + a)];
+    let share = shares.into_iter().filter(|s| s.is_finite()).fold(1.0, f32::min);
+    let [top_left, top_right, bottom_right, bottom_left] = [a, b, c, d].map(|r| (r * share).round() as u32);
+    Radii {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    }
+}
+
+fn grown(area: Rect, by: u32) -> Rect {
+    let reach = by as i32;
+    Rect::new(
+        area.x - reach,
+        area.y - reach,
+        area.width + 2 * by,
+        area.height + 2 * by,
+    )
+}
+
+fn end_of(items: &[Item]) -> usize {
+    let mut depth = 1;
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Item::Pop => depth -= 1,
+            push if push.is_push() => depth += 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i;
+        }
+    }
+    items.len()
+}
+
+fn reach_of(items: &[Item]) -> Rect {
+    const EVERYWHERE: Rect = Rect::new(-10_000_000, -10_000_000, 20_000_000, 40_000_000);
+    let mut clips = vec![EVERYWHERE];
+    let mut all = Rect::default();
+    let mut at = 0;
+    while let Some(item) = items.get(at) {
+        at += 1;
+        let clip = clips.last().copied().unwrap_or(EVERYWHERE);
+        let own = match item {
+            Item::Pop => {
+                clips.pop();
+                continue;
+            }
+            Item::PushClip(area) => {
+                clips.push(clip.intersect(area));
+                continue;
+            }
+            Item::PushLayer(Layer::Fixed | Layer::Sticky { .. }) => {
+                clips.push(clip);
+                continue;
+            }
+            Item::PushLayer(Layer::Scroller { area, .. } | Layer::Frame { area, .. }) => {
+                at += end_of(&items[at..]) + 1;
+                *area
+            }
+            Item::PushGroup(group) => {
+                at += end_of(&items[at..]) + 1;
+                group.matrix.cover(grown(group.area, 2 * group.blur))
+            }
+            item => item.bounds().unwrap_or_default(),
+        };
+        all = all.union(&own.intersect(&clip));
+    }
+    all
+}
+
+pub(crate) fn matrix_of(frame: &Frame) -> Option<Matrix> {
+    let style = &frame.style;
+    if !style.is_transformed() || matches!(frame.kind, Kind::Inline | Kind::Text(_) | Kind::Break) {
+        return None;
+    }
+    let area = frame.bounds();
+    let own = transform_matrix(&style.transform, (area.width, area.height));
+    Some(
+        Matrix::shift(area.x, area.y)
+            .then(own)
+            .then(Matrix::shift(-area.x, -area.y)),
+    )
+}
+
+const fn repeats(repeat: Repeat) -> (bool, bool) {
+    (
+        matches!(repeat, Repeat::Both | Repeat::X | Repeat::Round | Repeat::Space),
+        matches!(repeat, Repeat::Both | Repeat::Y | Repeat::Round | Repeat::Space),
+    )
 }
 
 impl<'a> Canvas<'a> {
@@ -116,6 +225,7 @@ impl<'a> Canvas<'a> {
         pictures: &'a mut Pictures,
         focus: Option<Focus>,
         root: FrameId,
+        looks: &'a Looks,
     ) -> Self {
         Self {
             document,
@@ -125,6 +235,7 @@ impl<'a> Canvas<'a> {
             pictures,
             focus,
             root,
+            looks,
             out: Painted::default(),
             space: 0,
             clips: 0,
@@ -165,8 +276,8 @@ impl<'a> Canvas<'a> {
                 continue;
             };
             let style = &self.frames[index].style;
-            if !style.background_color.is_clear() || !style.background_image.is_empty() {
-                if style.background_image.is_empty() {
+            if !style.background_color.is_clear() || !style.background.images.is_empty() {
+                if style.background.images.is_empty() {
                     self.canvas_source = Some(FrameId(index as u32));
                 }
                 let base = color(style.background_color);
@@ -200,6 +311,7 @@ impl<'a> Canvas<'a> {
                 self.clips += usize::from(matches!(layer, Layer::Scroller { .. }));
                 self.push(Item::PushLayer(layer));
             }
+            Space::Moved(_) => self.clips += 1,
         }
         before
     }
@@ -210,6 +322,11 @@ impl<'a> Canvas<'a> {
             Space::Layer(layer) => {
                 self.fixed -= usize::from(layer == Layer::Fixed);
                 self.clips -= usize::from(matches!(layer, Layer::Scroller { .. }));
+            }
+            Space::Moved(_) => {
+                self.clips -= 1;
+                self.space = before;
+                return;
             }
         }
         self.space = before;
@@ -257,10 +374,7 @@ impl<'a> Canvas<'a> {
             (area.y, area.height) = (-1e6, 2e7);
         }
         if frame.holds_inline && style.height == Size::Auto {
-            let (ascent, descent) = {
-                let face = self.fonts.face(font_style(style));
-                (face.ascent(style.font_size), face.descent(style.font_size))
-            };
+            let (ascent, descent) = self.fonts.metrics(font_style(style), style.font_size);
             area.height += ((ascent + descent - style.line_height_px()) / 2.0).max(0.0);
         }
         Some(Space::Clip(snapped(&area)))
@@ -288,8 +402,10 @@ impl<'a> Canvas<'a> {
     fn is_context(&self, frame: &Frame) -> bool {
         let style = &frame.style;
         style.opacity < 1.0
-            || style.translate_x != Extent::ZERO
-            || style.translate_y != Extent::ZERO
+            || style.isolated
+            || style.is_transformed()
+            || style.blur > 0.0
+            || !style.mask.images.is_empty()
             || matches!(style.position, Position::Fixed | Position::Sticky)
             || (style.z_index.is_some() && style.position != Position::Static)
     }
@@ -341,23 +457,66 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    fn veil_of(&self, frame: &Frame) -> Option<Veil> {
+        let style = &frame.style;
+        let backing = style.mask.layers().next()?;
+        let Image::Gradient(gradient) = backing.image else {
+            return None;
+        };
+        let area = frame.bounds();
+        let (area, blend) = self.blend(style, gradient, &backing, &area, &area)?;
+        Some(Veil { area, blend })
+    }
+
+    fn open_group(&mut self, frame: &Frame) -> Option<(usize, Option<usize>)> {
+        let style = &frame.style;
+        let (matrix, veil) = (matrix_of(frame), self.veil_of(frame));
+        let blur = (style.blur.round() as u32).min(MAX_BLUR);
+        if style.opacity >= 1.0 && blur == 0 && matrix.is_none() && veil.is_none() {
+            return None;
+        }
+        let before = matrix.map(|m| self.enter(Space::Moved(m.inverse())));
+        self.out.scene.items.push(Item::PushGroup(Box::new(Group {
+            area: Rect::default(),
+            matrix: matrix.unwrap_or(Matrix::IDENTITY),
+            opacity: (style.opacity * 255.0).round() as u8,
+            blur,
+            veil,
+        })));
+        Some((self.out.scene.items.len() - 1, before))
+    }
+
+    fn close_group(&mut self, (index, before): (usize, Option<usize>)) {
+        if let Some(before) = before {
+            self.leave(before);
+        }
+        let items = &mut self.out.scene.items;
+        let reach = reach_of(&items[index + 1..]);
+        let Item::PushGroup(group) = &mut items[index] else {
+            return;
+        };
+        if reach.is_empty() || group.opacity == 0 {
+            return items.truncate(index);
+        }
+        group.area = reach;
+        let shown = group.matrix.cover(reach);
+        if before.is_some() && self.clips == 0 && self.fixed == 0 {
+            self.extent = self.extent.max(shown.bottom() as f32 - 1.0);
+        }
+        items.push(Item::Pop);
+    }
+
     fn context(&mut self, id: FrameId) {
         let frame = self.frame(id);
-        let opacity = frame.style.opacity;
-        if opacity <= 0.0 || (frame.style.clipped && frame.style.is_out_of_flow()) {
+        if frame.style.clipped && frame.style.is_out_of_flow() {
             return;
-        }
-        if opacity < 1.0 {
-            self.out
-                .scene
-                .items
-                .push(Item::PushOpacity((opacity * 255.0).round() as u8));
         }
         let outer = match frame.style.position {
             Position::Fixed => Some(self.enter(Space::Layer(Layer::Fixed))),
             Position::Sticky => self.sticky_of(frame).map(|s| self.enter(s)),
             _ => None,
         };
+        let group = self.open_group(frame);
         self.decorate(id);
         let clip = self.clip_of(id).map(|c| self.enter(c));
         let mut deferred = Vec::new();
@@ -371,11 +530,11 @@ impl<'a> Canvas<'a> {
         if let Some(before) = clip {
             self.leave(before);
         }
+        if let Some(group) = group {
+            self.close_group(group);
+        }
         if let Some(before) = outer {
             self.leave(before);
-        }
-        if opacity < 1.0 {
-            self.out.scene.items.push(Item::Pop);
         }
     }
 
@@ -513,52 +672,81 @@ impl<'a> Canvas<'a> {
         self.control(frame);
     }
 
+    fn inset(&mut self, style: &Style, shadow: &Shadow, area: &Bounds, round: Radii) {
+        let tint = shadow.color.unwrap_or(style.color);
+        if tint.is_clear() {
+            return;
+        }
+        let inner = Self::padding_area(style, area);
+        let round = round.shrink(style.border_widths()[0] as u32);
+        let hole = Bounds {
+            x: inner.x + shadow.x + shadow.spread,
+            y: inner.y + shadow.y + shadow.spread,
+            width: (inner.width - 2.0 * shadow.spread).max(0.0),
+            height: (inner.height - 2.0 * shadow.spread).max(0.0),
+        };
+        let hole_corners = match shadow.spread >= 0.0 {
+            true => round.shrink(shadow.spread as u32),
+            false => round.grow(-shadow.spread as u32),
+        };
+        self.push(Item::Inset {
+            area: snapped(&inner),
+            corners: round,
+            blur: (shadow.blur as u32).min(MAX_BLUR),
+            color: color(tint),
+            hole: snapped(&hole),
+            hole_corners,
+        });
+    }
+
     fn surface(&mut self, id: FrameId, area: &Bounds, (first, last): (bool, bool)) {
         let frame = self.frame(id);
         let style = &frame.style;
-        let corner = radius(style, area.width, area.height);
+        let round = corners(style, area.width, area.height);
         let rect = snapped(area);
-        for shadow in style.shadow.iter().rev() {
+        for shadow in style.shadow.iter().rev().filter(|s| !s.inset) {
             let tint = shadow.color.unwrap_or(style.color);
             if tint.is_clear() {
                 continue;
             }
-            if shadow.inset {
-                if shadow.blur == 0.0 && shadow.spread > 0.0 {
-                    self.ring(rect, corner, [shadow.spread; 4], [tint; 4]);
-                }
-                continue;
-            }
-            let grown = Bounds {
+            let shape = Bounds {
                 x: area.x + shadow.x - shadow.spread,
                 y: area.y + shadow.y - shadow.spread,
                 width: (area.width + 2.0 * shadow.spread).max(0.0),
                 height: (area.height + 2.0 * shadow.spread).max(0.0),
             };
-            let radius = corner + shadow.spread.max(0.0) as u32;
+            let shape_corners = match shadow.spread >= 0.0 {
+                true => round.grow(shadow.spread as u32),
+                false => round.shrink(-shadow.spread as u32),
+            };
             self.push(Item::Shadow {
-                area: snapped(&grown),
-                radius,
-                blur: shadow.blur.min(200.0) as u32,
+                area: snapped(&shape),
+                corners: shape_corners,
+                blur: (shadow.blur as u32).min(MAX_BLUR),
                 color: color(tint),
                 hole: rect,
+                hole_corners: round,
             });
         }
-        let masked = style.mask_image.is_some();
-        if let Some(mask) = &style.mask_image {
+        let picture_mask = style.mask.urls().next();
+        if let Some(mask) = picture_mask {
             self.mask(style, mask, area);
         }
-        if !masked && !style.background_color.is_clear() && self.canvas_source != Some(id) {
+        let is_surfaced = picture_mask.is_none() && !style.background.clips_text;
+        if is_surfaced && !style.background_color.is_clear() && self.canvas_source != Some(id) {
             self.push(Item::Box {
                 area: rect,
-                radius: corner,
+                corners: round,
                 fill: Fill::Solid(color(style.background_color)),
             });
         }
-        if !masked {
-            for image in style.background_image.iter().rev() {
-                self.background(style, image, area, corner);
+        if is_surfaced {
+            for backing in style.background.layers().rev() {
+                self.background(style, &backing, area, round);
             }
+        }
+        for shadow in style.shadow.iter().rev().filter(|s| s.inset) {
+            self.inset(style, shadow, area, round);
         }
         let mut widths = style.border_widths();
         if !first {
@@ -582,16 +770,27 @@ impl<'a> Canvas<'a> {
                 shade(style.border_bottom_color, style.border_bottom_style, false),
                 shade(style.border_left_color, style.border_left_style, true),
             ];
-            self.ring(rect, corner, widths, colors);
+            self.ring(rect, round, widths, colors);
+        }
+        let outline = style.outline;
+        let is_drawn = !matches!(outline.style, LineStyle::None | LineStyle::Hidden) && outline.width > 0.0;
+        if is_drawn {
+            let reach = (outline.width + outline.offset).round() as i32;
+            let around = match reach >= 0 {
+                true => grown(rect, reach as u32),
+                false => rect,
+            };
+            let tint = outline.color.unwrap_or(style.color);
+            self.ring(around, round.grow(reach.max(0) as u32), [outline.width; 4], [tint; 4]);
         }
     }
 
-    fn ring(&mut self, area: Rect, radius: u32, widths: [f32; 4], colors: [Rgba; 4]) {
+    fn ring(&mut self, area: Rect, corners: Radii, widths: [f32; 4], colors: [Rgba; 4]) {
         let visible = widths.iter().zip(&colors).any(|(w, c)| *w > 0.0 && !c.is_clear());
         if visible {
             self.push(Item::Ring {
                 area,
-                radius,
+                corners,
                 widths: widths.map(|w| w.min(4096.0) as u32),
                 colors: colors.map(color),
             });
@@ -632,25 +831,32 @@ impl<'a> Canvas<'a> {
         let Some(natural) = self.resources.size(&url) else {
             return;
         };
-        let (w, h) = self.artwork_size(style.mask_size, natural, area);
-        let place = Bounds {
-            x: area.x + style.mask_position_x.px + (area.width - w) * style.mask_position_x.percent / 100.0,
-            y: area.y + style.mask_position_y.px + (area.height - h) * style.mask_position_y.percent / 100.0,
-            width: w,
-            height: h,
+        let Some(backing) = style.mask.layers().next() else {
+            return;
         };
+        let place = self.backing_place(&backing, natural, area);
         let key = PictureKey {
             source: PictureSource::Url(url),
-            width: w.round() as u32,
-            height: h.round() as u32,
+            width: place.width.round() as u32,
+            height: place.height.round() as u32,
             tint: Some(style.background_color),
         };
         if !style.background_color.is_clear() {
-            self.clipped_picture(key, &place, area, 0);
+            self.clipped_picture(key, &place, area, Radii::default());
         }
     }
 
-    fn clipped_picture(&mut self, key: PictureKey, place: &Bounds, area: &Bounds, radius: u32) {
+    fn backing_place(&self, backing: &Backing, natural: (f32, f32), area: &Bounds) -> Bounds {
+        let (width, height) = self.artwork_size(backing.size, natural, area);
+        Bounds {
+            x: area.x + backing.x.of(area.width - width),
+            y: area.y + backing.y.of(area.height - height),
+            width,
+            height,
+        }
+    }
+
+    fn clipped_picture(&mut self, key: PictureKey, place: &Bounds, area: &Bounds, corners: Radii) {
         let (width, height) = (key.width, key.height);
         let Some(image) = self.pictures.request(key) else {
             return;
@@ -658,7 +864,7 @@ impl<'a> Canvas<'a> {
         let (clip, at) = (snapped(area), snapped(place));
         let picture = Item::Picture {
             area: Rect::new(at.x, at.y, width, height),
-            radius,
+            corners,
             image,
         };
         let inside = at.intersect(&clip) == at;
@@ -673,11 +879,10 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn gradient(&mut self, style: &Style, gradient: &Gradient, area: Rect, radius: u32) {
-        let (sin, cos) = gradient.angle.to_radians().sin_cos();
-        let length = (area.width as f32 * sin.abs() + area.height as f32 * cos.abs()).max(1.0);
-        let shade = |c: Option<Rgba>| color(c.unwrap_or(style.color));
+    fn stops(style: &Style, gradient: &Gradient, length: f32) -> Vec<Stop> {
+        const MAX_STOPS: usize = 64;
         let count = gradient.stops.len();
+        let shade = |c: Option<Rgba>| color(c.unwrap_or(style.color));
         let known: Vec<Option<f32>> = gradient
             .stops
             .iter()
@@ -690,7 +895,7 @@ impl<'a> Canvas<'a> {
             })
             .collect();
         let mut stops: Vec<Stop> = Vec::with_capacity(count);
-        for (i, (_, tint)) in gradient.stops.iter().enumerate().take(64) {
+        for (i, (_, tint)) in gradient.stops.iter().enumerate().take(MAX_STOPS) {
             let at = known[i].unwrap_or_else(|| {
                 let next = (i..count).find(|j| known[*j].is_some()).unwrap_or(count - 1);
                 let before = stops.last().map_or(0.0, |s| s.at);
@@ -702,55 +907,160 @@ impl<'a> Canvas<'a> {
                 color: shade(*tint),
             });
         }
-        let fill = match gradient.radial {
-            true => Fill::Solid(shade(gradient.stops[count - 1].1)),
-            false => Fill::Linear { x: sin, y: -cos, stops },
-        };
-        self.push(Item::Box { area, radius, fill });
+        let span = stops.last().map_or(0.0, |s| s.at) - stops.first().map_or(0.0, |s| s.at);
+        if gradient.repeats && span > 1e-4 {
+            let own = stops.clone();
+            let first = -(own[0].at / span).ceil();
+            stops.clear();
+            for turn in 0..MAX_STOPS / own.len() {
+                let shift = (first + turn as f32) * span;
+                stops.extend(own.iter().map(|s| Stop { at: s.at + shift, ..*s }));
+                if stops.last().is_some_and(|s| s.at >= 1.5) {
+                    break;
+                }
+            }
+        }
+        stops
     }
 
-    fn background(&mut self, style: &Style, image: &Image, area: &Bounds, corner: u32) {
+    fn radii_of(form: (bool, Reach), at: (f32, f32), (width, height): (f32, f32)) -> (f32, f32) {
+        let (circle, reach) = form;
+        let (near_x, near_y) = (
+            at.0.abs().min((width - at.0).abs()),
+            at.1.abs().min((height - at.1).abs()),
+        );
+        let (far_x, far_y) = (
+            at.0.abs().max((width - at.0).abs()),
+            at.1.abs().max((height - at.1).abs()),
+        );
+        let corner = |x: f32, y: f32| match circle {
+            true => {
+                let r = (x * x + y * y).sqrt();
+                (r, r)
+            }
+            false => (x * std::f32::consts::SQRT_2, y * std::f32::consts::SQRT_2),
+        };
+        match reach {
+            Reach::Exact(x, y) => (x.of(width), y.of(height)),
+            Reach::ClosestSide if circle => (near_x.min(near_y), near_x.min(near_y)),
+            Reach::ClosestSide => (near_x, near_y),
+            Reach::FarthestSide if circle => (far_x.max(far_y), far_x.max(far_y)),
+            Reach::FarthestSide => (far_x, far_y),
+            Reach::ClosestCorner => corner(near_x, near_y),
+            Reach::FarthestCorner => corner(far_x, far_y),
+        }
+    }
+
+    fn blend(
+        &self,
+        style: &Style,
+        gradient: &Gradient,
+        backing: &Backing,
+        inner: &Bounds,
+        outer: &Bounds,
+    ) -> Option<(Rect, Blend)> {
+        let place = self.backing_place(backing, (inner.width, inner.height), inner);
+        let (width, height) = (place.width, place.height);
+        if width < 0.5 || height < 0.5 {
+            return None;
+        }
+        let (across, along) = repeats(backing.repeat);
+        let mut area = snapped(outer);
+        let own = snapped(&place);
+        if !across {
+            area = area.intersect(&Rect::new(own.x, area.y, own.width, area.height));
+        }
+        if !along {
+            area = area.intersect(&Rect::new(area.x, own.y, area.width, own.height));
+        }
+        if area.is_empty() {
+            return None;
+        }
+        let at = |(x, y): (Extent, Extent)| (x.of(width), y.of(height));
+        let (shade, length) = match gradient.form {
+            GradientForm::Linear(angle) => {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let length = (width * sin.abs() + height * cos.abs()).max(1.0);
+                (Shade::Linear { x: sin, y: -cos }, length)
+            }
+            GradientForm::Radial {
+                circle,
+                reach,
+                at: from,
+            } => {
+                let (x, y) = at(from);
+                let (wide, tall) = Self::radii_of((circle, reach), (x, y), (width, height));
+                let (wide, tall) = (wide.max(0.01), tall.max(0.01));
+                let shade = Shade::Radial {
+                    x,
+                    y,
+                    across: wide,
+                    along: tall,
+                };
+                (shade, wide)
+            }
+            GradientForm::Conic { from, at: centre } => {
+                let (x, y) = at(centre);
+                let turn = from / 360.0;
+                (Shade::Conic { x, y, turn }, 1.0)
+            }
+        };
+        let blend = Blend {
+            shade,
+            tile: Tile {
+                x: place.x - area.x as f32,
+                y: place.y - area.y as f32,
+                width,
+                height,
+            },
+            repeats: across || along,
+            stops: Self::stops(style, gradient, length),
+        };
+        Some((area, blend))
+    }
+
+    fn background(&mut self, style: &Style, backing: &Backing, area: &Bounds, round: Radii) {
         let inner = Self::padding_area(style, area);
-        let url = match image {
+        let url = match backing.image {
             Image::Url(url) => self.resources.resolve(url),
             Image::Gradient(gradient) => {
-                let (w, h) = self.artwork_size(style.background_size, (inner.width, inner.height), &inner);
-                let place = Bounds {
-                    x: inner.x
-                        + style.background_position_x.px
-                        + (inner.width - w) * style.background_position_x.percent / 100.0,
-                    y: inner.y
-                        + style.background_position_y.px
-                        + (inner.height - h) * style.background_position_y.percent / 100.0,
-                    width: w,
-                    height: h,
-                };
-                return self.gradient(style, gradient, snapped(&place), corner);
+                if let Some((own, blend)) = self.blend(style, gradient, backing, &inner, area) {
+                    let is_whole = own == snapped(area);
+                    self.push(Item::Box {
+                        area: own,
+                        corners: if is_whole { round } else { Radii::default() },
+                        fill: Fill::Blend(blend),
+                    });
+                }
+                return;
             }
         };
         let Some(natural) = self.resources.size(&url) else {
             return;
         };
-        let (w, h) = self.artwork_size(style.background_size, natural, &inner);
-        let (width, height) = (w.round().max(1.0), h.round().max(1.0));
-        let x =
-            inner.x + style.background_position_x.px + (inner.width - w) * style.background_position_x.percent / 100.0;
-        let y =
-            inner.y + style.background_position_y.px + (inner.height - h) * style.background_position_y.percent / 100.0;
+        let place = self.backing_place(backing, natural, &inner);
+        let (x, y) = (place.x, place.y);
+        let (width, height) = (place.width.round().max(1.0), place.height.round().max(1.0));
         let key = PictureKey {
             source: PictureSource::Url(url),
             width: width as u32,
             height: height as u32,
             tint: None,
         };
-        let repeats = style.background_repeat;
-        let (across, along) = (
-            matches!(repeats, Repeat::Both | Repeat::X | Repeat::Round | Repeat::Space),
-            matches!(repeats, Repeat::Both | Repeat::Y | Repeat::Round | Repeat::Space),
-        );
+        let (across, along) = repeats(backing.repeat);
         let place = Bounds { x, y, width, height };
         if !across && !along {
-            return self.clipped_picture(key, &place, area, 0);
+            let is_covering = place.x <= area.x
+                && place.y <= area.y
+                && place.right() >= area.right()
+                && place.bottom() >= area.bottom();
+            let is_exact = snapped(&place) == snapped(area);
+            let round = if is_covering && is_exact {
+                round
+            } else {
+                Radii::default()
+            };
+            return self.clipped_picture(key, &place, area, round);
         }
         let range = |repeat: bool, at: f32, size: f32, from: f32, to: f32| match repeat {
             true => (((from - at) / size).floor() as i32, ((to - at) / size).ceil() as i32),
@@ -769,7 +1079,7 @@ impl<'a> Canvas<'a> {
                 let (tx, ty) = (x + column as f32 * width, y + row as f32 * height);
                 self.push(Item::Picture {
                     area: Rect::new(tx.round() as i32, ty.round() as i32, width as u32, height as u32),
-                    radius: 0,
+                    corners: Radii::default(),
                     image: id,
                 });
             }
@@ -780,25 +1090,26 @@ impl<'a> Canvas<'a> {
 
     fn replaced(&mut self, frame: &Frame, replaced: &Replaced) {
         let style = &frame.style;
-        let outer = frame.bounds();
-        let border = style.border_widths();
-        let area = Bounds {
-            x: outer.x + border[3] + style.padding_left.px,
-            y: outer.y + border[0] + style.padding_top.px,
-            width: (outer.width - border[1] - border[3] - style.padding_left.px - style.padding_right.px).max(0.0),
-            height: (outer.height - border[0] - border[2] - style.padding_top.px - style.padding_bottom.px).max(0.0),
-        };
+        let area = frame.content_box();
         if area.width < 1.0 || area.height < 1.0 {
             return;
         }
         let source = match &replaced.source {
             Source::Image(url) if self.resources.get(url).is_some() => PictureSource::Url(url.clone()),
             Source::Image(_) | Source::Blank => return,
+            Source::Window(node) => {
+                self.push(Item::PushLayer(Layer::Frame {
+                    id: node.0,
+                    area: snapped(&area),
+                    content: 0,
+                }));
+                return self.push(Item::Pop);
+            }
+            Source::Film(node) => return self.film(style, *node, replaced, &area),
+            Source::Surface(node) => return self.canvas_surface(style, *node, replaced, &area),
             Source::Svg(node) => PictureSource::Inline {
                 node: *node,
-                digest: digest(&outer_html(self.document, *node)),
-                color: style.color,
-                fill: style.fill,
+                digest: self.pictures.stamp(self.document, self.looks, *node),
             },
         };
         let is_vector = matches!(source, PictureSource::Inline { .. });
@@ -806,21 +1117,9 @@ impl<'a> Canvas<'a> {
             replaced.width.unwrap_or(area.width).max(1.0),
             replaced.height.unwrap_or(area.height).max(1.0),
         );
-        let (across, along) = (area.width / natural.0, area.height / natural.1);
-        let scale = match style.object_fit {
-            _ if is_vector => None,
-            ObjectFit::Fill => None,
-            ObjectFit::Contain => Some(across.min(along)),
-            ObjectFit::Cover => Some(across.max(along)),
-            ObjectFit::None => Some(1.0),
-            ObjectFit::ScaleDown => Some(across.min(along).min(1.0)),
-        };
-        let (w, h) = scale.map_or((area.width, area.height), |s| (natural.0 * s, natural.1 * s));
-        let place = Bounds {
-            x: area.x + (area.width - w) / 2.0,
-            y: area.y + (area.height - h) / 2.0,
-            width: w,
-            height: h,
+        let place = match is_vector {
+            true => area,
+            false => fitted(style, style.object_fit, natural, &area),
         };
         let rect = snapped(&place);
         let key = PictureKey {
@@ -829,7 +1128,80 @@ impl<'a> Canvas<'a> {
             height: rect.height,
             tint: None,
         };
-        self.clipped_picture(key, &place, &area, radius(style, area.width, area.height));
+        self.clipped_picture(key, &place, &area, corners(style, area.width, area.height));
+    }
+
+    fn canvas_surface(&mut self, style: &Style, node: NodeId, replaced: &Replaced, area: &Bounds) {
+        if let Some(surface) = self.resources.surfaces.by_node.get(&node) {
+            let natural = (replaced.width.unwrap_or(1.0), replaced.height.unwrap_or(1.0));
+            let place = snapped(&fitted(style, style.object_fit, natural, area));
+            self.moving_picture(style, surface.picture, place, area);
+        }
+    }
+
+    fn moving_picture(&mut self, style: &Style, image: u32, place: Rect, area: &Bounds) {
+        let clip = snapped(area);
+        let is_inside = place.intersect(&clip) == place;
+        if !is_inside {
+            self.clips += 1;
+            self.push(Item::PushClip(clip));
+        }
+        self.push(Item::Picture {
+            area: place,
+            corners: corners(style, area.width, area.height),
+            image,
+        });
+        if !is_inside {
+            self.push(Item::Pop);
+            self.clips -= 1;
+        }
+    }
+
+    fn film(&mut self, style: &Style, node: NodeId, replaced: &Replaced, area: &Bounds) {
+        let reel = self.resources.reels.by_node.get(&node).copied().unwrap_or_default();
+        if reel.size.is_some() {
+            let natural = (replaced.width.unwrap_or(1.0), replaced.height.unwrap_or(1.0));
+            let fit = match style.object_fit {
+                ObjectFit::Fill => ObjectFit::Contain,
+                other => other,
+            };
+            let place = snapped(&fitted(style, fit, natural, area));
+            self.out.films.push((reel.film, (place.width, place.height)));
+            self.moving_picture(style, reel.film, place, area);
+        }
+        if self.document.attribute(node, "controls").is_some() {
+            self.film_bar(&reel, &bar_of(area));
+        }
+    }
+
+    fn film_bar(&mut self, reel: &Reel, bar: &Bounds) {
+        let mut block = |x: f32, y: f32, width: f32, height: f32, shade: Color| {
+            let area = Rect::new((bar.x + x) as i32, (bar.y + y) as i32, width as u32, height as u32);
+            self.push(Item::Box {
+                area,
+                corners: Radii::default(),
+                fill: Fill::Solid(shade),
+            });
+        };
+        let (white, dim) = (Color::rgba(255, 255, 255, 255), Color::rgba(255, 255, 255, 90));
+        block(0.0, 0.0, bar.width, bar.height, Color::rgba(0, 0, 0, 170));
+        let middle = (bar.height / 2.0).round();
+        match reel.is_playing {
+            true => [14.0, 21.0]
+                .into_iter()
+                .for_each(|x| block(x, middle - 7.0, 4.0, 14.0, white)),
+            false => (0..7u8).map(f32::from).for_each(|step| {
+                block(14.0 + 2.0 * step, middle - 7.0 + step, 2.0, 14.0 - 2.0 * step, white);
+            }),
+        }
+        let track = (bar.width - 2.0 * BAR_EDGE).max(0.0);
+        let share = if reel.length > 0.0 {
+            reel.time / reel.length
+        } else {
+            0.0
+        };
+        block(BAR_EDGE, middle - 2.0, track, 4.0, dim);
+        block(BAR_EDGE, middle - 2.0, track * share.clamp(0.0, 1.0) as f32, 4.0, white);
     }
 
     fn marker(&mut self, id: FrameId) {
@@ -845,7 +1217,7 @@ impl<'a> Canvas<'a> {
             frame.place.y
                 + style.border_widths()[0]
                 + style.padding_top.px
-                + self.fonts.face(font_style(style)).ascent(style.font_size),
+                + self.fonts.ascent(font_style(style), style.font_size),
         );
         let size = style.font_size;
         let edge = match style.list_inside {
@@ -864,17 +1236,17 @@ impl<'a> Canvas<'a> {
         match marker {
             Marker::Disc => self.push(Item::Box {
                 area,
-                radius: area.width / 2,
+                corners: Radii::all(area.width / 2),
                 fill: Fill::Solid(tint),
             }),
             Marker::Square => self.push(Item::Box {
                 area,
-                radius: 0,
+                corners: Radii::default(),
                 fill: Fill::Solid(tint),
             }),
             Marker::Circle => self.push(Item::Ring {
                 area,
-                radius: area.width / 2,
+                corners: Radii::all(area.width / 2),
                 widths: [1; 4],
                 colors: [tint; 4],
             }),
@@ -896,7 +1268,7 @@ impl<'a> Canvas<'a> {
                         width: w,
                         height: h,
                     };
-                    self.clipped_picture(key, &place, &place, 0);
+                    self.clipped_picture(key, &place, &place, Radii::default());
                 }
             }
         }
@@ -912,19 +1284,67 @@ impl<'a> Canvas<'a> {
     }
 
     fn text(&mut self, style: &Style, x: f32, baseline: f32, width: f32, text: &str, tint: Rgba) {
-        if tint.is_clear() || !(1.0..=500.0).contains(&style.font_size) || text.trim().is_empty() {
+        if !(1.0..=500.0).contains(&style.font_size) || text.trim().is_empty() {
             return;
         }
-        self.push(Item::Text(TextRun {
+        if tint.is_clear() && style.text_shadow.is_empty() {
+            return;
+        }
+        let face = font_style(style);
+        self.fonts.sketch(face, text);
+        let run = TextRun {
             x,
             baseline,
             width: width.max(0.0),
             size: style.font_size,
             spacing: style.letter_spacing,
-            style: font_style(style),
+            style: face,
             color: color(tint),
             text: text.into(),
-        }));
+        };
+        for shadow in style.text_shadow.iter().rev() {
+            let below = Item::Text(TextRun {
+                x: x + shadow.x,
+                baseline: baseline + shadow.y,
+                color: color(shadow.color.unwrap_or(style.color)),
+                ..run.clone()
+            });
+            let blur = (shadow.blur as u32).min(MAX_BLUR);
+            if blur == 0 {
+                self.push(below);
+                continue;
+            }
+            self.out.scene.items.push(Item::PushGroup(Box::new(Group {
+                area: below.bounds().unwrap_or_default(),
+                matrix: Matrix::IDENTITY,
+                opacity: u8::MAX,
+                blur,
+                veil: None,
+            })));
+            self.out.scene.items.push(below);
+            self.out.scene.items.push(Item::Pop);
+        }
+        if !tint.is_clear() {
+            self.push(Item::Text(run));
+        }
+    }
+
+    fn painted_through(&self, owner: FrameId, x: f32) -> Option<Rgba> {
+        let mut at = Some(owner);
+        while let Some(frame) = at.map(|i| self.frame(i)) {
+            if frame.style.background.clips_text {
+                let backing = frame.style.background.layers().next();
+                let Some(Image::Gradient(gradient)) = backing.map(|b| b.image) else {
+                    return Some(frame.style.background_color);
+                };
+                let area = frame.bounds();
+                let part = ((x - area.x) / area.width.max(1.0)).clamp(0.0, 0.999);
+                let index = (part * gradient.stops.len() as f32) as usize;
+                return gradient.stops.get(index).and_then(|s| s.1);
+            }
+            at = frame.parent;
+        }
+        None
     }
 
     fn element_of(&self, id: FrameId) -> Option<NodeId> {
@@ -940,7 +1360,7 @@ impl<'a> Canvas<'a> {
 
     fn decorations(&mut self, owner: FrameId, x: f32, baseline: f32, width: f32) {
         let mut at = self.frame(owner).parent;
-        let thickness = (self.frame(owner).style.font_size / 16.0).round().max(1.0);
+        let usual = (self.frame(owner).style.font_size / 16.0).round().max(1.0);
         let line = |this: &mut Self, style: &Style, y: f32| {
             let tint = style.decoration_color.unwrap_or(style.color);
             this.push(Item::Box {
@@ -948,16 +1368,17 @@ impl<'a> Canvas<'a> {
                     x,
                     y: y.round(),
                     width,
-                    height: thickness,
+                    height: style.decoration_thickness.map_or(usual, |t| t.round().max(1.0)),
                 }),
-                radius: 0,
+                corners: Radii::default(),
                 fill: Fill::Solid(color(tint)),
             });
         };
         while let Some(frame) = at.map(|i| self.frame(i)) {
             let style = &frame.style;
             if style.underline {
-                line(self, style, baseline + (style.font_size * 0.12).max(1.0));
+                let offset = style.underline_offset.unwrap_or((style.font_size * 0.12).max(1.0));
+                line(self, style, baseline + offset);
             }
             if style.strike {
                 line(self, style, baseline - style.font_size * 0.28);
@@ -1026,7 +1447,13 @@ impl<'a> Canvas<'a> {
                         }
                         if owner.style.visibility == Visibility::Visible {
                             let run = &text[start as usize..end as usize];
-                            self.text(&owner.style, bounds.x, baseline, part.width, run, owner.style.color);
+                            let own = owner.style.color;
+                            let middle = bounds.x + part.width / 2.0;
+                            let tint = match own.is_clear() {
+                                true => self.painted_through(part.owner, middle).unwrap_or(own),
+                                false => own,
+                            };
+                            self.text(&owner.style, bounds.x, baseline, part.width, run, tint);
                             self.decorations(part.owner, bounds.x, baseline, part.width);
                         }
                     }
@@ -1054,7 +1481,7 @@ impl<'a> Canvas<'a> {
         let area = frame.bounds();
         let style = &frame.style;
         let accent = style.accent.unwrap_or(ACCENT);
-        let styled = !style.background_image.is_empty();
+        let styled = !style.background.images.is_empty();
         match controls::kind_of(element) {
             Some(ControlKind::Check | ControlKind::Radio)
                 if controls::is_checked(element) && !styled && !style.bare =>
@@ -1064,7 +1491,7 @@ impl<'a> Canvas<'a> {
                 let corner = if round { rect.width / 2 } else { 2 };
                 self.push(Item::Box {
                     area: rect,
-                    radius: corner,
+                    corners: Radii::all(corner),
                     fill: Fill::Solid(color(accent)),
                 });
                 if round {
@@ -1076,7 +1503,7 @@ impl<'a> Canvas<'a> {
                     );
                     self.push(Item::Box {
                         area: inner,
-                        radius: inner.width / 2,
+                        corners: Radii::all(inner.width / 2),
                         fill: Fill::Solid(PAPER),
                     });
                 } else {
@@ -1100,7 +1527,7 @@ impl<'a> Canvas<'a> {
                         };
                         self.push(Item::Box {
                             area: snapped(&spot),
-                            radius: 0,
+                            corners: Radii::default(),
                             fill: Fill::Solid(PAPER),
                         });
                     }
@@ -1116,7 +1543,7 @@ impl<'a> Canvas<'a> {
                             width: 8.0 - 2.0 * row as f32,
                             height: 1.0,
                         }),
-                        radius: 0,
+                        corners: Radii::default(),
                         fill: Fill::Solid(color(style.color)),
                     });
                 }
@@ -1132,7 +1559,7 @@ impl<'a> Canvas<'a> {
                 };
                 self.push(Item::Box {
                     area: snapped(&done),
-                    radius: 0,
+                    corners: Radii::default(),
                     fill: Fill::Solid(color(accent)),
                 });
             }
@@ -1146,7 +1573,7 @@ impl<'a> Canvas<'a> {
         {
             self.ring(
                 snapped(&area),
-                radius(style, area.width, area.height),
+                corners(style, area.width, area.height),
                 [1.0; 4],
                 [accent; 4],
             );
@@ -1160,10 +1587,7 @@ impl<'a> Canvas<'a> {
         let element = self.document.element(node);
         let value = controls::value(self.document, node);
         let style = &frame.style;
-        let (ascent, descent) = {
-            let face = self.fonts.face(font_style(style));
-            (face.ascent(style.font_size), face.descent(style.font_size))
-        };
+        let (ascent, descent) = self.fonts.metrics(font_style(style), style.font_size);
         let border = style.border_widths();
         let is_input = element.is_some_and(|e| e.tag == "input");
         let mut x = frame.place.x + border[3] + style.padding_left.px;
@@ -1210,7 +1634,7 @@ impl<'a> Canvas<'a> {
         self.out.caret = Some(caret);
         self.push(Item::Box {
             area: snapped(&caret),
-            radius: 0,
+            corners: Radii::default(),
             fill: Fill::Solid(color(style.color)),
         });
     }
@@ -1277,14 +1701,15 @@ impl<'a> Canvas<'a> {
         let rect = snapped(&outer);
         self.push(Item::Shadow {
             area: rect,
-            radius: 0,
+            corners: Radii::default(),
             blur: 8,
             color: Color::rgba(0, 0, 0, 90),
             hole: rect,
+            hole_corners: Radii::default(),
         });
         self.push(Item::Box {
             area: rect,
-            radius: 0,
+            corners: Radii::default(),
             fill: Fill::Solid(PAPER),
         });
         let before = self.enter(Space::Layer(Layer::Scroller {
@@ -1303,7 +1728,7 @@ impl<'a> Canvas<'a> {
             if picked {
                 self.push(Item::Box {
                     area: snapped(&row),
-                    radius: 0,
+                    corners: Radii::default(),
                     fill: Fill::Solid(color(ACCENT)),
                 });
             }
@@ -1313,12 +1738,18 @@ impl<'a> Canvas<'a> {
             self.hit(row, *option, &style);
         }
         self.leave(before);
-        self.ring(rect, 0, [1.0; 4], [Rgba::new(0x80, 0x80, 0x80, 255); 4]);
+        self.ring(rect, Radii::default(), [1.0; 4], [Rgba::new(0x80, 0x80, 0x80, 255); 4]);
     }
 }
 
 impl Painted {
-    fn to_space(&self, space: usize, (x, y): (f32, f32), top: i32, offsets: &dyn Fn(u32) -> i32) -> Option<(f32, f32)> {
+    pub fn to_space(
+        &self,
+        space: usize,
+        (x, y): (f32, f32),
+        top: i32,
+        offsets: &dyn Fn(u32) -> i32,
+    ) -> Option<(f32, f32)> {
         if space == 0 {
             return Some((x, y + top as f32));
         }
@@ -1326,6 +1757,7 @@ impl Painted {
         let (px, py) = self.to_space(parent, (x, y), top, offsets)?;
         match kind {
             Space::Clip(area) => area.contains(px as i32, py as i32).then_some((px, py)),
+            Space::Moved(back) => back.map(|m| m.apply(px, py)),
             Space::Layer(Layer::Fixed) => Some((x, y)),
             Space::Layer(Layer::Sticky {
                 top: stick,
@@ -1335,7 +1767,7 @@ impl Painted {
                 let shift = (top + stick - from).clamp(0, limit);
                 Some((px, py - shift as f32))
             }
-            Space::Layer(Layer::Scroller { id, area, content }) => {
+            Space::Layer(Layer::Scroller { id, area, content } | Layer::Frame { id, area, content }) => {
                 let limit = content.saturating_sub(area.height) as i32;
                 let inside = area.contains(px as i32, py as i32);
                 inside.then(|| (px, py + offsets(id).clamp(0, limit) as f32))

@@ -27,6 +27,54 @@ fn table_of(document: &Document, id: NodeId) -> Option<&Element> {
         .find(|e| e.tag == "table")
 }
 
+const DRAWN: [&str; 24] = [
+    "fill",
+    "stroke",
+    "stroke-width",
+    "fill-opacity",
+    "stroke-opacity",
+    "fill-rule",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "vector-effect",
+    "stop-color",
+    "stop-opacity",
+    "opacity",
+    "color",
+    "display",
+    "visibility",
+    "text-anchor",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "letter-spacing",
+    "transform-origin",
+];
+
+fn vector(element: &Element, out: &mut Vec<Declaration>) {
+    for (name, value) in &element.attributes {
+        let name = name.as_str();
+        if !DRAWN.contains(&name) {
+            continue;
+        }
+        let is_bare = matches!(name, "font-size" | "letter-spacing") && value.trim().parse::<f32>().is_ok();
+        match is_bare {
+            true => out.extend(simple(name, &format!("{}px", value.trim()))),
+            false => out.extend(simple(name, value)),
+        }
+    }
+}
+
+fn finished(element: &Element, mut out: Vec<Declaration>) -> Vec<Declaration> {
+    if element.has("hidden") {
+        out.extend(simple("display", "none"));
+    }
+    out
+}
+
 const TIGHT: &str = "()[]{}|‖⟨⟩⌊⌋⌈⌉,;.!′″^¯~ˆ˜→/∣\u{2061}\u{2062}\u{2063}∂∇¬∫∑∏";
 
 fn mathematical(document: &Document, id: NodeId, element: &Element) -> Vec<Declaration> {
@@ -58,7 +106,9 @@ fn mathematical(document: &Document, id: NodeId, element: &Element) -> Vec<Decla
 pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec<Declaration> {
     let mut out = Vec::new();
     if element.foreign && element.tag != "svg" {
-        return mathematical(document, id, element);
+        let mut out = mathematical(document, id, element);
+        vector(element, &mut out);
+        return out;
     }
     let tag = element.tag.as_str();
     let mut set = |name: &str, value: &str| out.extend(simple(name, value));
@@ -77,7 +127,7 @@ pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec
     }
     let sized = matches!(
         tag,
-        "img" | "table" | "td" | "th" | "video" | "canvas" | "iframe" | "svg" | "col" | "hr" | "object" | "embed"
+        "img" | "table" | "td" | "th" | "video" | "iframe" | "svg" | "col" | "hr" | "object" | "embed"
     );
     if sized {
         for name in ["width", "height"] {
@@ -86,7 +136,7 @@ pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec
             }
         }
     }
-    if matches!(tag, "img" | "video" | "canvas")
+    if matches!(tag, "img" | "video")
         && let (Some(w), Some(h)) = (element.get("width"), element.get("height"))
         && let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>())
         && w > 0.0
@@ -148,9 +198,8 @@ pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec
             set("list-style-type", kind);
         }
         "svg" => {
-            if let Some(fill) = element.get("fill") {
-                set("fill", fill);
-            }
+            vector(element, &mut out);
+            return finished(element, out);
         }
         _ => {}
     }
@@ -171,11 +220,8 @@ pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec
             (_, value) => set("text-align", value),
         }
     }
-    if element.has("hidden") {
-        set("display", "none");
-    }
     if let Some(value) = element.get("dir") {
         set("direction", value);
     }
-    out
+    finished(element, out)
 }

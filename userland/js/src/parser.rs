@@ -460,7 +460,7 @@ impl<'a> Parser<'a> {
             Token::Name(n, false) if &**n == "var" => Some(Declaration::Var),
             Token::Name(n, false) if &**n == "const" => Some(Declaration::Const),
             Token::Name(n, false) if &**n == "let" => match self.peek()?.0 {
-                Token::Name(n, _) if &*n != "in" && &*n != "instanceof" && &*n != "of" => Some(Declaration::Let),
+                Token::Name(n, _) if &*n != "in" && &*n != "instanceof" => Some(Declaration::Let),
                 Token::Punct("[" | "{") => Some(Declaration::Let),
                 _ => None,
             },

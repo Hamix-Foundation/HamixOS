@@ -1387,14 +1387,20 @@ impl<'a> Compiler<'a> {
         self.emit(Op::NewObject);
         for item in items {
             match item {
-                Property::Pair(Key::Name(name), value, Role::Value | Role::Method) => {
+                Property::Pair(Key::Name(name), value, role @ (Role::Value | Role::Method)) => {
                     self.expr(value)?;
+                    if matches!(role, Role::Method) {
+                        self.emit(Op::SetHome(1));
+                    }
                     let name = self.name_of(name);
                     self.emit(Op::DefineField(name));
                 }
                 Property::Pair(key, value, role) => {
                     self.key(key)?;
                     self.expr(value)?;
+                    if matches!(role, Role::Method) {
+                        self.emit(Op::SetHome(2));
+                    }
                     self.emit(match role {
                         Role::Getter => Op::DefineAccessor(MemberKind::Getter),
                         Role::Setter => Op::DefineAccessor(MemberKind::Setter),

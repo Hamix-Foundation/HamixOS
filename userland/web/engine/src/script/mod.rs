@@ -7,11 +7,12 @@ use hxweb_wire::{Failure, Response, Url};
 
 use crate::dom::{Content, Element, NodeId, ROOT};
 use crate::html;
-use crate::page::Page;
+use crate::page::{Page, WorkerJob};
 
 mod natives;
 mod nodes;
 pub mod policy;
+mod secrets;
 
 use policy::Policy;
 
@@ -20,7 +21,7 @@ const SCRIPT_TIME: Duration = Duration::from_secs(6);
 const SLICE: Duration = Duration::from_millis(60);
 const MAX_TIMERS: usize = 10_000;
 const LEAST_REPEAT: Duration = Duration::from_millis(4);
-const MAX_FORCED: Duration = Duration::from_millis(700);
+const MAX_FORCED: Duration = Duration::from_millis(2000);
 const MAX_LOG: usize = 600;
 const MAX_LOGS: u32 = 200;
 
@@ -83,6 +84,9 @@ pub enum Effect {
     Submit(NodeId, Option<NodeId>),
     Activate(NodeId),
     OpenTab(Url),
+    Go(u32, Url),
+    Work(WorkerJob),
+    Unwork(u32),
     Log(String),
 }
 
@@ -117,7 +121,16 @@ pub type Machine = Vm<Page>;
 
 impl Host for Page {
     fn named(&mut self, vm: &mut Machine, name: &str) -> Option<Value> {
-        let node = self.document.by_id(name).filter(|_| !name.is_empty())?;
+        if name.is_empty() {
+            return None;
+        }
+        let window = self.home.kin.borrow().named(self.home.window, name);
+        if let Some(window) = window {
+            let hooks = self.web.as_ref()?.hooks.clone();
+            let find = vm.get_named(self, &hooks, "window").ok()?;
+            return vm.call(self, &find, Value::Undefined, &[f64::from(window).into()]).ok();
+        }
+        let node = self.document.by_id(name)?;
         Some(self.wrap(vm, node))
     }
 
@@ -223,7 +236,7 @@ impl Web {
 
 impl Page {
     pub fn begin_scripts(&mut self, response: &Response) {
-        let mut policy = Policy::default();
+        let mut policy = self.home.inherited.take().unwrap_or_default();
         let headers = response
             .headers
             .iter()
@@ -262,6 +275,49 @@ impl Page {
             .collect();
         for node in nodes {
             self.prepare_script(node, false);
+        }
+    }
+
+    pub fn begin_worker(&mut self) {
+        let Some(job) = self.job.clone() else {
+            return;
+        };
+        let first = job.url.to_string();
+        let source = match self.imports.get(&first) {
+            Some(Some(source)) => source.clone(),
+            Some(None) => return self.log(&format!("the worker {first} cannot be loaded")),
+            None => return self.ask_work(&job.url),
+        };
+        let nothing = Response {
+            status: 200,
+            url: String::new(),
+            headers: Vec::new(),
+            cookies: None,
+            body: Vec::new(),
+        };
+        let inherited = self.home.inherited.clone();
+        self.home.kin.borrow_mut().forget_letters(self.home.window);
+        self.begin_scripts(&nothing);
+        self.home.inherited = inherited;
+        if let Some(web) = &mut self.web {
+            web.stage = Stage::Complete;
+        }
+        self.with_machine(|vm, page| {
+            let arguments = [f64::from(job.port).into(), job.name.into(), first.into()];
+            page.hook(vm, "work", &arguments);
+            let result = vm.evaluate(page, &source);
+            if page.missing.is_none() {
+                page.checked(vm, result);
+                page.hook(vm, "working", &[]);
+            }
+        });
+        if let Some(url) = self.missing.take() {
+            self.web = None;
+            self.machine = None;
+            return self.ask_work(&url);
+        }
+        for (port, data) in std::mem::take(&mut self.early_mail) {
+            self.call_hook("port", &[f64::from(port).into(), data.into()]);
         }
     }
 
@@ -318,7 +374,7 @@ impl Page {
             });
             return None;
         };
-        let url = self.resources.base.join(&source).filter(Url::is_web)?;
+        let url = self.resources.base.join(&source).filter(Url::is_loadable)?;
         if !self
             .web
             .as_ref()?
@@ -491,6 +547,10 @@ impl Page {
             self.report(vm, &error);
             Value::Undefined
         })
+    }
+
+    pub fn call_hook(&mut self, name: &str, arguments: &[Value]) {
+        self.with_machine(|vm, page| page.hook(vm, name, arguments));
     }
 
     pub fn listens(&self, kind: &str) -> bool {
@@ -669,7 +729,7 @@ impl Page {
     }
 
     fn start_call(&mut self, vm: &mut Machine, request: natives::Asked) -> Option<u32> {
-        let url = self.resources.base.join(&request.url).filter(Url::is_web);
+        let url = self.resources.base.join(&request.url).filter(Url::is_loadable);
         let own = self.url.clone();
         let is_allowed = |url: &Url| self.web.as_ref().is_some_and(|w| w.policy.allows_connection(url, &own));
         let Some(url) = url.filter(is_allowed) else {
@@ -688,7 +748,7 @@ impl Page {
             let policy = self.web.as_ref().map(|w| &w.policy);
             policy.is_some_and(|p| p.allows_script(url, &own, nonce, true))
         };
-        let Some(url) = Url::parse(url).filter(Url::is_web).filter(is_allowed) else {
+        let Some(url) = Url::parse(url).filter(Url::is_loadable).filter(is_allowed) else {
             self.log(&format!("the module {url} is not allowed"));
             vm.enqueue(callback);
             return;

@@ -312,6 +312,32 @@ impl Ghash {
     }
 }
 
+pub struct AesCtr {
+    aes: Aes,
+    counter: u128,
+}
+
+impl AesCtr {
+    pub fn new(key: &[u8], counter: [u8; BLOCK]) -> Self {
+        Self {
+            aes: Aes::new(key),
+            counter: u128::from_be_bytes(counter),
+        }
+    }
+
+    pub fn apply(&mut self, data: &mut [u8]) {
+        for chunk in data.chunks_mut(BATCH) {
+            let mut batch = [0u8; BATCH];
+            for block in batch.as_chunks_mut::<BLOCK>().0 {
+                *block = self.counter.to_be_bytes();
+                self.counter = self.counter.wrapping_add(1);
+            }
+            let stream = self.aes.encrypt(&batch);
+            chunk.iter_mut().zip(stream).for_each(|(d, k)| *d ^= k);
+        }
+    }
+}
+
 pub struct AesGcm {
     aes: Aes,
     hash_key: [u8; BLOCK],

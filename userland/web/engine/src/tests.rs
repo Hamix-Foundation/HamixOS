@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 use hxweb_wire::{Command, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
 use nook_scene::Typefaces;
 
-use crate::layout::{Bounds, Fonts, Kind};
+use crate::layout::{Bounds, Kind};
 use crate::{Medium, Page, Tab};
 
-fn fonts() -> &'static Fonts {
+pub fn fonts() -> &'static Typefaces<'static> {
     let faces = Typefaces::parse(
         include_bytes!("../../../font/fonts/noto/NotoSans-Regular.ttf"),
         include_bytes!("../../../font/fonts/noto/NotoSans-Bold.ttf"),
@@ -15,7 +15,7 @@ fn fonts() -> &'static Fonts {
     Box::leak(Box::new(faces.expect("fonts")))
 }
 
-fn page(html: &str) -> Page {
+pub fn page(html: &str) -> Page {
     let medium = Medium {
         width: 800.0,
         height: 600.0,
@@ -100,6 +100,7 @@ fn answer(tab: &mut Tab, request: &Request, html: &str) {
         status: 200,
         url: request.url.clone(),
         headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+        cookies: None,
         body: html.into(),
     };
     tab.reply(Reply {
@@ -230,6 +231,7 @@ fn answer_with(id: u32, url: &str, headers: &[(&str, &str)], body: &str) -> Repl
         status: 200,
         url: url.into(),
         headers,
+        cookies: None,
         body: body.into(),
     };
     Reply {
@@ -354,10 +356,10 @@ fn partial_restyling_equals_a_full_one() {
             }
         }
         page.update();
-        let partial = page.styles.clone();
+        let partial = page.looks.styles.clone();
         page.forget_styles();
-        assert_eq!(partial.len(), page.styles.len(), "after step {step}");
-        for (node, style) in &page.styles {
+        assert_eq!(partial.len(), page.looks.styles.len(), "after step {step}");
+        for (node, style) in &page.looks.styles {
             assert!(
                 partial.get(node).is_some_and(|s| **s == **style),
                 "{node:?} after step {step}"
@@ -385,8 +387,24 @@ moving.finished.then(() => say('animations finish', moving.playState === 'finish
 const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = '/s.css';
 link.onload = () => say('style sheets report loading', true); document.head.append(link);
 </script><script type=module>
+const both = document.createElement('p'); both.innerHTML = 'ab<b>cd</b>ef';
+const range = document.createRange(); range.setStart(both.firstChild, 1); range.setEnd(both.childNodes[1].firstChild, 1);
+say('ranges copy', range.toString() === 'bc' && range.cloneContents().querySelector('b').textContent === 'c');
+range.deleteContents(); say('ranges delete', both.innerHTML === 'a<b>d</b>ef');
+const node = both.childNodes[1]; node.setAttribute('x', 1); const held = node.attributes[0]; node.removeAttributeNode(held);
+say('attributes are live nodes', node.attributes.length === 0 && held.value === '1');
+const text = (v) => new TextEncoder().encode(v);
+const spell = (buffer) => new Uint8Array(buffer).toHex();
+say('digests', spell(await crypto.subtle.digest('SHA-256', text('abc'))).startsWith('ba7816bf8f01cfea'));
+const word = await crypto.subtle.importKey('raw', text('password'), 'PBKDF2', false, ['deriveBits']);
+say('derived keys', spell(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: text('salt'), iterations: 2 }, word, 256)).startsWith('ae4d0c95af6b46d3'));
+const lock = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+const iv = new Uint8Array(12); const shut = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, lock, text('hi'));
+say('sealed data opens', new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, lock, shut)) === 'hi');
+new Uint8Array(shut)[0] ^= 1;
+say('changed data stays shut', await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, lock, shut).then(() => false, (e) => e.name === 'OperationError'));
 say('modules', document.currentScript === null && import.meta.url === 'https://example.com/'); console.log('done');</script>"#;
-const FEATURES: usize = 10;
+const FEATURES: usize = 17;
 
 #[test]
 fn pages_get_the_features_big_sites_need() {
@@ -413,4 +431,92 @@ fn deep_scripts_fit_the_stack() {
         let log = scripted(&page, &[], Duration::from_millis(400));
         assert!(log.iter().any(|l| l.ends_with("Error")), "{script}: {log:?}");
     }
+}
+
+const FAMILY_PARENT: &str = r#"<!DOCTYPE html><body style="margin:0"><iframe id=f name=kid width=200 height=100 style="border:0" src="https://other.example/child"></iframe>
+<iframe src="https://refuses.example/child"></iframe><script>
+const say = (name, ok) => console.log((ok ? 'ok ' : 'FAIL ') + name);
+addEventListener('message', (event) => {
+  if (event.data.what === 'hello') {
+    say('messages name their sender', event.origin === 'https://other.example' && event.source === f.contentWindow && event.isTrusted);
+    say('values survive', event.data.map.get('a').getTime() === 5 && event.data.bytes[1] === 7 && event.data.self === event.data);
+    let touched = false;
+    try { event.source.document; touched = true; } catch (error) { say('other sites are closed', error.name === 'SecurityError'); }
+    if (touched) say('other sites are closed', false);
+    say('children are listed', window.length === 2 && window[0] === f.contentWindow && kid === f.contentWindow);
+    event.ports[0].onmessage = ({ data }) => say('ports cross windows', data === 'over the port');
+    event.ports[0].postMessage('ping');
+    f.contentWindow.postMessage('lost', 'https://wrong.example');
+    f.contentWindow.postMessage('meant', 'https://other.example');
+  }
+  if (event.data === 'meant arrived') say('targets are checked', true);
+  if (event.data === 'lost arrived') say('targets are checked', false);
+  if (event.data === 'clicked') say('clicks reach frames', true);
+});
+const worker = new Worker(URL.createObjectURL(new Blob([`importScripts('https://example.com/lib.js');
+onmessage = ({ data }) => postMessage(twice(data) + typeof document + typeof importScripts);`])));
+worker.onmessage = ({ data }) => say('workers work', data === '42undefinedfunction');
+worker.postMessage(21);
+</script>"#;
+const FAMILY_CHILD: &str = r#"<!DOCTYPE html><body style="margin:0"><button id=b style="width:200px;height:100px">x</button><script>
+const { port1, port2 } = new MessageChannel();
+port1.onmessage = ({ data }) => port1.postMessage('over the port');
+const value = { what: 'hello', map: new Map([['a', new Date(5)]]), bytes: new Uint8Array([1, 7]) };
+value.self = value;
+parent.postMessage(value, '*', [port2]);
+onmessage = ({ data }) => parent.postMessage(data + ' arrived', '*');
+b.onclick = () => top.postMessage('clicked', 'https://example.com');
+document.cookie = 'mine=1';
+</script>"#;
+const FAMILY_CHECKS: usize = 8;
+
+fn serve_family(tab: &mut Tab, log: &mut Vec<String>) {
+    for _ in 0..12 {
+        for request in tab.take_requests() {
+            let (headers, body): (&[(&str, &str)], &str) = match request.url.as_str() {
+                "https://other.example/child" => {
+                    assert_eq!(request.destination, hxweb_wire::Destination::Frame);
+                    assert_eq!(request.top.as_deref(), Some("https://example.com/start"));
+                    (&[("Content-Type", "text/html")], FAMILY_CHILD)
+                }
+                "https://refuses.example/child" => (
+                    &[
+                        ("Content-Type", "text/html"),
+                        ("Content-Security-Policy", "frame-ancestors 'self'"),
+                    ],
+                    "<script>top.postMessage('FAIL', '*'); console.log('FAIL refused pages stay out')</script>",
+                ),
+                "https://example.com/lib.js" => (
+                    &[("Content-Type", "text/javascript")],
+                    "const twice = (n) => 2 * n; globalThis.twice = twice;",
+                ),
+                other => panic!("nobody asked for {other}"),
+            };
+            tab.reply(answer_with(request.id, &request.url, headers, body));
+        }
+        settle(tab);
+        log.extend(tab.take_reports().into_iter().filter_map(|r| match r {
+            Report::Log(text) => Some(text),
+            _ => None,
+        }));
+    }
+}
+
+#[test]
+fn frames_and_workers_only_talk_through_messages() {
+    let work = || {
+        let mut tab = opened(FAMILY_PARENT);
+        let mut log = Vec::new();
+        serve_family(&mut tab, &mut log);
+        click(&mut tab, "f");
+        serve_family(&mut tab, &mut log);
+        log
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    let log = engine.expect("a thread").join().expect("the family works");
+    let passed = log.iter().filter(|l| l.starts_with("ok ")).count();
+    assert!(
+        passed == FAMILY_CHECKS && !log.iter().any(|l| l.contains("FAIL")),
+        "{log:#?}"
+    );
 }

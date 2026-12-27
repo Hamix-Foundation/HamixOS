@@ -435,7 +435,29 @@ fn big_integers_are_exact() {
         ("-6n & 0xffn", "250"),
         ("~5n", "-6"),
         ("(-5n) ^ 3n", "-8"),
+        ("String(Symbol('a')) + String(Symbol())", "Symbol(a)Symbol()"),
+        ("Iterator.from([1, 2]).flatMap(v => [v, v]).toArray().join('')", "1122"),
+        (
+            "[1].values() instanceof Iterator && Error.isError(new TypeError) && !Error.isError({})",
+            "true",
+        ),
+        (
+            "(() => { const r = Proxy.revocable({ a: 1 }, {}); const s = r.proxy.a; r.revoke(); try { r.proxy.a } catch (e) { return s + e.name } })()",
+            "1TypeError",
+        ),
+        (
+            "var u = new Uint8Array(4); u.set(new Uint8Array([1, 2]), 1); u.set(u.subarray(1, 3), 2); u.join('')",
+            "0112",
+        ),
+        (
+            "RegExp.escape('a.b') + new Set([1, 2]).symmetricDifference(new Set([2, 3])).size",
+            "\\x61\\.b2",
+        ),
         ("BigInt.asIntN(8, 255n)", "-1"),
+        (
+            "var d = new DataView(new ArrayBuffer(9)); d.setBigInt64(1, -2n, true); d.getBigInt64(1, true) + ' ' + d.getUint8(1)",
+            "-2 254",
+        ),
         ("BigInt.asUintN(64, -1n)", "18446744073709551615"),
         ("BigInt.asUintN(65, -1n)", "36893488147419103231"),
         ("BigInt('0x1fffffffffffff')", "9007199254740991"),
@@ -600,4 +622,36 @@ fn calls_through_call_and_apply_return_and_throw() {
         out.push(new A(7).x, Function.prototype.call.apply(add, [at, 1, 1]), sum); out.join()";
     let value = vm.evaluate(&mut (), source).expect("a result");
     assert_eq!(vm.describe(&mut (), &value), "6,3,10,big 1,7,3,4");
+}
+
+#[test]
+fn borrowed_methods_keep_their_super() {
+    let mut vm: Vm<()> = Vm::new(&mut ());
+    let source = "class A { m() { return 'A' } } class B extends A { m() { return super.m() + 'B' } own() { return { f: () => super.m() }.f() } }
+        const b = new B, box = { borrowed: b.m, ['also']: b.m };
+        const o = { __proto__: { x() { return 'p' } }, x() { return super.x() + 'o' }, ['y']() { return super.x() + 'y' } };
+        const \u{2118} = 'id'; [box.borrowed.call(b), b.m(), b.own(), o.x(), o.y(), \u{2118}].join()";
+    let value = vm.evaluate(&mut (), source).expect("a result");
+    assert_eq!(vm.describe(&mut (), &value), "AB,AB,A,po,py,id");
+}
+
+#[test]
+fn delegation_passes_values_errors_and_results() {
+    check(&[
+        (
+            "function* a() { const x = yield 1; return x + 1 } function* b() { return (yield* a()) * 2 }
+             const i = b(); [i.next().value, i.next(7).value, i.next().done].join()",
+            "1,16,true",
+        ),
+        (
+            "const l = []; function* a() { try { yield 1 } catch (e) { l.push(e); yield 2 } finally { l.push('f') } return 5 }
+             function* b() { l.push(yield* a()); yield* [8] } const i = b(); i.next(); l.push(i.throw('e').value, i.next().value); l.join()",
+            "e,f,5,2,8",
+        ),
+        (
+            "const l = []; function* a() { try { yield 1 } finally { l.push('f') } }
+             function* b() { try { yield* a() } finally { l.push('g') } } const i = b(); i.next(); l.push(i.return(4).value); l.join()",
+            "f,g,4",
+        ),
+    ]);
 }

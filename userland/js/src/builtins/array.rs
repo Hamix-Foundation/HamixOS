@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::{Methods, relative};
+use super::{Methods, relative, typed};
 use crate::heap::{HIDDEN, Key, Kind, MAX_ARRAY, Walk};
 use crate::value::{Obj, Str, Value};
 use crate::vm::{Call, Host, Outcome, Vm};
@@ -221,6 +221,9 @@ fn search<H: Host>(
         let from = relative(from, elements.len());
         return Ok(elements[from..].iter().position(|v| same(v, &wanted)).map(|i| i + from));
     }
+    if let Some(Kind::Typed(typed)) = vm.kind_of(&call.this) {
+        return Ok(typed::find(typed, &wanted, relative(from, typed.length), same));
+    }
     let list = vm.list(host, &call.this)?;
     let from = relative(from, list.len());
     Ok(list[from..].iter().position(|v| same(v, &wanted)).map(|i| i + from))
@@ -248,6 +251,12 @@ fn fill<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     let to = vm.end_arg(host, &call, 2, length)?;
     if let Some(array) = own_array(vm, &call) {
         vm.heap.get_mut(array).elements[from..to.max(from)].fill(value);
+        return Ok(call.this);
+    }
+    if let Some(Kind::Typed(typed)) = vm.kind_of(&call.this) {
+        let typed = typed.clone();
+        let number = vm.to_number(host, &value)?;
+        typed::flood(&typed, from, to, number);
         return Ok(call.this);
     }
     for i in from..to {

@@ -4,22 +4,29 @@ use alloc::vec::Vec;
 use nook_scene::codec::{Reader, Writer};
 
 const MAX_HEADERS: u32 = 256;
+const MAX_COOKIES: u32 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
     Document,
+    Frame,
     Style,
     Script,
     Image,
     Data,
+    Media,
+    Font,
 }
 
-const DESTINATIONS: [Destination; 5] = [
+const DESTINATIONS: [Destination; 8] = [
     Destination::Document,
+    Destination::Frame,
     Destination::Style,
     Destination::Script,
     Destination::Image,
     Destination::Data,
+    Destination::Media,
+    Destination::Font,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +36,8 @@ pub struct Request {
     pub method: String,
     pub url: String,
     pub page: Option<String>,
+    pub top: Option<String>,
+    pub cookies: Vec<String>,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub fresh: bool,
@@ -39,6 +48,7 @@ pub struct Response {
     pub status: u16,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    pub cookies: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -84,6 +94,11 @@ fn read_headers(r: &mut Reader) -> Option<Vec<(String, String)>> {
     (0..count).map(|_| Some((r.text()?, r.text()?))).collect()
 }
 
+fn read_lines(r: &mut Reader) -> Option<Vec<String>> {
+    let count = r.number().filter(|n| *n <= MAX_COOKIES)?;
+    (0..count).map(|_| r.text()).collect()
+}
+
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     let mut found = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
     found.next().map(|(_, v)| v.as_str())
@@ -97,6 +112,8 @@ impl Request {
             method: String::from("GET"),
             url,
             page,
+            top: None,
+            cookies: Vec::new(),
             headers: Vec::new(),
             body: Vec::new(),
             fresh: false,
@@ -113,6 +130,12 @@ impl Request {
         if let Some(page) = &self.page {
             w.text(page);
         }
+        w.flag(self.top.is_some());
+        if let Some(top) = &self.top {
+            w.text(top);
+        }
+        w.number(self.cookies.len() as u32);
+        self.cookies.iter().for_each(|line| w.text(line));
         write_headers(&mut w, &self.headers);
         w.block(&self.body);
         w.flag(self.fresh);
@@ -127,6 +150,8 @@ impl Request {
             method: r.text()?,
             url: r.text()?,
             page: if r.flag()? { Some(r.text()?) } else { None },
+            top: if r.flag()? { Some(r.text()?) } else { None },
+            cookies: read_lines(&mut r)?,
             headers: read_headers(&mut r)?,
             body: r.block()?.to_vec(),
             fresh: r.flag()?,
@@ -151,6 +176,10 @@ impl Reply {
                 w.number(u32::from(response.status));
                 w.text(&response.url);
                 write_headers(&mut w, &response.headers);
+                w.flag(response.cookies.is_some());
+                if let Some(cookies) = &response.cookies {
+                    w.text(cookies);
+                }
                 w.block(&response.body);
             }
             Err((failure, detail)) => {
@@ -170,6 +199,7 @@ impl Reply {
                 status: u16::try_from(r.number()?).ok()?,
                 url: r.text()?,
                 headers: read_headers(&mut r)?,
+                cookies: if r.flag()? { Some(r.text()?) } else { None },
                 body: r.block()?.to_vec(),
             }),
             false => Err((*FAILURES.get(usize::from(r.byte()?))?, r.text()?)),
