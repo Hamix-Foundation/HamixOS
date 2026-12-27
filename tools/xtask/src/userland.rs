@@ -508,7 +508,8 @@ macro_rules! theme {
     };
 }
 pub const NOOK_THEMES: [(&str, [&str; 3]); 2] = [theme!("Nook"), theme!("Nook-Dark")];
-pub const ASSET_DIRECTORIES: [&str; 9] = [
+pub const ASSET_DIRECTORIES: [&str; 10] = [
+    "etc/ssl",
     "usr/share/X11",
     "usr/share/X11/xkb",
     "usr/share/X11/xkb/keymap",
