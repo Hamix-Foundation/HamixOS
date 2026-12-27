@@ -68,10 +68,11 @@ impl<'a> Typeface<'a> {
     fn glyph(&self, c: char) -> (u16, u16) {
         match self.ascii.get(c as usize) {
             Some(known) => *known,
-            None => {
-                let glyph = self.outlines.glyph_index(c).unwrap_or(0);
-                (glyph, self.outlines.advance(glyph))
-            }
+            None => match self.outlines.glyph_index(c) {
+                Some(glyph) if glyph != 0 => (glyph, self.outlines.advance(glyph)),
+                _ if is_private(c) => (0, 0),
+                _ => (0, self.outlines.advance(0)),
+            },
         }
     }
 
@@ -157,7 +158,7 @@ impl Line {
             if pen > right {
                 return pen;
             }
-            if pen >= left && c != ' ' {
+            if pen >= left && c != ' ' && (advance > 0.0 || !is_private(c)) {
                 let steps = floor(pen * PHASES + 0.5);
                 let whole = floor(steps / PHASES);
                 let key = GlyphKey {
@@ -240,6 +241,10 @@ impl Sketch {
         };
         line.draw(target, text, &self.masks, glyph_of, |key| self.rasterize(key))
     }
+}
+
+const fn is_private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}')
 }
 
 fn floor(x: f32) -> f32 {
@@ -367,5 +372,6 @@ mod tests {
         assert!(!faces.sans.has('≥') && faces.mono.has('≥'));
         assert_eq!(faces.advance(style, '≥', 16.0), faces.mono.advance('≥', 16.0));
         assert_eq!(faces.advance(style, 'a', 16.0), faces.sans.advance('a', 16.0));
+        assert_eq!(faces.advance(style, '\u{f1b2}', 16.0), 0.0);
     }
 }

@@ -1,4 +1,5 @@
 mod bytes;
+mod cff;
 mod container;
 mod sfnt;
 mod shape;

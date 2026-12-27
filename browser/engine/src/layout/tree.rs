@@ -57,13 +57,13 @@ const fn part_of(display: Display) -> Part {
     }
 }
 
-fn is_private(c: char) -> bool {
-    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fe0e}' | '\u{fe0f}' | '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 fn transformed(text: &str, transform: TextTransform) -> Rc<str> {
-    if !text.is_ascii() && text.contains(is_private) {
-        return transformed(&text.replace(is_private, ""), transform);
+    if !text.is_ascii() && text.contains(is_unseen) {
+        return transformed(&text.replace(is_unseen, ""), transform);
     }
     match transform {
         TextTransform::None => text.into(),

@@ -1,6 +1,7 @@
 use hxweb_scene::{Glyph, Stroke};
 
 use super::bytes::Bytes;
+use super::cff::Cff;
 use super::container::Tables;
 use super::shape::{Placed, Shape};
 use super::variation::{Axis, Shifts, axes};
@@ -17,6 +18,7 @@ enum Map {
 
 pub struct Font {
     tables: Tables,
+    cff: Option<Cff>,
     map: Map,
     glyphs: u16,
     advances: Vec<u16>,
@@ -67,6 +69,7 @@ impl Font {
         let axes = axes(tables.get(b"fvar"), tables.get(b"avar")).unwrap_or_default();
         let half = f32::from(gap.max(0)) / 2.0;
         Some(Self {
+            cff: Cff::parse(tables.get(b"CFF ")),
             map,
             glyphs,
             advances,
@@ -226,7 +229,10 @@ impl Font {
         let placed = Placed {
             matrix: [scale, 0.0, 0.0, scale, 0.0, 0.0],
         };
-        self.draw(glyph, place, &placed, MAX_DEPTH, &mut strokes);
+        match &self.cff {
+            Some(cff) => strokes = cff.outline(self.tables.get(b"CFF "), glyph, scale),
+            None => self.draw(glyph, place, &placed, MAX_DEPTH, &mut strokes),
+        }
         Glyph {
             advance: self.advance(glyph, place),
             strokes,
