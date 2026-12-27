@@ -287,6 +287,46 @@ fn scripts_drive_the_document() {
     assert!(log.iter().any(|l| l.starts_with("onerror")));
 }
 
+const PINNED_PAGE: &str = "<body>\
+    <script src=/pinned.js integrity=sha384-HASH></script>\
+    <script src=/tampered.js integrity=sha384-HASH onerror=\"console.log('refused')\"></script>\
+    <script src=/plain.js onerror=\"console.log('mistyped')\"></script>";
+
+#[test]
+fn tampered_or_mistyped_scripts_do_not_run() {
+    let work = || {
+        let page = PINNED_PAGE.replace(
+            "HASH",
+            "1p5qSl+UydfUj4Dce+UHjGIMxnlsT1HDWLgxhbcBxX706CCDfYG+JWXnNr3+p/X5",
+        );
+        let mut tab = opened(&page);
+        let mut log = Vec::new();
+        for _ in 0..8 {
+            for request in tab.take_requests() {
+                let (headers, body): (&[(&str, &str)], &str) = match request.url.as_str() {
+                    "https://example.com/pinned.js" => (&[], "console.log('pinned')"),
+                    "https://example.com/tampered.js" => (&[], "console.log('tampered')"),
+                    "https://example.com/plain.js" => (
+                        &[("Content-Type", "text/plain"), ("X-Content-Type-Options", "nosniff")],
+                        "console.log('plain')",
+                    ),
+                    other => panic!("nobody asked for {other}"),
+                };
+                tab.reply(answer_with(request.id, &request.url, headers, body));
+            }
+            settle(&mut tab);
+            log.extend(tab.take_reports().into_iter().filter_map(|r| match r {
+                Report::Log(text) => Some(text),
+                _ => None,
+            }));
+        }
+        log
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    let log = engine.expect("a thread").join().expect("the page works");
+    assert_eq!(log, ["pinned", "refused", "mistyped"], "{log:#?}");
+}
+
 #[test]
 fn policy_stops_foreign_scripts() {
     let page = "<body><script>console.log('inline')</script><script nonce=k>console.log('nonce');\

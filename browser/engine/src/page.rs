@@ -26,6 +26,7 @@ use crate::paint::{Canvas, Focus, Painted, matrix_of};
 use crate::pictures::{self, Pictures};
 use crate::resources::{self, Artwork, Resources, Slot};
 use crate::script::natives::Asked;
+use crate::script::policy::{has_acceptable_type, is_script_type, is_style_type, matches_integrity};
 use crate::script::{Machine, Web, policy::Policy};
 use crate::svg::Looks;
 use crate::tab::Work;
@@ -568,6 +569,21 @@ impl Page {
         }
     }
 
+    fn accepts(&self, wanted: &Wanted, response: &Response) -> bool {
+        let (node, has_type) = match wanted {
+            Wanted::Script(node) => (Some(*node), has_acceptable_type(response, is_script_type)),
+            Wanted::Work(_) => (None, has_acceptable_type(response, is_script_type)),
+            Wanted::Sheet(node, path) => (
+                path.is_empty().then_some(*node),
+                has_acceptable_type(response, is_style_type),
+            ),
+            _ => return true,
+        };
+        let element = node.and_then(|n| self.document.element(n));
+        let integrity = element.and_then(|e| e.get("integrity"));
+        has_type && integrity.is_none_or(|metadata| matches_integrity(metadata, &response.body))
+    }
+
     pub fn accept(&mut self, reply: Reply) -> bool {
         let Some(wanted) = self.wanted.remove(&reply.id) else {
             return false;
@@ -588,6 +604,7 @@ impl Page {
             self.film_arrived(film, response);
             return false;
         }
+        let response = response.filter(|r| self.accepts(&wanted, r));
         self.done += 1;
         match (wanted, response) {
             (Wanted::Sheet(node, path), Some(response)) => {

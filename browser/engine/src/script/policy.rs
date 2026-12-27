@@ -1,5 +1,5 @@
 use hxsign::{sha256, sha384, sha512};
-use hxweb_wire::Url;
+use hxweb_wire::{Response, Url};
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -128,7 +128,7 @@ impl Policy {
         self.lists.iter().filter_map(|r| r.script.as_ref()).all(|list| {
             let is_keyed = |s: &String| s.starts_with("'nonce-") || s.starts_with("'sha");
             let is_open = has(list, "'unsafe-inline'") && !list.iter().any(is_keyed);
-            is_open || has_nonce(list, nonce) || list.iter().any(|s| is_hash_of(s, text))
+            is_open || has_nonce(list, nonce) || list.iter().any(|s| is_hash_of(s, text.as_bytes()))
         })
     }
 
@@ -170,17 +170,51 @@ impl Policy {
     }
 }
 
-fn is_hash_of(source: &str, text: &str) -> bool {
+const DIGESTS: [&str; 3] = ["sha256", "sha384", "sha512"];
+
+fn is_hash_of(source: &str, bytes: &[u8]) -> bool {
     let Some((kind, wanted)) = source.trim_matches('\'').split_once('-') else {
         return false;
     };
     let digest = match kind {
-        "sha256" => sha256(text.as_bytes()).to_vec(),
-        "sha384" => sha384(text.as_bytes()).to_vec(),
-        "sha512" => sha512(text.as_bytes()).to_vec(),
+        "sha256" => sha256(bytes).to_vec(),
+        "sha384" => sha384(bytes).to_vec(),
+        "sha512" => sha512(bytes).to_vec(),
         _ => return false,
     };
     to_base64(&digest) == wanted.replace('-', "+").replace('_', "/")
+}
+
+pub fn matches_integrity(metadata: &str, bytes: &[u8]) -> bool {
+    let entries = || {
+        metadata.split_ascii_whitespace().filter_map(|entry| {
+            let hash = entry.split('?').next().unwrap_or(entry);
+            let (kind, _) = hash.split_once('-')?;
+            DIGESTS.iter().position(|d| *d == kind).map(|strength| (strength, hash))
+        })
+    };
+    let Some(strongest) = entries().map(|(strength, _)| strength).max() else {
+        return true;
+    };
+    entries().any(|(strength, hash)| strength == strongest && is_hash_of(hash, bytes))
+}
+
+pub fn has_acceptable_type(response: &Response, wanted: fn(&str) -> bool) -> bool {
+    let sniffs = response
+        .header("x-content-type-options")
+        .is_none_or(|v| !v.trim().eq_ignore_ascii_case("nosniff"));
+    let kind = response.header("content-type").unwrap_or("");
+    let essence = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    sniffs || wanted(&essence)
+}
+
+pub fn is_script_type(essence: &str) -> bool {
+    matches!(essence.split_once('/'), Some(("text" | "application", sub))
+        if matches!(sub.trim_start_matches("x-"), "javascript" | "ecmascript" | "jscript" | "livescript"))
+}
+
+pub fn is_style_type(essence: &str) -> bool {
+    essence == "text/css"
 }
 
 #[cfg(test)]
@@ -195,6 +229,23 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).expect("a url")
+    }
+
+    #[test]
+    fn integrity_takes_the_strongest_digest_it_knows() {
+        let body = b"let x = 1;";
+        let good = format!("sha256-{}", to_base64(&sha256(body)));
+        let strong = format!("sha512-{}", to_base64(&sha512(body)));
+        let bad = format!("sha384-{}", to_base64(&sha384(b"other")));
+        assert!(matches_integrity(&good, body));
+        assert!(matches_integrity("", body));
+        assert!(matches_integrity("md5-abc", body));
+        assert!(matches_integrity(
+            &format!("{bad} sha384-nonsense {good} {strong}"),
+            body
+        ));
+        assert!(!matches_integrity(&format!("{good} {bad}"), body));
+        assert!(!matches_integrity(&good, b"let x = 2;"));
     }
 
     #[test]
