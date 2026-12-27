@@ -678,6 +678,42 @@ thread_local! {
 }
 
 impl Style {
+    pub fn lays_out_like(&self, other: &Self) -> bool {
+        if std::ptr::eq(self, other) || self == other {
+            return true;
+        }
+        let repainted = Self {
+            variables: other.variables.clone(),
+            color: other.color,
+            background_color: other.background_color,
+            background: other.background.clone(),
+            mask: other.mask.clone(),
+            border_top_color: other.border_top_color,
+            border_right_color: other.border_right_color,
+            border_bottom_color: other.border_bottom_color,
+            border_left_color: other.border_left_color,
+            radius_top_left: other.radius_top_left,
+            radius_top_right: other.radius_top_right,
+            radius_bottom_right: other.radius_bottom_right,
+            radius_bottom_left: other.radius_bottom_left,
+            visibility: other.visibility,
+            opacity: other.opacity,
+            underline: other.underline,
+            strike: other.strike,
+            decoration_color: other.decoration_color,
+            decoration_thickness: other.decoration_thickness,
+            underline_offset: other.underline_offset,
+            text_shadow: other.text_shadow.clone(),
+            shadow: other.shadow.clone(),
+            outline: other.outline,
+            accent: other.accent,
+            blur: other.blur,
+            pointer: other.pointer,
+            ..self.clone()
+        };
+        repainted == *other
+    }
+
     pub fn initial() -> Self {
         INITIAL.with(Self::clone)
     }

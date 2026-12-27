@@ -520,3 +520,38 @@ fn frames_and_workers_only_talk_through_messages() {
         "{log:#?}"
     );
 }
+
+#[test]
+fn a_change_of_colour_keeps_the_layout_and_looks_like_a_new_one() {
+    let html = |class: &str, text: &str| {
+        format!(
+            "<style>.lit {{ background: red; color: blue; box-shadow: 0 0 4px black; opacity: 0.5 }} \
+             .wide {{ padding: 20px }}</style><body><div style='display:flex'><p id=a class='{class}'>{text}</p>\
+             <p>two words here</p></div><table><tr><td>cell</td></tr></table>"
+        )
+    };
+    let mut changed = page(&html("", "one"));
+    for (class, text, keeps) in [("lit", "one", true), ("wide", "one", false), ("", "one", false)] {
+        let before = changed.layouts_reused;
+        let node = changed.document.by_id("a").expect("paragraph");
+        changed.document.set_attribute(node, "class", Some(class));
+        changed.update();
+        assert_eq!(changed.layouts_reused > before, keeps, "class {class:?}");
+        assert_eq!(
+            changed.painted.scene,
+            page(&html(class, text)).painted.scene,
+            "class {class:?}"
+        );
+    }
+}
+
+#[test]
+fn new_words_in_an_option_widen_the_list() {
+    let mut changed = page("<body><select id=s><option id=o>a</option></select>");
+    let narrow = by_id(&changed, "s").width;
+    let option = changed.document.by_id("o").expect("option");
+    let text = changed.document.descendants(option).next().expect("text");
+    *changed.document.text_mut(text).expect("characters") = "a much longer choice".into();
+    changed.update();
+    assert!(by_id(&changed, "s").width > narrow);
+}

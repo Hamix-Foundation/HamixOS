@@ -19,7 +19,7 @@ use crate::dom::{Change, Document, Element, NodeId, ROOT};
 use crate::family::{Family, Kin};
 use crate::html;
 use crate::layout::{
-    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style,
+    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style, repaint_only,
 };
 use crate::motion::{Fresh, Happening, Motions, Slot as Place, Spot, Timing};
 use crate::paint::{Canvas, Focus, Painted, matrix_of};
@@ -161,6 +161,9 @@ pub struct Page {
     sheets: Vec<Style>,
     default: Rc<Stylesheet>,
     cascade: Option<Rc<Scopes>>,
+    laid_for: Option<((f32, f32), u32)>,
+    #[cfg(test)]
+    pub layouts_reused: u32,
     built: QuickMap<SheetList, Rc<Cascade>>,
     adopted: QuickMap<NodeId, Vec<u32>>,
     constructed: Vec<Rc<Stylesheet>>,
@@ -227,6 +230,9 @@ impl Page {
             sheets: Vec::new(),
             default: Rc::new(parse_stylesheet(DEFAULT_SHEET, &|_| None)),
             cascade: None,
+            laid_for: None,
+            #[cfg(test)]
+            layouts_reused: 0,
             built: QuickMap::default(),
             adopted: QuickMap::default(),
             constructed: Vec::new(),
@@ -886,10 +892,20 @@ impl Page {
         self.store.prepare(&cascade, &self.document, changes, self.state);
         let mut matcher = crate::css::Matcher::new(&cascade, &self.document, self.state, &mut self.store, &self.fonts);
         let tree = build(&self.document, &mut matcher, &self.resources, &mut self.motions);
+        let room = Some((viewport, self.fonts.generation()));
+        self.looks = tree.looks;
+        let rewrites = |c: &Change| matches!(c, Change::All | Change::Text(_) | Change::Children(..));
+        if self.laid_for == room && !changes.iter().any(rewrites) && repaint_only(&mut self.frames, &tree.frames) {
+            #[cfg(test)]
+            {
+                self.layouts_reused += 1;
+            }
+            return;
+        }
         let mut layouter = Layouter::new(tree.frames, &self.fonts, &self.document, viewport);
         layouter.run(tree.root);
         self.frames = layouter.frames;
-        self.looks = tree.looks;
+        self.laid_for = room;
     }
 
     fn resized_containers(&mut self) -> Vec<Change> {

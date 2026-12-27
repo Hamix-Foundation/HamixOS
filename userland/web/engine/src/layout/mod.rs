@@ -7,6 +7,7 @@ mod grid;
 mod inline;
 mod numbering;
 mod place;
+mod reuse;
 mod sizing;
 mod table;
 mod tree;
@@ -15,6 +16,7 @@ use nook_scene::FontStyle;
 
 pub use frame::{Bounds, Frame, FrameId, Kind, Marker, Point, Replaced, Source};
 pub use inline::{Line, Part, PartKind, Pieces};
+pub use reuse::repaint_only;
 pub use tree::{Styles, Tree, build};
 
 use crate::css::{Size, Style};

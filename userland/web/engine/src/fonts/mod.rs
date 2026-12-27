@@ -6,7 +6,7 @@ mod shape;
 mod tests;
 mod variation;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -79,6 +79,7 @@ struct Web {
 
 pub struct Fonts {
     base: &'static Typefaces<'static>,
+    generation: Cell<u32>,
     web: RefCell<Web>,
 }
 
@@ -223,6 +224,7 @@ impl Fonts {
     pub fn new(base: &'static Typefaces<'static>) -> Self {
         Self {
             base,
+            generation: Cell::new(0),
             web: RefCell::default(),
         }
     }
@@ -243,6 +245,7 @@ impl Fonts {
             web.rules = rules.to_vec();
             web.keys.clear();
             web.faces.clear();
+            self.generation.set(self.generation.get().wrapping_add(1));
         }
     }
 
@@ -266,7 +269,12 @@ impl Fonts {
         std::mem::take(&mut self.web.borrow_mut().asked)
     }
 
+    pub fn generation(&self) -> u32 {
+        self.generation.get()
+    }
+
     pub fn settle(&self, url: &str, bytes: Option<&[u8]>) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         let mut web = self.web.borrow_mut();
         let source = match bytes.and_then(Font::parse) {
             Some(font) => Source::Ready(Rc::new(font)),
