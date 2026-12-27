@@ -940,7 +940,8 @@ HamixOS — Unix-подібна операційна система на Rust, �
   перевірено на Linux з Intel HD 520)
 - [ ] `canvas` 2D: код є, перевірено на Linux; лишилися тести й запуск у HamixOS
 - [ ] Тести для змін грудня 2026: `canvas` 2D, порядок `document.write`, `Painted`/`Visible`, `hxweb-gpu` з кубічною текстурою
-- [ ] Відео й звук у HamixOS: порт FFmpeg і `hxweb-media` (на Linux працює, з GPU через VA-API)
+- [x] Відео й звук у HamixOS: порти `ffmpeg` і `hxweb-media` (декодування процесором; перевірено в QEMU на x86_64 і aarch64)
+- [ ] AV1 і апаратне декодування в HamixOS (на Linux є VA-API)
 - [ ] Пісочниця для рушія в `hxweb-processes` на Linux: код є (`hxweb-sandbox`: seccomp, Landlock, межа пам'яті); лишилася перевірка у
   справжньому вікні Wayland
 - [ ] YouTube: ряд Shorts збоку завузький; пропуск реклами не перевірено на справжній рекламі

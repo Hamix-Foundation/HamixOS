@@ -49,6 +49,7 @@ pub struct Browser<'a> {
     stale: bool,
     closing: bool,
     relieved: u64,
+    waiting: Option<(String, bool)>,
     has_player: bool,
 }
 
@@ -97,6 +98,7 @@ impl<'a> Browser<'a> {
             stale: true,
             closing: false,
             relieved: 0,
+            waiting: None,
             has_player: has_player(),
         })
     }
@@ -164,6 +166,12 @@ impl<'a> Browser<'a> {
         if now < self.relieved + RELIEF_NS || !self.session.is_memory_low() {
             return;
         }
+        if self.sleep_background() {
+            self.relieved = now;
+        }
+    }
+
+    fn sleep_background(&mut self) -> bool {
         let current = self.current;
         let background = self
             .tabs
@@ -173,8 +181,9 @@ impl<'a> Browser<'a> {
         if let Some((_, tab)) = background.min_by_key(|(_, t)| t.seen) {
             println!("nook-browser: memory is low, {} sleeps", tab.url);
             tab.sleep();
-            self.relieved = now;
+            return true;
         }
+        false
     }
 
     fn rouse(&mut self) -> bool {
@@ -219,7 +228,12 @@ impl<'a> Browser<'a> {
                 }
                 self.refresh();
             }
-            Err(e) => println!("nook-browser: cannot open a tab: {e}"),
+            Err(e) => {
+                println!("nook-browser: cannot open a tab: {e}");
+                if self.sleep_background() {
+                    self.waiting = Some((url.into(), select));
+                }
+            }
         }
     }
 
@@ -777,8 +791,14 @@ impl<'a> Browser<'a> {
             }
             self.collect();
             self.show_films();
-            for exit in self.session.reap(&mut self.children) {
+            let exits = self.session.reap(&mut self.children);
+            for exit in &exits {
                 println!("nook-browser: process {} exited with {}", exit.pid, exit.code);
+            }
+            if !exits.is_empty()
+                && let Some((url, select)) = self.waiting.take()
+            {
+                self.new_tab(&url, select);
             }
             self.glide();
             self.window.tick();

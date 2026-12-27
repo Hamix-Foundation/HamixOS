@@ -38,6 +38,11 @@ pub enum System {
         extras: &'static [(&'static str, &'static str)],
     },
     Cargo(CargoProgram),
+    Helper {
+        manifest: &'static str,
+        binary: &'static str,
+        install: &'static str,
+    },
 }
 
 pub struct Export {
@@ -392,6 +397,17 @@ pub const FOREIGN: &[Foreign] = &[
                     "usr/local/share/icons/hicolor/scalable/apps/hello-vulkan.svg",
                 ),
             ],
+        },
+    },
+    Foreign {
+        name: "hxweb-media",
+        license: "GPL-3.0-or-later",
+        archive: None,
+        depends: &["ffmpeg"],
+        system: System::Helper {
+            manifest: "browser/media/Cargo.toml",
+            binary: "hxweb-media",
+            install: "usr/libexec/hxweb-media",
         },
     },
     Foreign {
@@ -950,7 +966,11 @@ fn configure(arch: Arch, port: &Foreign, options: &[&str]) -> Result<(), String>
             .args(["--enable-cross-compile", "--target-os=none"])
             .args(["--cc=clang", "--ar=llvm-ar", "--nm=llvm-nm", "--ranlib=llvm-ranlib"])
             .arg(format!("--extra-cflags={}", flags.c.join(" ")))
-            .arg(format!("--extra-ldflags={}", flags.executable.join(" ")))
+            .arg(format!(
+                "--extra-ldflags={} {}",
+                userland::clang_target(arch).join(" "),
+                flags.executable.join(" ")
+            ))
             .arg("--extra-libs=-lc")
             .args(options);
         run(&mut setup, &format!("configure {}", port.name))?;
@@ -962,6 +982,28 @@ fn configure(arch: Arch, port: &Foreign, options: &[&str]) -> Result<(), String>
             .arg("install"),
         &format!("make {}", port.name),
     )
+}
+
+fn helper(arch: Arch, port: &Foreign, manifest: &str, binary: &str, install: &str) -> Result<(), String> {
+    let target_dir = build_dir(arch, port.name).join("target");
+    let mut cmd = userland::cargo_with_std("build", arch, &userland::c_abi_libc(arch, false))?;
+    cmd.arg("--release")
+        .arg("--manifest-path")
+        .arg(root().join(manifest))
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .env("HXWEB_MEDIA_PREFIX", sysroot(arch))
+        .env("HXWEB_MEDIA_CFLAGS", flags(arch, false).c.join(" "));
+    run(&mut cmd, &format!("cargo build {}", port.name))?;
+    let elf = target_dir
+        .join(userland::target_name(arch))
+        .join("release")
+        .join(binary);
+    let target = ports::install_root(arch).join(install);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    userland::strip_debug(&elf, &target).map(drop)
 }
 
 fn built_inputs(build: &Path, target: &str) -> Result<Vec<String>, String> {
@@ -1195,6 +1237,11 @@ fn build_one(arch: Arch, port: &Foreign) -> Result<(), String> {
             },
         )?,
         System::Cargo(spec) => rustport::build(arch, port, spec)?,
+        System::Helper {
+            manifest,
+            binary,
+            install,
+        } => helper(arch, port, manifest, binary, install)?,
     }
     if !rebuilt_each_time(port) {
         write(&installed_stamp(arch, port), port.name)?;
@@ -1204,7 +1251,10 @@ fn build_one(arch: Arch, port: &Foreign) -> Result<(), String> {
 }
 
 fn rebuilt_each_time(port: &Foreign) -> bool {
-    matches!(port.system, System::Program { .. } | System::Cargo(_))
+    matches!(
+        port.system,
+        System::Program { .. } | System::Cargo(_) | System::Helper { .. }
+    )
 }
 
 fn installed_stamp(arch: Arch, port: &Foreign) -> PathBuf {

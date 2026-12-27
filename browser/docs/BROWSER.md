@@ -27,7 +27,7 @@ cargo xtask browser https://uk.wikipedia.org/   # той самий браузе
 | `nook-browser` | вікно, вкладки, адреса, історія, малювання готової сцени | звичайна програма Nook |
 | `hxweb-page` (один на вкладку) | HTML, CSS, JavaScript, малюнки, розкладка | `pledge("stdio")`: лише власні канали |
 | `hxweb-fetch` (один на вкладку) | DNS, HTTP, TLS, cookies, кеш | `pledge("stdio inet dns")` |
-| `hxweb-media` (лише Linux) | відео й звук через FFmpeg (LGPL), VA-API або процесор | seccomp і Landlock: без мережі й запису файлів |
+| `hxweb-media` | відео й звук через FFmpeg (LGPL); на Linux з VA-API, у HamixOS процесором і через `/dev/dsp` | Linux: seccomp і Landlock; HamixOS: `pledge("stdio audio")` |
 | `hxweb-gpu` (лише Linux) | WebGL через `wgpu` (Vulkan або OpenGL) | seccomp і Landlock: без мережі й запису файлів |
 
 На Linux (`cargo xtask browser`) поділ такий самий: вікно запускає себе ще раз у ролі сторінки або мережі, а `hxweb-sandbox`
@@ -116,6 +116,8 @@ cargo xtask browser https://uk.wikipedia.org/   # той самий браузе
 - Сторінка з інтернету не може звертатися до адрес локальної мережі.
 - Дані іншого сайту скрипт отримує лише з дозволу `Access-Control-Allow-Origin`.
 - Діє `Content-Security-Policy` для скриптів і запитів: `nonce`, хеші, `strict-dynamic`, заборона `eval`.
+- Скрипт або стиль з атрибутом `integrity`, чий вміст не збігається з хешем, не виконується; з
+  `X-Content-Type-Options: nosniff` приймається лише правильний `Content-Type`.
 - Cookies сайту недоступні скриптам; `document.cookie` показує лише те, що записала сама сторінка.
 - Довірені корені — `/etc/ssl/cert.pem` (113 коренів Mozilla, `browser/roots/cert.pem`).
 
@@ -124,7 +126,9 @@ cargo xtask browser https://uk.wikipedia.org/   # той самий браузе
 - Ізоляція сайтів: `hxweb-fetch` вірить процесу сторінки, від якого сайту запит. Зламаний рушій може читати дані інших
   сайтів із cookies тієї самої вкладки.
 - Мережа: HTTP/2, `WebSocket`; cookies і `localStorage` зникають із закриттям вкладки.
-- Малюнки й медіа: AVIF; у HamixOS ще немає відео й звуку.
+- Малюнки й медіа: AVIF. У HamixOS відео й звук є лише в образах зі зібраним портом `hxweb-media`
+  (`cargo xtask port --arch x86_64 -- hxweb-media`), декодування процесором. Відео зі звуком, як у Chrome, запускається
+  тільки після клацання.
 - Скрипти: WebAssembly, `indexedDB`.
 - Вигляд: кернінг; системні шрифти мають лише латиницю, грецьку й кирилицю.
 - Програма: виділення тексту, завантаження файлів, закладки. `history.back()` зі скрипта ходить лише в межах сторінки.

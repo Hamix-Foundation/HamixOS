@@ -136,6 +136,19 @@ FreeBSD. Явна команда `cargo xtask port -- llvm` перебудову
 **Лише x86_64.** aarch64 і riscv64 мають ті самі рецепти (ціль LLVM `AArch64`/`RISCV`), але їх не збирали:
 кожна архітектура — ще ~3 години LLVM на цій машині. Це записано в ROADMAP як прогалина.
 
+## FFmpeg і плеєр браузера
+
+```sh
+cargo xtask port --arch x86_64 -- hxweb-media # FFmpeg і /usr/libexec/hxweb-media, відео й звук у nook-browser
+```
+
+| Порт | Версія | Ліцензія | Що зроблено |
+|---|---|---|---|
+| `ffmpeg` | 9.1 | LGPL-2.1-or-later | статичні бібліотеки лише з декодерами H.264, VP8, VP9, AAC, MP3, Opus, Vorbis, FLAC і PCM |
+| `hxweb-media` | з `browser/media` | GPL-3.0-or-later | окремий процес плеєра, `pledge("stdio audio")`, звук через `/dev/dsp` |
+
+Перевірка: крок браузера в `cargo xtask system --desktop` відтворює короткий ролик, якщо порт зібрано.
+
 ## SDL2 і Doom HX Edition
 
 ```sh

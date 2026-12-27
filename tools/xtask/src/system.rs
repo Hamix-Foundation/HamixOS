@@ -569,7 +569,7 @@ fn reported(machine: &Machine, prefix: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn nook(machine: &mut Machine, dump: &Path, ports: Ports, recording: &Path) -> Result<(), String> {
+fn nook(machine: &mut Machine, arch: Arch, dump: &Path, ports: Ports, recording: &Path) -> Result<(), String> {
     let silent_until = std::fs::metadata(recording).map_or(0, |m| m.len() as usize);
     machine.run(
         "/bin/login -f live /bin/nook & /bin/login -f live /bin/nook-welcome",
@@ -599,7 +599,7 @@ fn nook(machine: &mut Machine, dump: &Path, ports: Ports, recording: &Path) -> R
     tray(machine, width, height)?;
     notepad(machine, width, height)?;
     files(machine, width, height)?;
-    browser(machine, width, height, &dump.with_extension("browser.ppm"))?;
+    browser(machine, arch, (width, height), &dump.with_extension("browser.ppm"))?;
     terminal(machine, width, height, ports, &dump.with_extension("resize.ppm"))?;
     machine.press("ctrl-alt-backspace")?;
     machine.expect("nook: leaving the session", STEP_BUDGET)?;
@@ -937,7 +937,27 @@ fn picture_appears(machine: &mut Machine, dump: &Path) -> Result<(), String> {
     Err(format!("the browser shows {shown} pixels of the picture"))
 }
 
-fn browser(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
+const PLAYER_FILE: &str = "usr/libexec/hxweb-media";
+
+fn film_plays(machine: &mut Machine, arch: Arch, site: &str, visits: &crate::browser::Visits) -> Result<(), String> {
+    if !crate::ports::installed(arch)
+        .iter()
+        .any(|(path, _)| path == PLAYER_FILE)
+    {
+        println!("xtask: video playback is not checked, the hxweb-media port is not built");
+        return Ok(());
+    }
+    open_page(machine, &format!("{site}film"))?;
+    for _ in 0..PICTURE_STEPS {
+        if visits.contains("/played") {
+            return Ok(());
+        }
+        std::thread::sleep(PICTURE_STEP);
+    }
+    Err("the film did not play".into())
+}
+
+fn browser(machine: &mut Machine, arch: Arch, (width, height): (usize, usize), dump: &Path) -> Result<(), String> {
     let (port, visits) = crate::browser::start()?;
     let site = format!("http://10.0.2.2:{port}/");
     start_browser(machine, width, height)?;
@@ -956,6 +976,7 @@ fn browser(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> R
     }
     machine.press("alt-left")?;
     machine.expect(&format!("nook-browser: loaded {site} (Test site)"), PAGE_BUDGET)?;
+    film_plays(machine, arch, &site, &visits)?;
     machine.press("ctrl-q")?;
     machine.expect("nook-browser: closed", STEP_BUDGET)
 }
@@ -1837,6 +1858,7 @@ fn desktop(machine: &mut Machine, opts: &Options, scratch: &Path) -> Result<(), 
     let installed = |program: &str| opts.ports && crate::ports::install_root(opts.arch).join(program).exists();
     nook(
         machine,
+        opts.arch,
         &scratch.join(format!("nook-{}.ppm", opts.arch.name())),
         Ports {
             light: opts.ports,

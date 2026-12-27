@@ -915,6 +915,12 @@ pub fn c_abi_libc(arch: Arch, release: bool) -> PathBuf {
 }
 
 pub fn cargo_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Command, String> {
+    let mut cmd = cargo_with_std(subcommand, arch, libc)?;
+    cmd.args(["--manifest-path", STD_WORKSPACE, "--target-dir", STD_TARGET_DIR]);
+    Ok(cmd)
+}
+
+pub fn cargo_with_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Command, String> {
     let library = stdport::prepare()?;
     let vendor = library.join("vendor");
     let mut cmd = cargo();
@@ -927,13 +933,7 @@ pub fn cargo_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Command, S
         .env("HXLIBC", libc)
         .args([subcommand, "-Zjson-target-spec", "--target"])
         .arg(target_spec(arch))
-        .args([
-            "-Zbuild-std=std,panic_abort",
-            "--manifest-path",
-            STD_WORKSPACE,
-            "--target-dir",
-            STD_TARGET_DIR,
-        ]);
+        .arg("-Zbuild-std=std,panic_abort");
     Ok(cmd)
 }
 

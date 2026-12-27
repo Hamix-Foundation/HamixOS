@@ -14,6 +14,10 @@ const FOUND: &str = "<!DOCTYPE html><title>Found</title><body style='background:
 const PICTURE: &str =
     "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path fill='#f08020' d='M0 0h8v8H0z'/></svg>";
 pub const PICTURE_COLOR: (u8, u8, u8) = (0xf0, 0x80, 0x20);
+const FILM_PAGE: &str = "<!DOCTYPE html><title>Film</title><video src=/film.webm autoplay muted></video>\
+    <script>const film = document.querySelector('video');\
+    film.ontimeupdate = () => { if (film.currentTime > 1) { film.ontimeupdate = null; fetch('/played'); } };</script>";
+const FILM: &[u8] = include_bytes!("data/film.webm");
 const MAX_HEAD: usize = 8192;
 
 #[derive(Clone, Default)]
@@ -51,6 +55,9 @@ fn serve(stream: &mut TcpStream, visits: &Visits) {
         Some("/data.json") => ("200 OK", "application/json", DATA.into()),
         Some("/found") => ("200 OK", "text/html", FOUND.into()),
         Some("/picture.svg") => ("200 OK", "image/svg+xml", PICTURE.into()),
+        Some("/film") => ("200 OK", "text/html", FILM_PAGE.into()),
+        Some("/film.webm") => ("200 OK", "video/webm", FILM.into()),
+        Some("/played") => ("200 OK", "text/plain", Vec::new()),
         _ => ("404 Not Found", "text/plain", Vec::new()),
     };
     let reply = format!(
