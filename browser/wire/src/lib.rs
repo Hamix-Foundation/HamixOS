@@ -10,7 +10,7 @@ mod url;
 
 pub use fetch::{Destination, Failure, Reply, Request, Response};
 pub use film::{Hardware, Notice, Order, Pace, UNKNOWN_LENGTH};
-pub use page::{Command, Drawn, Key, Modifiers, Pointer, Report};
+pub use page::{Allowed, Command, Drawn, Key, Modifiers, Pointer, Report};
 pub use url::{Origin, Url, decode_percent, encode_form};
 
 #[cfg(target_arch = "aarch64")]

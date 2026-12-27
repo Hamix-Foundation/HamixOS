@@ -63,6 +63,35 @@ pub enum Pointer {
 
 const POINTERS: [Pointer; 4] = [Pointer::Move, Pointer::Press, Pointer::Release, Pointer::Leave];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    pub scripts: bool,
+    pub styles: bool,
+    pub images: bool,
+    pub fonts: bool,
+}
+
+impl Default for Allowed {
+    fn default() -> Self {
+        Self::from_bits(u8::MAX)
+    }
+}
+
+impl Allowed {
+    fn bits(self) -> u8 {
+        u8::from(self.scripts) | u8::from(self.styles) << 1 | u8::from(self.images) << 2 | u8::from(self.fonts) << 3
+    }
+
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            scripts: bits & 1 != 0,
+            styles: bits & 2 != 0,
+            images: bits & 4 != 0,
+            fonts: bits & 8 != 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Open {
@@ -96,6 +125,7 @@ pub enum Command {
         cut: bool,
     },
     SelectAll,
+    Allow(Allowed),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -276,6 +306,10 @@ impl Command {
                 w.flag(*cut);
             }
             Self::SelectAll => w.byte(10),
+            Self::Allow(allowed) => {
+                w.byte(11);
+                w.byte(allowed.bits());
+            }
         }
         w.bytes
     }
@@ -323,6 +357,7 @@ impl Command {
             8 => Self::Visible(r.flag()?),
             9 => Self::Copy { cut: r.flag()? },
             10 => Self::SelectAll,
+            11 => Self::Allow(Allowed::from_bits(r.byte()?)),
             _ => return None,
         })
     }

@@ -544,7 +544,7 @@ impl Tab {
             inherited: policy,
             ..self.home.clone()
         };
-        let home = self.role.has_scripts.then_some(home);
+        let home = (self.role.has_scripts && self.home.allowed.get().scripts).then_some(home);
         if let Some(page) = Page::from_response(&response, self.medium, self.fonts, home) {
             self.commit(page);
         }
@@ -566,7 +566,8 @@ impl Tab {
         self.send_orders();
     }
 
-    fn commit(&mut self, page: Page) {
+    fn commit(&mut self, mut page: Page) {
+        page.allowed = self.home.allowed.get();
         let now = Instant::now();
         self.reports.push(Report::Committed {
             url: page.url.to_string(),
@@ -664,7 +665,7 @@ impl Tab {
         {
             home.partition = top.origin().to_string();
         }
-        let home = self.role.has_scripts.then_some(home);
+        let home = (self.role.has_scripts && self.home.allowed.get().scripts).then_some(home);
         let page = match is_download {
             true => None,
             false => Page::from_response(&response, self.medium, self.fonts, home),
@@ -756,6 +757,7 @@ impl Tab {
             Command::Key { key, modifiers } => self.key(key, modifiers),
             Command::Insert(text) => self.insert(&text),
             Command::Copy { cut } => self.copy(cut),
+            Command::Allow(allowed) => self.home.allowed.set(allowed),
             Command::SelectAll => self.select_all(),
             Command::Scrolled { top, offsets } => {
                 self.top = top;

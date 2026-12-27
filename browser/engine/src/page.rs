@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hxweb_image::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
-use hxweb_wire::{Destination, Drawn, Failure, Hardware, Reply, Request, Response, Url};
+use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, Reply, Request, Response, Url};
 
 use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls::{self, ControlKind};
@@ -116,6 +116,7 @@ pub struct Home {
     pub paints: Rc<Cell<bool>>,
     pub is_hidden: Rc<Cell<bool>>,
     pub used: Rc<Cell<bool>>,
+    pub allowed: Rc<Cell<Allowed>>,
 }
 
 impl Home {
@@ -136,6 +137,7 @@ impl Home {
             paints: Rc::default(),
             is_hidden: Rc::default(),
             used: Rc::default(),
+            allowed: Rc::default(),
         }
     }
 }
@@ -150,6 +152,7 @@ pub struct Page {
     pub state: ElementState,
     pub focus: Option<Focus>,
     pub selection: Option<Selection>,
+    pub allowed: Allowed,
     pub medium: Medium,
     pub painted: Painted,
     pub frames: Vec<Frame>,
@@ -220,6 +223,7 @@ impl Page {
             state: ElementState::default(),
             focus: None,
             selection: None,
+            allowed: Allowed::default(),
             medium,
             painted: Painted::default(),
             frames: Vec::new(),
@@ -480,6 +484,7 @@ impl Page {
         for (node, href) in hints {
             self.hint_seen(node, &href);
         }
+        found.retain(|_| self.allowed.styles);
         let mut old = std::mem::take(&mut self.sheets);
         let mut changed = old.len() != found.len();
         for (root, node, media, href, text) in found {
@@ -929,6 +934,7 @@ impl Page {
                 }
             }
         }
+        urls.retain(|u| self.allowed.images || u.starts_with("data:"));
         let mut count = self.total as usize;
         for url in urls {
             if count < MAX_IMAGES && self.resources.want(&url) {
@@ -1003,6 +1009,9 @@ impl Page {
             if url.starts_with("data:") {
                 let bytes = resources::decode_data_url(&url).map(|d| d.1);
                 self.fonts.settle(&url, bytes.as_deref());
+                has_faces = true;
+            } else if !self.allowed.fonts {
+                self.fonts.settle(&url, None);
                 has_faces = true;
             } else if self.total < MAX_FONTS + MAX_IMAGES as u32 {
                 self.ask(Destination::Font, &url.clone(), Wanted::Font(url));

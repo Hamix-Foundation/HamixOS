@@ -29,6 +29,10 @@ pub const COPY_LINK: u32 = 12;
 pub const COPY: u32 = 13;
 pub const CUT: u32 = 14;
 pub const SELECT_ALL: u32 = 15;
+pub const SCRIPTS: u32 = 16;
+pub const STYLES: u32 = 17;
+pub const IMAGES: u32 = 18;
+pub const FONTS: u32 = 19;
 
 pub struct Chrome {
     pub tabs: NodeId,
@@ -65,6 +69,11 @@ fn menus() -> Vec<Menu> {
                     .shortcut('l')
                     .icon(&icons::SEARCH)
             ),
+        Menu::new("Settings")
+            .item(MenuItem::action("JavaScript", SCRIPTS).checked(true))
+            .item(MenuItem::action("Style Sheets", STYLES).checked(true))
+            .item(MenuItem::action("Images", IMAGES).checked(true))
+            .item(MenuItem::action("Web Fonts", FONTS).checked(true)),
         Menu::new("Help").item(MenuItem::action("About Browser", ABOUT).icon(&icons::ABOUT)),
     ]
 }

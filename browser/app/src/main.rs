@@ -7,6 +7,7 @@ mod browser;
 mod chrome;
 mod engine;
 mod error;
+mod settings;
 mod tabs;
 mod view;
 

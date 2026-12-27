@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use hxweb_scene::Typefaces;
-use hxweb_wire::{Command, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
+use hxweb_wire::{Allowed, Command, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
 
 use crate::layout::{Bounds, Kind};
 use crate::{Medium, Page, Tab};
@@ -679,4 +679,43 @@ fn a_field_replaces_cuts_and_copies_its_selection() {
     };
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the field is edited");
+}
+
+#[test]
+fn what_is_switched_off_is_neither_run_nor_applied() {
+    let work = || {
+        let html = "<style>#box{width:100px}</style><div id=box style='height:10px'></div>\
+            <script>document.getElementById('box').style.height = '50px'</script>";
+        let shown = |allowed| {
+            let mut tab = Tab::new(fonts(), Instant::now());
+            tab.command(Command::Allow(allowed));
+            tab.command(Command::Open {
+                url: "https://example.com/start".into(),
+                fresh: false,
+            });
+            let request = tab.take_requests().remove(0);
+            tab.command(Command::Resize {
+                width: 800,
+                height: 600,
+                dark: false,
+            });
+            answer(&mut tab, &request, html);
+            settle(&mut tab);
+            let found = by_id(tab.page().expect("page"), "box");
+            (found.width, found.height)
+        };
+        assert_eq!(shown(Allowed::default()), (100.0, 50.0));
+        let no_scripts = Allowed {
+            scripts: false,
+            ..Allowed::default()
+        };
+        assert_eq!(shown(no_scripts), (100.0, 10.0));
+        let no_styles = Allowed {
+            styles: false,
+            ..Allowed::default()
+        };
+        assert_ne!(shown(no_styles).0, 100.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
 }

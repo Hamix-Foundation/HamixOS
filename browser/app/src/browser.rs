@@ -7,7 +7,7 @@ use hxproto::window::{BUTTONS, Event, LEAVE, MOTION, WHEEL};
 use hxrt::println;
 use hxrt::time::monotonic_ns;
 use hxweb_scene::Typefaces;
-use hxweb_wire::{Command, Hardware, Key as PageKey, Modifiers, Notice, Pointer};
+use hxweb_wire::{Allowed, Command, Hardware, Key as PageKey, Modifiers, Notice, Pointer};
 use nook_browser_core::{Canvas, Life, Link, START, resolve};
 use nook_ui::app::AppWindow;
 use nook_ui::fonts::Text;
@@ -18,6 +18,7 @@ use nook_ui::{Cursor, Key, NodeId, Response, Ui};
 use crate::chrome::{self, Chrome, link_menu, page_menu};
 use crate::engine::{Engine, has_player};
 use crate::error::BrowserError;
+use crate::settings;
 use crate::tabs::Tab;
 use crate::view::{BAR_WIDTH, THUMB_LEAST, draw_hint, draw_scrollbar};
 
@@ -48,6 +49,7 @@ pub struct Browser<'a> {
     menu_link: Option<String>,
     stale: bool,
     closing: bool,
+    allowed: Allowed,
     relieved: u64,
     waiting: Option<(String, bool)>,
     has_player: bool,
@@ -79,7 +81,11 @@ impl<'a> Browser<'a> {
         session: &'a Session,
         faces: &'a Typefaces<'a>,
     ) -> Result<Self, BrowserError> {
-        let (window, chrome) = Chrome::open(connection)?;
+        let (mut window, chrome) = Chrome::open(connection)?;
+        let allowed = settings::load();
+        for (command, on) in settings::switches(allowed) {
+            window.set_menu_checked(command, on);
+        }
         Ok(Self {
             window,
             connection,
@@ -97,6 +103,7 @@ impl<'a> Browser<'a> {
             menu_link: None,
             stale: true,
             closing: false,
+            allowed,
             relieved: 0,
             waiting: None,
             has_player: has_player(),
@@ -220,6 +227,7 @@ impl<'a> Browser<'a> {
                 );
                 let nodes = self.chrome.add_tab(self.window.ui());
                 let mut tab = Tab::new(nodes, engine);
+                tab.allowed = self.allowed;
                 tab.open(url);
                 self.tabs.push(tab);
                 self.tell_visible();
@@ -341,6 +349,7 @@ impl<'a> Browser<'a> {
             }
             chrome::RELOAD => self.reload(),
             chrome::PASTE => self.paste(),
+            chrome::SCRIPTS | chrome::STYLES | chrome::IMAGES | chrome::FONTS => self.switch(command),
             chrome::COPY => self.edit_command('c'),
             chrome::CUT => self.edit_command('x'),
             chrome::SELECT_ALL => self.edit_command('a'),
@@ -383,6 +392,22 @@ impl<'a> Browser<'a> {
             tab.reload();
         }
         self.refresh();
+    }
+
+    fn switch(&mut self, command: u32) {
+        let Some(on) = settings::part(&mut self.allowed, command) else {
+            return;
+        };
+        *on = !*on;
+        let on = *on;
+        self.window.set_menu_checked(command, on);
+        settings::save(self.allowed, command);
+        println!("nook-browser: setting {command} is now {on}");
+        for tab in &mut self.tabs {
+            tab.allowed = self.allowed;
+            tab.send(Command::Allow(self.allowed));
+        }
+        self.reload();
     }
 
     fn edit_command(&mut self, letter: char) {

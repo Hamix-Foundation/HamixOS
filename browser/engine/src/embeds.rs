@@ -147,6 +147,7 @@ impl Tab {
             is_hidden: self.home.is_hidden.clone(),
             paints: self.home.paints.clone(),
             used: self.home.used.clone(),
+            allowed: self.home.allowed.clone(),
         };
         let role = Role {
             salt: window.wrapping_mul(SALT),

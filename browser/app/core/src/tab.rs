@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxweb_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, whole};
-use hxweb_wire::{Command, Notice, Order, Report};
+use hxweb_wire::{Allowed, Command, Notice, Order, Report};
 
 use crate::address::START;
 
@@ -49,6 +49,7 @@ pub struct Tab<L> {
     pub link: Option<String>,
     pub over_text: bool,
     pub editing: bool,
+    pub allowed: Allowed,
     copying: bool,
     visits: Vec<Visit>,
     at: usize,
@@ -91,6 +92,7 @@ impl<L: Link> Tab<L> {
             link: None,
             over_text: false,
             editing: false,
+            allowed: Allowed::default(),
             copying: false,
             visits: Vec::new(),
             at: 0,
@@ -172,6 +174,7 @@ impl<L: Link> Tab<L> {
     fn send_open(&mut self, url: String, fresh: bool) {
         self.loading = true;
         self.progress = (0, 0);
+        self.send(Command::Allow(self.allowed));
         self.send(Command::Open { url, fresh });
     }
 
