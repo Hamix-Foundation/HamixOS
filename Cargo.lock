@@ -57,10 +57,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxbrotli"
-version = "0.1.0"
-
-[[package]]
 name = "hxcon"
 version = "0.1.0"
 dependencies = [
@@ -121,17 +117,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxfetch"
-version = "0.1.0"
-dependencies = [
- "hxbrotli",
- "hxinflate",
- "hxtls",
- "hxweb-wire",
- "nook-fuzz",
-]
-
-[[package]]
 name = "hxfont"
 version = "0.1.0"
 
@@ -150,13 +135,6 @@ name = "hxfs-volume"
 version = "0.1.0"
 
 [[package]]
-name = "hxgl"
-version = "0.1.0"
-dependencies = [
- "nook-scene",
-]
-
-[[package]]
 name = "hxgpu"
 version = "0.1.0"
 dependencies = [
@@ -171,17 +149,6 @@ version = "0.1.0"
 
 [[package]]
 name = "hxhid"
-version = "0.1.0"
-
-[[package]]
-name = "hximage"
-version = "0.1.0"
-dependencies = [
- "hxinflate",
-]
-
-[[package]]
-name = "hxinflate"
 version = "0.1.0"
 
 [[package]]
@@ -209,10 +176,6 @@ dependencies = [
 
 [[package]]
 name = "hxip"
-version = "0.1.0"
-
-[[package]]
-name = "hxjs"
 version = "0.1.0"
 
 [[package]]
@@ -386,13 +349,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxtls"
-version = "0.1.0"
-dependencies = [
- "hxsign",
-]
-
-[[package]]
 name = "hxtty"
 version = "0.1.0"
 dependencies = [
@@ -447,24 +403,95 @@ version = "0.1.0"
 name = "hxweb"
 version = "0.1.0"
 dependencies = [
- "hxbrotli",
  "hxdraw",
- "hxfetch",
- "hxgl",
- "hximage",
- "hxinflate",
- "hxjs",
  "hxsign",
- "hxtls",
+ "hxweb-brotli",
+ "hxweb-gl",
+ "hxweb-image",
+ "hxweb-inflate",
+ "hxweb-js",
+ "hxweb-net",
+ "hxweb-scene",
+ "hxweb-tls",
  "hxweb-wire",
- "nook-scene",
+]
+
+[[package]]
+name = "hxweb-brotli"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-fuzz"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxweb",
+ "hxweb-brotli",
+ "hxweb-image",
+ "hxweb-inflate",
+ "hxweb-js",
+ "hxweb-scene",
+ "hxweb-tls",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "hxweb-gl"
+version = "0.1.0"
+dependencies = [
+ "hxweb-scene",
+]
+
+[[package]]
+name = "hxweb-image"
+version = "0.1.0"
+dependencies = [
+ "hxweb-inflate",
+]
+
+[[package]]
+name = "hxweb-inflate"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-js"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-net"
+version = "0.1.0"
+dependencies = [
+ "hxweb-brotli",
+ "hxweb-fuzz",
+ "hxweb-inflate",
+ "hxweb-tls",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "hxweb-sandbox"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-scene"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxfont",
+]
+
+[[package]]
+name = "hxweb-tls"
+version = "0.1.0"
+dependencies = [
+ "hxsign",
 ]
 
 [[package]]
 name = "hxweb-wire"
 version = "0.1.0"
 dependencies = [
- "nook-scene",
+ "hxweb-scene",
 ]
 
 [[package]]
@@ -547,9 +574,9 @@ dependencies = [
  "hxdraw",
  "hxproto",
  "hxrt",
+ "hxweb-scene",
  "hxweb-wire",
  "nook-browser-core",
- "nook-scene",
  "nook-ui-framework",
 ]
 
@@ -558,13 +585,25 @@ name = "nook-browser-core"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
+ "hxweb-scene",
  "hxweb-wire",
- "nook-scene",
 ]
 
 [[package]]
-name = "nook-confine"
+name = "nook-browser-linux"
 version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxkeymap",
+ "hxwayland-wire",
+ "hxweb",
+ "hxweb-net",
+ "hxweb-sandbox",
+ "hxweb-scene",
+ "hxweb-tls",
+ "hxweb-wire",
+ "nook-browser-core",
+]
 
 [[package]]
 name = "nook-dialog"
@@ -600,21 +639,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nook-fuzz"
-version = "0.1.0"
-dependencies = [
- "hxbrotli",
- "hxdraw",
- "hximage",
- "hxinflate",
- "hxjs",
- "hxtls",
- "hxweb",
- "hxweb-wire",
- "nook-scene",
-]
-
-[[package]]
 name = "nook-notepad"
 version = "0.1.0"
 dependencies = [
@@ -623,14 +647,6 @@ dependencies = [
  "hxproto",
  "hxrt",
  "nook-ui-framework",
-]
-
-[[package]]
-name = "nook-scene"
-version = "0.1.0"
-dependencies = [
- "hxdraw",
- "hxfont",
 ]
 
 [[package]]
@@ -667,22 +683,6 @@ dependencies = [
  "hxproto",
  "hxrt",
  "hxzone",
-]
-
-[[package]]
-name = "nook-window"
-version = "0.1.0"
-dependencies = [
- "hxdraw",
- "hxfetch",
- "hxkeymap",
- "hxtls",
- "hxwayland-wire",
- "hxweb",
- "hxweb-wire",
- "nook-browser-core",
- "nook-confine",
- "nook-scene",
 ]
 
 [[package]]

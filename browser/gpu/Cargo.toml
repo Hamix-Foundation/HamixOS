@@ -1,0 +1,18 @@
+[package]
+name = "hxweb-gpu"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hxweb-gl = { path = "../webgl" }
+hxweb-wire = { path = "../wire" }
+hxweb-sandbox = { path = "../sandbox" }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+
+[profile.release]
+panic = "abort"
+strip = true

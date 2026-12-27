@@ -1,0 +1,13 @@
+[package]
+name = "hxweb-scene"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxdraw = { path = "../../userland/draw" }
+hxfont = { path = "../../userland/font" }
+
+[lints]
+workspace = true

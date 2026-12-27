@@ -1,0 +1,24 @@
+[package]
+name = "hxweb"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxweb-brotli = { path = "../brotli" }
+hxweb-gl = { path = "../webgl" }
+hxweb-inflate = { path = "../inflate" }
+hxweb-image = { path = "../image" }
+hxdraw = { path = "../../userland/draw" }
+hxweb-js = { path = "../js" }
+hxsign = { path = "../../userland/sign" }
+hxweb-tls = { path = "../tls" }
+hxweb-wire = { path = "../wire" }
+hxweb-scene = { path = "../scene" }
+
+[dev-dependencies]
+hxweb-net = { path = "../net" }
+
+[lints]
+workspace = true

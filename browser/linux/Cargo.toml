@@ -1,0 +1,21 @@
+[package]
+name = "nook-browser-linux"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxdraw = { path = "../../userland/draw" }
+hxweb-net = { path = "../net" }
+hxkeymap = { path = "../../userland/keymap" }
+hxweb-tls = { path = "../tls" }
+hxwayland-wire = { path = "../../userland/servers/wayland/wire" }
+hxweb = { path = "../engine" }
+hxweb-wire = { path = "../wire" }
+hxweb-sandbox = { path = "../sandbox" }
+nook-browser-core = { path = "../app/core" }
+hxweb-scene = { path = "../scene" }
+
+[lints]
+workspace = true

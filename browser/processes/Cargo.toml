@@ -1,0 +1,33 @@
+[package]
+name = "hxweb-processes"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../../userland/std"
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxweb-page"
+path = "src/bin/hxweb-page.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hxweb-fetch"
+path = "src/bin/hxweb-fetch.rs"
+test = false
+bench = false
+
+[dependencies]
+hxweb-net = { path = "../net" }
+hxlibc-link = { path = "../../userland/std/link" }
+hxposix = { path = "../../userland/posix" }
+hxweb-tls = { path = "../tls" }
+hxweb = { path = "../engine" }
+hxweb-wire = { path = "../wire" }
+hxweb-scene = { path = "../scene" }

@@ -10,10 +10,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxbrotli"
-version = "0.1.0"
-
-[[package]]
 name = "hxdraw"
 version = "0.1.0"
 dependencies = [
@@ -21,39 +17,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxfetch"
-version = "0.1.0"
-dependencies = [
- "hxbrotli",
- "hxinflate",
- "hxtls",
- "hxweb-wire",
-]
-
-[[package]]
 name = "hxfont"
-version = "0.1.0"
-
-[[package]]
-name = "hxgl"
-version = "0.1.0"
-dependencies = [
- "nook-scene",
-]
-
-[[package]]
-name = "hximage"
-version = "0.1.0"
-dependencies = [
- "hxinflate",
-]
-
-[[package]]
-name = "hxinflate"
-version = "0.1.0"
-
-[[package]]
-name = "hxjs"
 version = "0.1.0"
 
 [[package]]
@@ -97,13 +61,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxtls"
-version = "0.1.0"
-dependencies = [
- "hxsign",
-]
-
-[[package]]
 name = "hxtop"
 version = "0.1.0"
 dependencies = [
@@ -123,27 +80,69 @@ dependencies = [
 name = "hxweb"
 version = "0.1.0"
 dependencies = [
- "hxbrotli",
  "hxdraw",
- "hxgl",
- "hximage",
- "hxinflate",
- "hxjs",
  "hxsign",
- "hxtls",
+ "hxweb-brotli",
+ "hxweb-gl",
+ "hxweb-image",
+ "hxweb-inflate",
+ "hxweb-js",
+ "hxweb-scene",
+ "hxweb-tls",
  "hxweb-wire",
- "nook-scene",
 ]
 
 [[package]]
-name = "hxweb-wire"
+name = "hxweb-brotli"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-gl"
 version = "0.1.0"
 dependencies = [
- "nook-scene",
+ "hxweb-scene",
 ]
 
 [[package]]
-name = "nook-scene"
+name = "hxweb-image"
+version = "0.1.0"
+dependencies = [
+ "hxweb-inflate",
+]
+
+[[package]]
+name = "hxweb-inflate"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-js"
+version = "0.1.0"
+
+[[package]]
+name = "hxweb-net"
+version = "0.1.0"
+dependencies = [
+ "hxweb-brotli",
+ "hxweb-inflate",
+ "hxweb-tls",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "hxweb-processes"
+version = "0.1.0"
+dependencies = [
+ "hxlibc-link",
+ "hxposix",
+ "hxweb",
+ "hxweb-net",
+ "hxweb-scene",
+ "hxweb-tls",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "hxweb-scene"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
@@ -151,16 +150,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "nook-web"
+name = "hxweb-tls"
 version = "0.1.0"
 dependencies = [
- "hxfetch",
- "hxlibc-link",
- "hxposix",
- "hxtls",
- "hxweb",
- "hxweb-wire",
- "nook-scene",
+ "hxsign",
+]
+
+[[package]]
+name = "hxweb-wire"
+version = "0.1.0"
+dependencies = [
+ "hxweb-scene",
 ]
 
 [[package]]

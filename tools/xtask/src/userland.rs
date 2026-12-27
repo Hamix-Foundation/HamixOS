@@ -263,14 +263,14 @@ const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
 pub const STD_PROGRAMS: [Program; 10] = [
     Program {
-        package: "nook-web",
-        bin: "nook-web",
-        path: "usr/libexec/nook-web",
+        package: "hxweb-processes",
+        bin: "hxweb-page",
+        path: "usr/libexec/hxweb-page",
     },
     Program {
-        package: "nook-web",
-        bin: "nook-fetch",
-        path: "usr/libexec/nook-fetch",
+        package: "hxweb-processes",
+        bin: "hxweb-fetch",
+        path: "usr/libexec/hxweb-fetch",
     },
     Program {
         package: "hxstd-test",
@@ -521,13 +521,9 @@ pub const ASSET_DIRECTORIES: [&str; 10] = [
     "usr/share/pixmaps",
 ];
 const ASSET_SOURCES: [(&str, &str, &str); 16] = [
-    ("userland/web/roots", ".pem", "etc/ssl"),
-    ("userland/nook/apps/browser/data", ".desktop", "usr/share/applications"),
-    (
-        "userland/nook/apps/browser/data",
-        ".svg",
-        "usr/share/icons/hicolor/scalable/apps",
-    ),
+    ("browser/roots", ".pem", "etc/ssl"),
+    ("browser/app/data", ".desktop", "usr/share/applications"),
+    ("browser/app/data", ".svg", "usr/share/icons/hicolor/scalable/apps"),
     ("userland/nook/icons", ".svg", "usr/share/icons/hicolor/scalable/apps"),
     ("userland/nook/apps/notepad/data", ".desktop", "usr/share/applications"),
     (

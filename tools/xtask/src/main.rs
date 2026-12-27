@@ -1274,36 +1274,43 @@ fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
     let mut build = cargo();
     build
         .args(["build", "--release", "--manifest-path"])
-        .arg(root().join("userland/web").join(folder).join("Cargo.toml"))
+        .arg(root().join("browser").join(folder).join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target);
     run_step(name, &mut build).ok()?;
     Some(target.join("release").join(name))
 }
 
-fn nook_web(pages: &[String]) -> Result<(), String> {
+fn open_browser(pages: &[String]) -> Result<(), String> {
     let player = media_libraries_exist()
-        .then(|| build_helper("media", "nook-media"))
+        .then(|| build_helper("media", "hxweb-media"))
         .flatten();
     if player.is_none() {
-        println!("nook-web: sound and video are off (they need the FFmpeg, libva and PulseAudio libraries and clang)");
+        println!("browser: sound and video are off (they need the FFmpeg, libva and PulseAudio libraries and clang)");
     }
-    let painter = build_helper("gpu", "nook-gpu");
+    let painter = build_helper("gpu", "hxweb-gpu");
     if painter.is_none() {
-        println!("nook-web: the GPU painter is off, WebGL is drawn on the processor");
+        println!("browser: the GPU painter is off, WebGL is drawn on the processor");
     }
-    println!("nook-web: building the browser, after a change this takes a few minutes");
+    println!("browser: building the browser, after a change this takes a few minutes");
     run_step(
-        "nook-window",
-        cargo().args(["build", "--release", "-p", "nook-window", "--bin", "nook-window"]),
+        "nook-browser-linux",
+        cargo().args([
+            "build",
+            "--release",
+            "-p",
+            "nook-browser-linux",
+            "--bin",
+            "nook-browser-linux",
+        ]),
     )?;
-    println!("nook-web: opening the window");
-    let mut command = Command::new(root().join("target/release/nook-window"));
-    for (variable, path) in [("NOOK_MEDIA", player), ("NOOK_GPU", painter)] {
+    println!("browser: opening the window");
+    let mut command = Command::new(root().join("target/release/nook-browser-linux"));
+    for (variable, path) in [("HXWEB_MEDIA", player), ("HXWEB_GPU", painter)] {
         if let Some(path) = path {
             command.env(variable, path);
         }
     }
-    run_step("nook-web", command.args(pages))
+    run_step("browser", command.args(pages))
 }
 
 fn run(opts: &Options) -> Result<(), String> {
@@ -1535,9 +1542,9 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
 }
 
 const HOST_LINTED: [&str; 35] = [
-    "nook-fuzz",
+    "hxweb-fuzz",
     "xtask",
-    "nook-window",
+    "nook-browser-linux",
     "nook-browser-core",
     "microhx-model",
     "hxcrypt",
@@ -1560,20 +1567,20 @@ const HOST_LINTED: [&str; 35] = [
     "nook-ui-framework",
     "hxregex",
     "hxwayland-wire",
-    "hxtls",
-    "hxinflate",
-    "hxbrotli",
-    "hxgl",
-    "hximage",
-    "nook-scene",
+    "hxweb-tls",
+    "hxweb-inflate",
+    "hxweb-brotli",
+    "hxweb-gl",
+    "hxweb-image",
+    "hxweb-scene",
     "hxweb-wire",
-    "hxfetch",
+    "hxweb-net",
     "hxweb",
-    "hxjs",
+    "hxweb-js",
 ];
 
 const HOST_TESTED: [&str; 32] = [
-    "nook-fuzz",
+    "hxweb-fuzz",
     "xtask",
     "hxheap",
     "hxmem",
@@ -1595,16 +1602,16 @@ const HOST_TESTED: [&str; 32] = [
     "nook-ui-framework",
     "hxregex",
     "hxwayland-wire",
-    "hxtls",
-    "hxinflate",
-    "hxbrotli",
-    "hxgl",
-    "hximage",
-    "nook-scene",
+    "hxweb-tls",
+    "hxweb-inflate",
+    "hxweb-brotli",
+    "hxweb-gl",
+    "hxweb-image",
+    "hxweb-scene",
     "hxweb-wire",
-    "hxfetch",
+    "hxweb-net",
     "hxweb",
-    "hxjs",
+    "hxweb-js",
 ];
 
 const STD_MEMBERS: [&str; 9] = [
@@ -1615,7 +1622,7 @@ const STD_MEMBERS: [&str; 9] = [
     "hxauth",
     "hxtop",
     "pantry",
-    "nook-web",
+    "hxweb-processes",
     "hxstd-test",
 ];
 const WLAN: &str = "hxwlan";
@@ -1761,7 +1768,7 @@ fn usage() -> ExitCode {
          proto    compare the hxproto protocols with userland/proto/proto.snapshot (same rules as abi)\n  \
          symbols  compare functions declared by hxlibc headers with userland/libc/functions.snapshot\n  \
          system   boot the system through hxboot, type shell commands with sendkey and check the log and the screen\n  \
-         nook-web  open the browser engine of HamixOS in a Wayland window of this computer (nook-web [address])\n  \
+         browser  open the browser of HamixOS in a Wayland window of this computer (browser [address])\n  \
          builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
          (asks questions; cargo xtask builder --help lists the options)\n  \
          installed  build an installed system, log in, write files, start it again and read them back\n  \
@@ -1827,7 +1834,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return usage() };
     let own_args: Vec<String> = match command.as_str() {
-        "builder" | "nook-web" => args.by_ref().collect(),
+        "builder" | "browser" => args.by_ref().collect(),
         _ => Vec::new(),
     };
     let mut config_arg = String::from("default");
@@ -2168,7 +2175,7 @@ fn main() -> ExitCode {
             Some(name) => ports::build(opts.arch, name),
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
-        "nook-web" => nook_web(&own_args),
+        "browser" => open_browser(&own_args),
         "check" if only_changed => check_changed((!all).then_some(opts.arch), &opts.profile),
         "check" => check(&arches, &opts.profile, &Affected::Everything),
         "test" => {

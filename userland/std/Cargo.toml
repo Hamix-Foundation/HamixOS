@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry", "../web/programs"]
+members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry", "../../browser/processes"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,22 +15,22 @@ opt-level = 1
 [profile.dev.package.hxweb]
 opt-level = 3
 
-[profile.dev.package.hxjs]
+[profile.dev.package.hxweb-js]
 opt-level = 3
 
-[profile.dev.package.nook-scene]
+[profile.dev.package.hxweb-scene]
 opt-level = 3
 
-[profile.dev.package.hximage]
+[profile.dev.package.hxweb-image]
 opt-level = 3
 
-[profile.dev.package.hxinflate]
+[profile.dev.package.hxweb-inflate]
 opt-level = 3
 
-[profile.dev.package.hxtls]
+[profile.dev.package.hxweb-tls]
 opt-level = 3
 
-[profile.dev.package.hxfetch]
+[profile.dev.package.hxweb-net]
 opt-level = 3
 
 [profile.dev.package.hxdraw]

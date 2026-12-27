@@ -1,0 +1,115 @@
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec;
+
+use hxdraw::{Color, ImageMut, Radii, Rect};
+
+use crate::codec::{Reader, Writer};
+use crate::{Fill, FontStyle, Item, Layer, Painter, Scene, TextRun, Typefaces, View};
+
+const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
+const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
+const MONO: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSansMono-Regular.ttf");
+const RED: Color = Color::rgb(255, 0, 0);
+
+fn solid(area: Rect, color: Color) -> Item {
+    Item::Box {
+        area,
+        corners: Radii::default(),
+        fill: Fill::Solid(color),
+    }
+}
+
+fn scene(items: vec::Vec<Item>) -> Scene {
+    Scene {
+        width: 20,
+        height: 200,
+        background: Color::WHITE,
+        items,
+    }
+}
+
+fn painted(scene: &Scene, scroll: i32) -> vec::Vec<u32> {
+    let faces = Typefaces::parse(SANS, BOLD, MONO).unwrap();
+    let mut pixels = vec![0u32; 400];
+    let mut image = ImageMut::new(&mut pixels, 20, 20, 20).unwrap();
+    let painter = Painter {
+        faces: &faces,
+        pictures: &BTreeMap::new(),
+        offsets: &BTreeMap::new(),
+        sketches: &BTreeMap::new(),
+    };
+    let area = Rect::sized(20, 20);
+    painter.paint(&mut image, scene, View { area, scroll });
+    pixels
+}
+
+#[test]
+fn a_scene_survives_the_wire() {
+    let original = scene(vec![
+        Item::PushLayer(Layer::Sticky {
+            top: 1,
+            from: 2,
+            limit: 3,
+        }),
+        solid(Rect::new(1, 2, 3, 4), RED),
+        Item::Text(TextRun {
+            x: 1.5,
+            baseline: 12.0,
+            width: 30.0,
+            size: 14.0,
+            spacing: 0.0,
+            style: FontStyle::default(),
+            color: Color::BLACK,
+            text: String::from("Вікіпедія"),
+        }),
+        Item::Pop,
+    ]);
+    let mut writer = Writer::default();
+    original.write(&mut writer);
+    assert_eq!(Scene::read(&mut Reader::new(&writer.bytes)), Some(original));
+    for end in 0..writer.bytes.len() {
+        assert_eq!(Scene::read(&mut Reader::new(&writer.bytes[..end])), None);
+    }
+}
+
+#[test]
+fn unbalanced_scenes_are_refused() {
+    for items in [
+        vec![Item::Pop],
+        vec![Item::PushClip(Rect::sized(1, 1), Radii::default())],
+    ] {
+        let mut writer = Writer::default();
+        scene(items).write(&mut writer);
+        assert_eq!(Scene::read(&mut Reader::new(&writer.bytes)), None);
+    }
+}
+
+#[test]
+fn fixed_layers_ignore_scrolling() {
+    let page = scene(vec![
+        solid(Rect::new(0, 0, 20, 5), Color::BLACK),
+        Item::PushLayer(Layer::Fixed),
+        solid(Rect::new(0, 0, 5, 5), RED),
+        Item::Pop,
+    ]);
+    let pixels = painted(&page, 10);
+    assert_eq!(pixels[0], RED.0);
+    assert_eq!(pixels[10], Color::WHITE.0);
+}
+
+#[test]
+fn sticky_layers_stop_at_their_limit() {
+    let page = scene(vec![
+        Item::PushLayer(Layer::Sticky {
+            top: 0,
+            from: 5,
+            limit: 10,
+        }),
+        solid(Rect::new(0, 5, 20, 5), RED),
+        Item::Pop,
+    ]);
+    assert_eq!(painted(&page, 0)[5 * 20], RED.0);
+    assert_eq!(painted(&page, 12)[0], RED.0);
+    assert_eq!(painted(&page, 18)[2 * 20], Color::WHITE.0);
+}
