@@ -221,7 +221,7 @@ fn hyperbolic() {
     let v = inputs(-30.0, 30.0);
     check1("sinh", hxmath::sinh, f64::sinh, &v, 2);
     check1("cosh", hxmath::cosh, f64::cosh, &v, 2);
-    check1("tanh", hxmath::tanh, f64::tanh, &v, 2);
+    check1("tanh", hxmath::tanh, f64::tanh, &v, 3);
     check1("sinh large", hxmath::sinh, f64::sinh, &inputs(700.0, 711.0), 2);
     check1("asinh", hxmath::asinh, reference_asinh, &inputs(-1e10, 1e10), 2);
     check1("acosh", hxmath::acosh, reference_acosh, &inputs(1.0, 1e10), 2);

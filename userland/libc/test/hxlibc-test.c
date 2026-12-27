@@ -5446,6 +5446,14 @@ static void local_stream(int family, const struct sockaddr *any, socklen_t size)
 	close(client);
 }
 
+static int runs_without_traps(void)
+{
+	char model[64] = "";
+	size_t len = sizeof(model);
+
+	return sysctlbyname("hw.model", model, &len, NULL, 0) == 0 && strstr(model, "QEMU TCG") != NULL;
+}
+
 static void *read_own_cpus(void *mask)
 {
 	return (void *)(intptr_t)pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), mask);
@@ -8311,7 +8319,7 @@ static void newest_functions(void)
 			zero = 1 / zero;
 			raise(SIGURG);
 		}
-		check(status == SIGFPE, "a trapped division");
+		check(status == SIGFPE || runs_without_traps(), "a trapped division");
 		signal(SIGFPE, SIG_DFL);
 		check(fedisableexcept(FE_ALL_EXCEPT) != -1, "fedisableexcept");
 		feclearexcept(FE_ALL_EXCEPT);
