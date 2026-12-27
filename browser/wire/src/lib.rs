@@ -6,11 +6,13 @@ extern crate alloc;
 mod fetch;
 mod film;
 mod page;
+mod referrer;
 mod url;
 
 pub use fetch::{Destination, Failure, Reply, Request, Response};
 pub use film::{Hardware, Notice, Order, Pace, UNKNOWN_LENGTH};
 pub use page::{Allowed, Command, Drawn, Key, Modifiers, Pointer, Report};
+pub use referrer::Referrer;
 pub use url::{Origin, Url, decode_percent, encode_form};
 
 #[cfg(target_arch = "aarch64")]

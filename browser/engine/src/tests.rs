@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use hxweb_scene::Typefaces;
-use hxweb_wire::{Allowed, Command, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
+use hxweb_wire::{Allowed, Command, Key, Modifiers, Pointer, Referrer, Reply, Report, Request, Response, Url};
 
 use crate::layout::{Bounds, Kind};
 use crate::{Medium, Page, Tab};
@@ -718,4 +718,28 @@ fn what_is_switched_off_is_neither_run_nor_applied() {
     };
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
+}
+
+#[test]
+fn a_page_says_how_much_of_its_address_is_told() {
+    let work = || {
+        let html = "<meta name=referrer content=no-referrer><img src='https://other.test/a.png'>\
+            <a id=go href='/next' style='display:block'>next</a>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/start".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        let asked = tab.take_requests();
+        assert!(!asked.is_empty() && asked.iter().all(|r| r.referrer == Referrer::NoReferrer));
+        click(&mut tab, "go");
+        let followed = tab.take_requests();
+        assert_eq!(followed[0].url, "https://example.com/next");
+        assert_eq!(followed[0].referrer, Referrer::NoReferrer);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the policy holds");
 }

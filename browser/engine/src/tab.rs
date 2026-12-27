@@ -2,12 +2,14 @@ use std::time::{Duration, Instant};
 
 use hxweb_js::Value;
 use hxweb_scene::{Scene, Typefaces};
-use hxweb_wire::{Command, Destination, Failure, Key, Modifiers, Pointer, Reply, Report, Request, Response, Url};
+use hxweb_wire::{
+    Command, Destination, Failure, Key, Modifiers, Pointer, Referrer, Reply, Report, Request, Response, Url,
+};
 
 use crate::atom::QuickMap;
 use crate::controls::{self, ControlKind};
 use crate::css::{ElementState, Medium};
-use crate::dom::{NodeId, ROOT};
+use crate::dom::{Document, NodeId, ROOT};
 use crate::edit::{self, Edited};
 use crate::embeds::Embed;
 use crate::family::Letter;
@@ -514,6 +516,7 @@ impl Tab {
         let from = from.or_else(|| self.role.ancestors.first().map(Url::to_string));
         let mut request = Request::get(next_number(), destination, url.to_string(), from);
         request.fresh = fresh;
+        request.referrer = self.page.as_ref().and_then(|p| p.referrer).unwrap_or_default();
         adjust(&mut request);
         self.refresh = None;
         self.loading = true;
@@ -1216,7 +1219,12 @@ impl Tab {
                     };
                     match other {
                         _ if modifiers.control => self.reports.push(Report::OpenTab(url.to_string())),
-                        Some(other) if other == window => self.navigate(url, false),
+                        Some(other) if other == window => match referrer_of(document, anchor) {
+                            Some(policy) if url.fragment.is_none() => {
+                                self.request(url, false, |r| r.referrer = policy);
+                            }
+                            _ => self.navigate(url, false),
+                        },
                         Some(other) => kin.post(Letter::Go { to: other, url }),
                         None if self.role.has_popups => self.reports.push(Report::OpenTab(url.to_string())),
                         None => {}
@@ -1482,6 +1490,19 @@ impl Tab {
                 .push(Report::ScrollTo((b.y - height / 3.0).max(0.0) as i32));
         }
     }
+}
+
+fn referrer_of(document: &Document, anchor: NodeId) -> Option<Referrer> {
+    let rel = document.attribute(anchor, "rel").unwrap_or("");
+    if rel
+        .split_ascii_whitespace()
+        .any(|r| r.eq_ignore_ascii_case("noreferrer"))
+    {
+        return Some(Referrer::NoReferrer);
+    }
+    document
+        .attribute(anchor, "referrerpolicy")
+        .and_then(Referrer::last_named)
 }
 
 fn key_details(key: Key, modifiers: Modifiers) -> [(&'static str, Value); 7] {

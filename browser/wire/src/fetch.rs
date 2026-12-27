@@ -1,3 +1,4 @@
+use crate::referrer::Referrer;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -41,6 +42,7 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub fresh: bool,
+    pub referrer: Referrer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +119,7 @@ impl Request {
             headers: Vec::new(),
             body: Vec::new(),
             fresh: false,
+            referrer: Referrer::default(),
         }
     }
 
@@ -139,6 +142,7 @@ impl Request {
         write_headers(&mut w, &self.headers);
         w.block(&self.body);
         w.flag(self.fresh);
+        w.byte(self.referrer.byte());
         w.bytes
     }
 
@@ -155,6 +159,7 @@ impl Request {
             headers: read_headers(&mut r)?,
             body: r.block()?.to_vec(),
             fresh: r.flag()?,
+            referrer: Referrer::from_byte(r.byte()?)?,
         })
     }
 }

@@ -345,11 +345,7 @@ impl Fetcher {
             head.push_str("\r\n");
         };
         if let Some(page) = hop.page {
-            let referrer = match page.origin() == url.origin() {
-                true => format!("{}{}", page.origin(), page.target()),
-                false => format!("{}/", page.origin()),
-            };
-            if page.is_secure() <= url.is_secure() {
+            if let Some(referrer) = request.referrer.value(page, url) {
                 field("Referer", &referrer);
             }
             let is_foreign_image = request.destination == Destination::Image && page.origin() != url.origin();

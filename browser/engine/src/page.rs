@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hxweb_image::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
-use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, Reply, Request, Response, Url};
+use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, Referrer, Reply, Request, Response, Url};
 
 use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls::{self, ControlKind};
@@ -153,6 +153,7 @@ pub struct Page {
     pub focus: Option<Focus>,
     pub selection: Option<Selection>,
     pub allowed: Allowed,
+    pub referrer: Option<Referrer>,
     pub medium: Medium,
     pub painted: Painted,
     pub frames: Vec<Frame>,
@@ -207,6 +208,14 @@ pub struct Frameful {
     pub drawn: Vec<Drawn>,
 }
 
+fn referrer_meta(document: &Document) -> Option<Referrer> {
+    let metas = document.descendants(ROOT).filter_map(|n| document.element(n));
+    metas
+        .filter(|e| e.tag == "meta" && e.get("name").is_some_and(|n| n.eq_ignore_ascii_case("referrer")))
+        .filter_map(|e| e.get("content").and_then(Referrer::last_named))
+        .last()
+}
+
 fn base_of(document: &Document, url: &Url) -> Url {
     let base = document.find(ROOT, "base").and_then(|b| document.attribute(b, "href"));
     base.and_then(|b| url.join(b)).unwrap_or_else(|| url.clone())
@@ -224,6 +233,7 @@ impl Page {
             focus: None,
             selection: None,
             allowed: Allowed::default(),
+            referrer: None,
             medium,
             painted: Painted::default(),
             frames: Vec::new(),
@@ -285,6 +295,8 @@ impl Page {
         }
         if is_markup {
             let mut page = Self::new(url, &text, medium, fonts, home.is_some());
+            let told = response.header("referrer-policy").and_then(Referrer::last_named);
+            page.referrer = referrer_meta(&page.document).or(told);
             if let Some(home) = home {
                 page.home = home;
                 page.know_cookies(response.cookies.as_deref());
@@ -352,6 +364,8 @@ impl Page {
         if let Some(first) = self.queue.first_mut() {
             first.cookies = std::mem::take(&mut self.new_cookies);
         }
+        let referrer = self.referrer.unwrap_or_default();
+        self.queue.iter_mut().for_each(|r| r.referrer = referrer);
         std::mem::take(&mut self.queue)
     }
 
