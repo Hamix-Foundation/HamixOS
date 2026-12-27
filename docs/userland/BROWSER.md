@@ -134,6 +134,7 @@ cargo xtask nook-web https://uk.wikipedia.org/   # той самий брауз�
 
 ```sh
 cargo test -p hxweb -p hxjs -p hxtls -p hxfetch
+cargo test -p nook-fuzz                              # зіпсовані картинки, стиснення, сертифікати, сторінки, скрипти, повідомлення
 cargo xtask system --arch x86_64 --kvm --desktop      # крок browser: сайт на хості, форма, скрипт, 12 вкладок, «назад»
 cargo xtask system --arch x86_64 --kvm --browse https://uk.wikipedia.org/
 ```

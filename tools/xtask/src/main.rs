@@ -1534,7 +1534,8 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 34] = [
+const HOST_LINTED: [&str; 35] = [
+    "nook-fuzz",
     "xtask",
     "nook-window",
     "nook-browser-core",
@@ -1571,7 +1572,8 @@ const HOST_LINTED: [&str; 34] = [
     "hxjs",
 ];
 
-const HOST_TESTED: [&str; 31] = [
+const HOST_TESTED: [&str; 32] = [
+    "nook-fuzz",
     "xtask",
     "hxheap",
     "hxmem",

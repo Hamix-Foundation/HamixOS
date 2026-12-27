@@ -128,6 +128,7 @@ dependencies = [
  "hxinflate",
  "hxtls",
  "hxweb-wire",
+ "nook-fuzz",
 ]
 
 [[package]]
@@ -596,6 +597,21 @@ dependencies = [
  "hxproto",
  "hxrt",
  "nook-ui-framework",
+]
+
+[[package]]
+name = "nook-fuzz"
+version = "0.1.0"
+dependencies = [
+ "hxbrotli",
+ "hxdraw",
+ "hximage",
+ "hxinflate",
+ "hxjs",
+ "hxtls",
+ "hxweb",
+ "hxweb-wire",
+ "nook-scene",
 ]
 
 [[package]]

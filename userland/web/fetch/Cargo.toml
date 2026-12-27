@@ -11,5 +11,8 @@ hxinflate = { path = "../../inflate" }
 hxtls = { path = "../../tls" }
 hxweb-wire = { path = "../wire" }
 
+[dev-dependencies]
+nook-fuzz = { path = "../fuzz" }
+
 [lints]
 workspace = true

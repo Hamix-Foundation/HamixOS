@@ -227,10 +227,20 @@ fn read_block(
             }
         };
         let value = if coder.flag() { -size } else { size };
-        out[ZIGZAG[at]] = value * steps[usize::from(at > 0)];
+        out[ZIGZAG[at]] = bounded(value.saturating_mul(steps[usize::from(at > 0)]));
         at += 1;
     }
     true
+}
+
+const fn bounded(value: i32) -> i32 {
+    if value < i16::MIN as i32 {
+        i16::MIN as i32
+    } else if value > i16::MAX as i32 {
+        i16::MAX as i32
+    } else {
+        value
+    }
 }
 
 fn spread_second(input: &[i32; 16]) -> [i32; 16] {
@@ -243,7 +253,7 @@ fn spread_second(input: &[i32; 16]) -> [i32; 16] {
     let mut out = [0i32; 16];
     for (row, out) in half.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<4>().0) {
         let (a, b, c, d) = (row[0] + row[3], row[1] + row[2], row[1] - row[2], row[0] - row[3]);
-        *out = [(a + b + 3) >> 3, (c + d + 3) >> 3, (a - b + 3) >> 3, (d - c + 3) >> 3];
+        *out = [(a + b + 3) >> 3, (c + d + 3) >> 3, (a - b + 3) >> 3, (d - c + 3) >> 3].map(bounded);
     }
     out
 }
@@ -268,7 +278,7 @@ fn add_block(coefficients: &[i32; 16], area: &mut [u8], at: usize) {
             coefficients[i] - coefficients[8 + i],
         );
         let (c, d) = rotated(coefficients[4 + i], coefficients[12 + i]);
-        (half[i], half[4 + i], half[8 + i], half[12 + i]) = (a + d, b + c, b - c, a - d);
+        [half[i], half[4 + i], half[8 + i], half[12 + i]] = [a + d, b + c, b - c, a - d].map(bounded);
     }
     for (y, row) in half.as_chunks::<4>().0.iter().enumerate() {
         let (a, b) = (row[0] + row[2], row[0] - row[2]);

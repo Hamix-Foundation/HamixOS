@@ -19,8 +19,18 @@ pub struct Answer {
     pub reusable: bool,
 }
 
+trait Source {
+    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Problem>;
+}
+
+impl Source for Stream {
+    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Problem> {
+        Stream::receive(self, buffer)
+    }
+}
+
 struct Input<'a> {
-    stream: &'a mut Stream,
+    stream: &'a mut dyn Source,
     buffer: Vec<u8>,
     at: usize,
     received: bool,
@@ -199,16 +209,53 @@ fn unpack(outcome: Result<Vec<u8>, hxinflate::InflateError>) -> Result<Vec<u8>, 
 }
 
 pub fn exchange(stream: &mut Stream, request: &[u8], without_body: bool) -> Result<Answer, Broken> {
+    let sent = stream.send(request);
     let mut input = Input {
         stream,
         buffer: Vec::new(),
         at: 0,
         received: false,
     };
-    let sent = input.stream.send(request);
     sent.and_then(|()| answer(&mut input, without_body))
         .map_err(|problem| Broken {
             problem,
             before_answer: !input.received,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Input, Source, answer};
+    use crate::stream::Problem;
+
+    struct Recorded<'a>(&'a [u8]);
+
+    impl Source for Recorded<'_> {
+        fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Problem> {
+            let length = buffer.len().min(self.0.len()).min(7);
+            let (now, later) = self.0.split_at(length);
+            buffer[..length].copy_from_slice(now);
+            self.0 = later;
+            Ok(length)
+        }
+    }
+
+    #[test]
+    fn damaged_answers_are_refused_without_a_crash() {
+        let seeds: [&[u8]; 3] = [
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=b\r\n\r\nhello",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\nA: b\r\n\r\n",
+            b"HTTP/1.0 301 Moved\r\nLocation: /a\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b\x08\0\0\0\0\0\0\x03",
+        ];
+        nook_fuzz::survive("answers", &seeds, 20_000, |data| {
+            let mut wire = Recorded(data);
+            let mut input = Input {
+                stream: &mut wire,
+                buffer: Vec::new(),
+                at: 0,
+                received: false,
+            };
+            let _ = answer(&mut input, false);
+        });
+    }
 }

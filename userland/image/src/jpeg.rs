@@ -229,7 +229,7 @@ fn progressive_first(
 
 fn refine_value(bits: &mut Bits, value: &mut i16, bit: i16) {
     if bits.take(1) == 1 && *value & bit == 0 {
-        *value += if *value >= 0 { bit } else { -bit };
+        *value = value.saturating_add(if *value >= 0 { bit } else { -bit });
     }
 }
 
@@ -519,8 +519,8 @@ fn inverse_transform(coefficients: &[i16], quantizer: &[u16; BLOCK], out: &mut [
     for i in 0..8 {
         let b = butterfly(core::array::from_fn(|k| value(i + 8 * k)));
         for k in 0..4 {
-            work[i + 8 * k] = (b.even[k] + 512 + b.odd[k]) >> 10;
-            work[i + 8 * (7 - k)] = (b.even[k] + 512 - b.odd[k]) >> 10;
+            work[i + 8 * k] = ((b.even[k] + 512 + b.odd[k]) >> 10).clamp(-32768, 32767);
+            work[i + 8 * (7 - k)] = ((b.even[k] + 512 - b.odd[k]) >> 10).clamp(-32768, 32767);
         }
     }
     const ROUND: i32 = 65_536 + (128 << 17);
