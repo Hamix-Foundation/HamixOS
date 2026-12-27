@@ -219,12 +219,11 @@ impl Sketch {
             dx: f32::from(key.phase) / PHASES,
             dy: 0.0,
         });
-        let slant = if key.italic { SLANT } else { 0.0 };
         for stroke in &glyph.strokes {
             match *stroke {
-                Stroke::Move(x, y) => path.move_to(x + y * slant, y),
-                Stroke::Line(x, y) => path.line_to(x + y * slant, y),
-                Stroke::Quad(cx, cy, x, y) => path.quad_to(cx + cy * slant, cy, x + y * slant, y),
+                Stroke::Move(x, y) => path.move_to(x, y),
+                Stroke::Line(x, y) => path.line_to(x, y),
+                Stroke::Quad(cx, cy, x, y) => path.quad_to(cx, cy, x, y),
                 Stroke::Close => path.close(),
             }
         }

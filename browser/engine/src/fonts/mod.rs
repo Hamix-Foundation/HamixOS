@@ -2,6 +2,7 @@ mod bytes;
 mod container;
 mod sfnt;
 mod shape;
+mod synthesis;
 #[cfg(test)]
 mod tests;
 mod variation;
@@ -17,6 +18,7 @@ use hxweb_wire::Drawn;
 use crate::atom::{Atom, QuickMap};
 use crate::css::{FaceRule, Style};
 use sfnt::Font;
+use synthesis::Synthesis;
 
 const MAX_FACES: usize = 400;
 const ASCII: usize = 128;
@@ -54,6 +56,7 @@ struct Part {
 struct Face {
     parts: Vec<Part>,
     wanted: [([u8; 4], f32); 2],
+    synthesis: Synthesis,
     ascii: [f32; ASCII],
     others: QuickMap<char, f32>,
 }
@@ -129,6 +132,7 @@ impl Web {
         let face = Face {
             parts: parts.collect(),
             wanted,
+            synthesis: Synthesis::new(style, first.weight.1, first.italic),
             ascii: [UNKNOWN; ASCII],
             others: QuickMap::default(),
         };
@@ -186,7 +190,10 @@ impl Web {
             return known;
         }
         let found = self.find(face, c);
-        let advance = found.map_or(ABSENT, |(font, glyph, place)| font.advance(glyph, &place));
+        let synthesis = self.faces.get(&face).map_or_else(Synthesis::default, |f| f.synthesis);
+        let advance = found.map_or(ABSENT, |(font, glyph, place)| {
+            synthesis.advance(font.advance(glyph, &place))
+        });
         if let Some(face) = self.faces.get_mut(&face) {
             match face.ascii.get_mut(c as usize) {
                 Some(slot) => *slot = advance,
@@ -213,7 +220,8 @@ impl Web {
                     .sketches
                     .entry(face)
                     .or_insert_with(|| Sketch::new(font.ascent, font.descent));
-                sketch.glyphs.insert(c, font.glyph(glyph, &place));
+                let synthesis = self.faces.get(&face).map_or_else(Synthesis::default, |f| f.synthesis);
+                sketch.glyphs.insert(c, synthesis.glyph(font.glyph(glyph, &place)));
                 self.fresh.push((face, c));
             }
         }
