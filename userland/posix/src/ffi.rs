@@ -215,6 +215,8 @@ unsafe extern "C" {
     pub fn close(fd: c_int) -> c_int;
     pub fn dup2(from: c_int, to: c_int) -> c_int;
     pub fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    pub fn pledge(promises: *const c_char, execpromises: *const c_char) -> c_int;
+    pub fn unveil(path: *const c_char, permissions: *const c_char) -> c_int;
     pub fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
     pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     pub fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;

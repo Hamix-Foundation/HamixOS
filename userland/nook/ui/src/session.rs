@@ -209,6 +209,10 @@ impl Session {
         }
     }
 
+    pub fn is_memory_low(&self) -> bool {
+        self.proc.memory_state().is_ok_and(|s| s != proc::MEMORY_PLENTY)
+    }
+
     pub fn watch(&self, waker: Notification) -> bool {
         self.proc.notify(Cap::Slot(waker.0)).is_ok()
     }

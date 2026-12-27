@@ -599,6 +599,7 @@ fn nook(machine: &mut Machine, dump: &Path, ports: Ports, recording: &Path) -> R
     tray(machine, width, height)?;
     notepad(machine, width, height)?;
     files(machine, width, height)?;
+    browser(machine, width, height, &dump.with_extension("browser.ppm"))?;
     terminal(machine, width, height, ports, &dump.with_extension("resize.ppm"))?;
     machine.press("ctrl-alt-backspace")?;
     machine.expect("nook: leaving the session", STEP_BUDGET)?;
@@ -836,6 +837,115 @@ fn tray(machine: &mut Machine, width: usize, height: usize) -> Result<(), String
     }
     machine.press("ctrl-q")?;
     machine.expect(" exited with 0", STEP_BUDGET)
+}
+
+const PAGE_BUDGET: Duration = Duration::from_secs(60);
+
+fn start_browser(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, width, height)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "browser\n")?;
+    machine.expect("nook: started /bin/nook-browser", STEP_BUDGET)?;
+    machine.expect("nook-browser: loaded about:start", STEP_BUDGET)
+}
+
+fn open_page(machine: &mut Machine, url: &str) -> Result<(), String> {
+    machine.press("ctrl-l")?;
+    type_text(machine, &format!("{url}\n"))?;
+    machine.expect("nook-browser: loaded ", PAGE_BUDGET)
+}
+
+fn new_tab(machine: &mut Machine) -> Result<(), String> {
+    machine.press("ctrl-t")?;
+    machine.expect("nook-browser: loaded about:start", STEP_BUDGET)
+}
+
+const MANY_TABS: usize = 12;
+
+fn many_tabs(machine: &mut Machine, site: &str) -> Result<(), String> {
+    for _ in 0..MANY_TABS {
+        new_tab(machine)?;
+        open_page(machine, site)?;
+    }
+    for _ in 0..MANY_TABS {
+        machine.press("ctrl-w")?;
+    }
+    new_tab(machine)?;
+    machine.press("ctrl-w")
+}
+
+const STEADY_STEPS: usize = 12;
+const STEADY_FRAMES: usize = 5;
+
+fn browse(machine: &mut Machine, pages: &[String], dump: &Path) -> Result<(), String> {
+    machine.run("/bin/login -f live /bin/nook &", "nook: desktop ready")?;
+    started(machine, "nook: startup sound playing")?;
+    let image = dump_screen(machine, dump, None)?;
+    start_browser(machine, image.width(), image.height())?;
+    machine.snapshot("browse-start")?;
+    for (index, page) in pages.iter().enumerate() {
+        if index > 0 {
+            new_tab(machine)?;
+        }
+        let started = Instant::now();
+        open_page(machine, page)?;
+        println!("xtask: {page} loaded in {:?}", started.elapsed());
+        machine.snapshot(&format!("browse-{index}"))?;
+        machine.press("pgdn")?;
+        std::thread::sleep(SETTLE);
+        machine.snapshot(&format!("browse-{index}-scrolled"))?;
+    }
+    new_tab(machine)?;
+    machine.snapshot("browse-tabs")?;
+    machine.press("ctrl-w")?;
+    machine.snapshot("browse-closed-tab")?;
+    machine.press("ctrl-q")?;
+    machine.expect("nook-browser: closed", STEP_BUDGET)
+}
+
+fn page_stays_painted(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    let (r, g, b) = crate::browser::PAGE_COLOR;
+    for step in 0..STEADY_STEPS {
+        machine.press(["ctrl-l", "esc", "ctrl-r"][step % 3])?;
+        for _ in 0..STEADY_FRAMES {
+            let image = dump_screen(machine, dump, None)?;
+            let centre = image.at(image.width() / 2, image.height() / 2);
+            if centre != Colour(r, g, b) {
+                return Err(format!("the page blinks with {centre:?} after step {step}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn browser(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
+    let (port, visits) = crate::browser::start()?;
+    let site = format!("http://10.0.2.2:{port}/");
+    start_browser(machine, width, height)?;
+    open_page(machine, &site)?;
+    machine.snapshot("browser")?;
+    let image = dump_screen(machine, dump, None)?;
+    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    let all = (0..image.height()).flat_map(|y| (0..image.width()).map(move |x| (x, y)));
+    let shown = all.filter(|(x, y)| image.at(*x, *y) == Colour(r, g, b)).count();
+    if shown < 64 * 64 {
+        return Err(format!("the browser shows {shown} pixels of the picture"));
+    }
+    page_stays_painted(machine, dump)?;
+    many_tabs(machine, &site)?;
+    open_page(machine, &site)?;
+    type_text(machine, "hx\n")?;
+    machine.expect(&format!("nook-browser: loaded {site}found?q=hx (Found)"), PAGE_BUDGET)?;
+    for wanted in ["/style.css", "/script.js", "/data.json", "/picture.svg", "/found?q=hx"] {
+        if !visits.contains(wanted) {
+            return Err(format!("the browser never asked for {wanted}"));
+        }
+    }
+    machine.press("alt-left")?;
+    machine.expect(&format!("nook-browser: loaded {site} (Test site)"), PAGE_BUDGET)?;
+    machine.press("ctrl-q")?;
+    machine.expect("nook-browser: closed", STEP_BUDGET)
 }
 
 fn notepad(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
@@ -1189,6 +1299,10 @@ fn type_text(machine: &mut Machine, text: &str) -> Result<(), String> {
             '.' => String::from("dot"),
             '&' => String::from("shift-7"),
             '$' => String::from("shift-4"),
+            ':' => String::from("shift-semicolon"),
+            '?' => String::from("shift-slash"),
+            '=' => String::from("equal"),
+            '_' => String::from("shift-minus"),
             '!' => String::from("shift-1"),
             ',' => String::from("comma"),
             c if c.is_ascii_uppercase() => format!("shift-{}", c.to_ascii_lowercase()),
@@ -1361,7 +1475,7 @@ pub fn system(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     crate::volume::for_test(&image)?;
     session(opts, scratch)?;
     let is_partial = opts.desktop_only || opts.ps2_only || opts.net == NetCard::Radio;
-    match is_partial || !opts.commands.is_empty() {
+    match is_partial || !opts.commands.is_empty() || !opts.pages.is_empty() {
         true => Ok(()),
         false => crate::volume::verify_test(&image, crate::userland::FONTS[0].1),
     }
@@ -1759,6 +1873,9 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     }
     if !opts.commands.is_empty() {
         return chosen_commands(&mut machine, &opts.commands);
+    }
+    if !opts.pages.is_empty() {
+        return browse(&mut machine, &opts.pages, &scratch.join("browse.ppm"));
     }
     if opts.net == NetCard::Radio {
         return wireless(&mut machine);

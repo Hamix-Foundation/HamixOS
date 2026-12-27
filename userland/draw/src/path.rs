@@ -246,6 +246,17 @@ impl Path {
     }
 
     pub fn rasterize(&self) -> Option<Mask> {
+        self.covered(|winding| winding.min(1.0))
+    }
+
+    pub fn rasterize_even_odd(&self) -> Option<Mask> {
+        self.covered(|winding| {
+            let rest = winding - 2.0 * floor(winding / 2.0);
+            rest.min(2.0 - rest)
+        })
+    }
+
+    fn covered(&self, cover: impl Fn(f32) -> f32) -> Option<Mask> {
         let (left, top, right, bottom) = self.bounds()?;
         if !(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite()) {
             return None;
@@ -265,8 +276,8 @@ impl Path {
         let mut sum = 0.0f32;
         for a in &accumulation[..w * h] {
             sum += a;
-            let cover = if sum < 0.0 { -sum } else { sum };
-            alpha.push((cover.min(1.0) * 255.0 + 0.5) as u8);
+            let winding = if sum < 0.0 { -sum } else { sum };
+            alpha.push((cover(winding) * 255.0 + 0.5) as u8);
         }
         Some(Mask {
             x: x0 as i32,

@@ -1,0 +1,14 @@
+[package]
+name = "hxfetch"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxinflate = { path = "../../inflate" }
+hxtls = { path = "../../tls" }
+hxweb-wire = { path = "../wire" }
+
+[lints]
+workspace = true

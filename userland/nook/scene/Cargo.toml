@@ -1,0 +1,13 @@
+[package]
+name = "nook-scene"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxdraw = { path = "../../draw" }
+hxfont = { path = "../../font" }
+
+[lints]
+workspace = true

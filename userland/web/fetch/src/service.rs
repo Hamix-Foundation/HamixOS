@@ -1,0 +1,285 @@
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use hxtls::TrustStore;
+use hxweb_wire::{Destination, Failure, Origin, Reply, Request, Response, Url};
+
+use crate::USER_AGENT;
+use crate::cache::Cache;
+use crate::cookies::Jar;
+use crate::http::{Answer, exchange};
+use crate::policy::{allows_header, is_local_name, is_simple, is_token, may_read, shares_site};
+use crate::stream::{Problem, Stream, resolve};
+
+const MAX_REDIRECTS: usize = 10;
+const MAX_IDLE: usize = 6;
+const IDLE_TIME: Duration = Duration::from_secs(20);
+
+struct Idle {
+    stream: Stream,
+    since: Instant,
+}
+
+pub struct Fetcher {
+    trust: TrustStore,
+    entropy: Mutex<Box<dyn Read + Send>>,
+    jar: Mutex<Jar>,
+    cache: Mutex<Cache>,
+    idle: Mutex<HashMap<Origin, Vec<Idle>>>,
+}
+
+fn locked<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+const fn accepts(destination: Destination) -> &'static str {
+    match destination {
+        Destination::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Destination::Style => "text/css,*/*;q=0.1",
+        Destination::Image => "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5",
+        Destination::Script | Destination::Data => "*/*",
+    }
+}
+
+fn blocked(why: &str) -> Problem {
+    (Failure::Blocked, why.into())
+}
+
+struct Hop<'a> {
+    request: &'a Request,
+    page: Option<&'a Url>,
+    method: &'a str,
+    body: &'a [u8],
+}
+
+impl Fetcher {
+    pub fn new(trust: TrustStore, entropy: Box<dyn Read + Send>) -> Self {
+        Self {
+            trust,
+            entropy: Mutex::new(entropy),
+            jar: Mutex::default(),
+            cache: Mutex::default(),
+            idle: Mutex::default(),
+        }
+    }
+
+    pub fn fetch(&self, request: &Request) -> Reply {
+        Reply {
+            id: request.id,
+            outcome: self.run(request),
+        }
+    }
+
+    fn run(&self, request: &Request) -> Result<Response, Problem> {
+        let bad = || (Failure::BadUrl, request.url.clone());
+        let mut url = Url::parse(&request.url).filter(Url::is_web).ok_or_else(bad)?;
+        let page = request.page.as_deref().and_then(Url::parse).filter(Url::is_web);
+        if !is_token(&request.method) {
+            return Err(blocked("a bad method"));
+        }
+        let page_origin = page.as_ref().map(Url::origin);
+        if request.destination == Destination::Data && !is_simple(request) && page_origin != Some(url.origin()) {
+            return Err(blocked("a request to another site needs a preflight"));
+        }
+        let top = request.destination == Destination::Document;
+        let typed_plain = top && url.scheme == "http" && url.port.is_none() && !is_local_name(&url.host);
+        if typed_plain && request.method == "GET" {
+            let mut secure = url.clone();
+            secure.scheme = "https".into();
+            if let Ok(response) = self.follow(request, page.as_ref(), secure) {
+                return Ok(response);
+            }
+        }
+        if !top && page.as_ref().is_some_and(Url::is_secure) {
+            url.scheme = "https".into();
+        }
+        let response = self.follow(request, page.as_ref(), url)?;
+        let landed = Url::parse(&response.url).ok_or_else(bad)?;
+        match may_read(request, page_origin.as_ref(), &landed, &response) {
+            true => Ok(response),
+            false => Err(blocked("the other site does not allow reading")),
+        }
+    }
+
+    fn follow(&self, request: &Request, page: Option<&Url>, mut url: Url) -> Result<Response, Problem> {
+        let mut method = request.method.clone();
+        let mut body = request.body.clone();
+        for _ in 0..=MAX_REDIRECTS {
+            let hop = Hop {
+                request,
+                page,
+                method: &method,
+                body: &body,
+            };
+            let response = self.hop(&hop, &url)?;
+            let target = match response.status {
+                301 | 302 | 303 | 307 | 308 => response.header("location").and_then(|l| url.join(l)),
+                _ => None,
+            };
+            let Some(mut target) = target else {
+                return Ok(response);
+            };
+            if !target.is_web() {
+                return Err(blocked("a redirect to an unknown scheme"));
+            }
+            if url.is_secure() && !target.is_secure() {
+                target.scheme = "https".into();
+            }
+            if target.fragment.is_none() {
+                target.fragment.clone_from(&url.fragment);
+            }
+            if response.status == 303 || (matches!(response.status, 301 | 302) && method == "POST") {
+                method = "GET".into();
+                body.clear();
+            }
+            url = target;
+        }
+        Err((Failure::Redirects, url.to_string()))
+    }
+
+    fn hop(&self, hop: &Hop, url: &Url) -> Result<Response, Problem> {
+        let request = hop.request;
+        let key = {
+            let mut plain = url.clone();
+            plain.fragment = None;
+            plain.to_string()
+        };
+        let cacheable = hop.method == "GET" && request.destination != Destination::Data && request.headers.is_empty();
+        if cacheable
+            && !request.fresh
+            && let Some(mut response) = locked(&self.cache).get(&key, now())
+        {
+            response.url = url.to_string();
+            return Ok(response);
+        }
+        let own_site = request.destination == Destination::Document || shares_site(hop.page, url);
+        let bytes = self.compose(hop, url, own_site);
+        let answer = self.exchange(hop, url, &bytes)?;
+        let mut headers = answer.head.headers;
+        if own_site {
+            let mut jar = locked(&self.jar);
+            let lines = headers.iter().filter(|(name, _)| name == "set-cookie");
+            lines.for_each(|(_, line)| jar.store(url, line, now()));
+        }
+        headers.retain(|(name, _)| name != "set-cookie" && name != "set-cookie2");
+        let response = Response {
+            status: answer.head.status,
+            url: url.to_string(),
+            headers,
+            body: answer.body,
+        };
+        if cacheable {
+            locked(&self.cache).put(&key, &response, now());
+        }
+        Ok(response)
+    }
+
+    fn compose(&self, hop: &Hop, url: &Url, own_site: bool) -> Vec<u8> {
+        let request = hop.request;
+        let mut head = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: {}\r\n\
+             Accept-Language: en-US,en;q=0.8\r\nAccept-Encoding: gzip\r\nConnection: keep-alive\r\n",
+            hop.method,
+            url.target(),
+            url.authority(),
+            accepts(request.destination),
+        );
+        let mut field = |name: &str, value: &str| {
+            head.push_str(name);
+            head.push_str(": ");
+            head.push_str(value);
+            head.push_str("\r\n");
+        };
+        if let Some(page) = hop.page {
+            let referrer = match page.origin() == url.origin() {
+                true => format!("{}{}", page.origin(), page.target()),
+                false => format!("{}/", page.origin()),
+            };
+            if page.is_secure() <= url.is_secure() {
+                field("Referer", &referrer);
+            }
+            if request.destination == Destination::Data || hop.method != "GET" {
+                field("Origin", &page.origin().to_string());
+            }
+        }
+        if request.destination == Destination::Document {
+            field("Upgrade-Insecure-Requests", "1");
+        }
+        if own_site && let Some(cookies) = locked(&self.jar).header(url, now()) {
+            field("Cookie", &cookies);
+        }
+        for (name, value) in &request.headers {
+            if allows_header(name, value) && (!name.eq_ignore_ascii_case("content-type") || !hop.body.is_empty()) {
+                field(name, value);
+            }
+        }
+        if !hop.body.is_empty() || hop.method == "POST" {
+            field("Content-Length", &hop.body.len().to_string());
+        }
+        head.push_str("\r\n");
+        let mut bytes = head.into_bytes();
+        bytes.extend_from_slice(hop.body);
+        bytes
+    }
+
+    fn exchange(&self, hop: &Hop, url: &Url, bytes: &[u8]) -> Result<Answer, Problem> {
+        let origin = url.origin();
+        let without_body = hop.method == "HEAD";
+        while let Some(mut stream) = self.take_idle(&origin) {
+            match exchange(&mut stream, bytes, without_body) {
+                Ok(answer) => {
+                    self.keep(origin, stream, answer.reusable);
+                    return Ok(answer);
+                }
+                Err(broken) if broken.before_answer && hop.method == "GET" => {}
+                Err(broken) => return Err(broken.problem),
+            }
+        }
+        let sub_resource = hop.request.destination != Destination::Document;
+        let public_page = hop.page.is_some_and(|page| !is_local_name(&page.host));
+        let addresses = resolve(url, sub_resource && public_page)?;
+        let mut stream = Stream::connect(url, &addresses, &self.trust, self.random()?, now())?;
+        let answer = exchange(&mut stream, bytes, without_body).map_err(|broken| broken.problem)?;
+        self.keep(origin, stream, answer.reusable);
+        Ok(answer)
+    }
+
+    fn random(&self) -> Result<[u8; 96], Problem> {
+        let mut bytes = [0u8; 96];
+        locked(&self.entropy)
+            .read_exact(&mut bytes)
+            .map_err(|e| (Failure::Unreachable, e.to_string()))?;
+        Ok(bytes)
+    }
+
+    fn take_idle(&self, origin: &Origin) -> Option<Stream> {
+        let mut idle = locked(&self.idle);
+        let streams = idle.get_mut(origin)?;
+        streams.retain(|i| i.since.elapsed() < IDLE_TIME);
+        streams.pop().map(|i| i.stream)
+    }
+
+    fn keep(&self, origin: Origin, stream: Stream, reusable: bool) {
+        if !reusable {
+            return;
+        }
+        let mut idle = locked(&self.idle);
+        idle.retain(|_, streams| {
+            streams.retain(|i| i.since.elapsed() < IDLE_TIME);
+            !streams.is_empty()
+        });
+        let streams = idle.entry(origin).or_default();
+        if streams.len() < MAX_IDLE {
+            streams.push(Idle {
+                stream,
+                since: Instant::now(),
+            });
+        }
+    }
+}

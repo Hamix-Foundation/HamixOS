@@ -1,0 +1,209 @@
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
+
+use crate::ast::Binary;
+use crate::heap::Key;
+use crate::value::{Obj, Shared, Value};
+
+pub type Target = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    Method,
+    Getter,
+    Setter,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Const(u32),
+    Int(i32),
+    Undefined,
+    Null,
+    True,
+    False,
+    Hole,
+    This,
+    StrictThis,
+    NewTarget,
+    Callee,
+    Pop,
+    Dup,
+    Dup2,
+    Swap,
+    Pick(u32),
+    GetLocal(u32),
+    GetLocals(u16, u16),
+    StepLocal(u16, i16),
+    SetLocal(u32),
+    PopLocal(u32),
+    GetCell(u32),
+    SetCell(u32),
+    InitCell(u32),
+    NewCell(u32),
+    BoxLocal(u32),
+    CopyCell(u32),
+    GetUp(u32),
+    SetUp(u32),
+    GetGlobal(u32),
+    SetGlobal(u32),
+    TypeofGlobal(u32),
+    DeclareVar(u32),
+    DeclareLexical(u32),
+    InitLexical(u32),
+    ConstAssign(u32),
+    GetField(u32),
+    GetMethod(u32),
+    SetField(u32),
+    GetIndex,
+    GetIndexMethod,
+    SetIndex,
+    GetSuper,
+    SetSuper,
+    Delete,
+    DefineField(u32),
+    DefineComputed,
+    DefineAccessor(MemberKind),
+    SpreadObject,
+    NewObject,
+    NewArray(u32),
+    Append,
+    AppendHole,
+    AppendSpread,
+    RestObject(u32),
+    RestArguments(u32),
+    Arguments,
+    Binary(Binary),
+    BinaryInt(Binary, i16),
+    Negate,
+    ToNumber,
+    ToNumeric,
+    Not,
+    BitNot,
+    Typeof,
+    Increment(i32),
+    Jump(Target),
+    JumpIfFalse(Target),
+    JumpUnless(Binary, Target),
+    JumpIfTrue(Target),
+    JumpIfFalseKeep(Target),
+    JumpIfTrueKeep(Target),
+    JumpIfPresentKeep(Target),
+    JumpIfNullish(Target),
+    JumpIfCalleeNullish(Target),
+    JumpIfDefined(Target),
+    Call(u32),
+    CallSpread,
+    New(u32),
+    NewSpread,
+    SuperCall(u32),
+    SuperSpread,
+    SuperForward,
+    Closure(u32),
+    MakeClass(bool),
+    ClassMember(MemberKind, bool),
+    ClassField(bool),
+    ClassBlock,
+    ToKey,
+    TemplateObject(u32),
+    Regex(u32),
+    Join(u32),
+    Iterate,
+    IterateAsync,
+    IterNext(u32, Target),
+    IterResult(Target),
+    IterCallNext(u32),
+    IterTake(u32),
+    IterRest(u32),
+    IterClose(u32),
+    ForInKeys,
+    PushTry(Target),
+    PushFinally(Target),
+    PopTry,
+    Throw,
+    Return,
+    Yield,
+    YieldAll,
+    Await,
+    CheckObject,
+    PrivateIn(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Capture {
+    pub is_local: bool,
+    pub index: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cache {
+    pub shape: u32,
+    pub holder: u32,
+    pub slot: u32,
+    pub epoch: u32,
+}
+
+pub const NO_SHAPE: u32 = u32::MAX;
+pub const OWN_HOLDER: u32 = u32::MAX;
+
+pub struct TemplateParts {
+    pub cooked: Vec<Value>,
+    pub raw: Vec<Value>,
+}
+
+pub struct Proto {
+    pub name: Rc<str>,
+    pub code: Vec<Op>,
+    pub constants: Vec<Value>,
+    pub names: Vec<Key>,
+    pub caches: OnceCell<Box<[Cell<Cache>]>>,
+    pub functions: Vec<Rc<Proto>>,
+    pub templates: Vec<TemplateParts>,
+    pub template_objects: Vec<Cell<Option<Obj>>>,
+    pub regexes: Vec<(Rc<str>, Rc<str>)>,
+    pub captures: Vec<Capture>,
+    pub params: u32,
+    pub length: u32,
+    pub locals: u32,
+    pub keeps_arguments: bool,
+    pub is_arrow: bool,
+    pub is_async: bool,
+    pub is_generator: bool,
+    pub is_constructor: bool,
+    pub is_class: bool,
+    pub is_derived: bool,
+    pub source: Rc<str>,
+    pub text: (u32, u32),
+    pub places: Vec<(u32, u32)>,
+}
+
+impl Proto {
+    pub fn cache(&self, name: u32) -> Option<&Cell<Cache>> {
+        let fresh = || {
+            Cell::new(Cache {
+                shape: NO_SHAPE,
+                ..Cache::default()
+            })
+        };
+        let caches = self.caches.get_or_init(|| self.names.iter().map(|_| fresh()).collect());
+        caches.get(name as usize)
+    }
+
+    pub fn shrink(&mut self) {
+        self.code.shrink_to_fit();
+        self.constants.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.functions.shrink_to_fit();
+        self.captures.shrink_to_fit();
+        self.places.shrink_to_fit();
+    }
+}
+
+pub struct Closure {
+    pub proto: Rc<Proto>,
+    pub cells: Rc<[Shared]>,
+    pub this: Value,
+    pub home: Option<Obj>,
+    pub fields: Vec<(Value, Value)>,
+    pub is_ready: bool,
+}

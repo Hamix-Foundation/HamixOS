@@ -1,5 +1,6 @@
 mod abi;
 mod board;
+mod browser;
 mod builder;
 mod clean;
 mod cpio;
@@ -449,6 +450,7 @@ struct Options {
     desktop: bool,
     graphics: bool,
     commands: Vec<String>,
+    pages: Vec<String>,
     extra: Vec<String>,
 }
 
@@ -1540,6 +1542,22 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "hxregex",
                 "-p",
                 "hxwayland-wire",
+                "-p",
+                "hxtls",
+                "-p",
+                "hxinflate",
+                "-p",
+                "hximage",
+                "-p",
+                "nook-scene",
+                "-p",
+                "hxweb-wire",
+                "-p",
+                "hxfetch",
+                "-p",
+                "hxweb",
+                "-p",
+                "hxjs",
                 "--tests",
                 "--",
                 "-D",
@@ -1596,6 +1614,22 @@ fn check(arches: &[Arch], profile: &Profile) -> Result<(), String> {
                 "hxregex",
                 "-p",
                 "hxwayland-wire",
+                "-p",
+                "hxtls",
+                "-p",
+                "hxinflate",
+                "-p",
+                "hximage",
+                "-p",
+                "nook-scene",
+                "-p",
+                "hxweb-wire",
+                "-p",
+                "hxfetch",
+                "-p",
+                "hxweb",
+                "-p",
+                "hxjs",
             ])
             .env("RUSTC_BOOTSTRAP", "1"),
     )?;
@@ -1719,6 +1753,7 @@ fn usage() -> ExitCode {
          --built                           publish: copy the repository that is already built, as it is\n  \
          --dry-run                         publish: only show what would be copied\n  \
          --prune                           publish: remove archives the new lists do not name\n  \
+         --browse <url>                    with system: only open this page in nook-browser (repeatable)\n  \
          -- <args>                         extra QEMU arguments"
     );
     ExitCode::FAILURE
@@ -1766,6 +1801,7 @@ fn main() -> ExitCode {
         desktop: false,
         graphics: false,
         commands: Vec::new(),
+        pages: Vec::new(),
         extra: Vec::new(),
     };
     let mut boot_given = false;
@@ -1840,6 +1876,10 @@ fn main() -> ExitCode {
                 Some(c) => opts.commands.push(c),
                 None => return usage(),
             },
+            "--browse" => match args.next() {
+                Some(page) => opts.pages.push(page),
+                None => return usage(),
+            },
             "--tcg" => tcg = true,
             "--update" => update = true,
             "--chainload" => opts.chainload = true,
@@ -1887,6 +1927,7 @@ fn main() -> ExitCode {
                 extra: Vec::new(),
                 memory: opts.memory.clone(),
                 commands: opts.commands.clone(),
+                pages: opts.pages.clone(),
                 ..opts.clone()
             };
             build(&o, o.boot == Boot::Bios)
@@ -1913,6 +1954,7 @@ fn main() -> ExitCode {
                 desktop: system && !nographic,
                 graphics: !nographic,
                 commands: opts.commands.clone(),
+                pages: opts.pages.clone(),
                 extra: opts.extra.clone(),
                 memory: opts.memory.clone(),
                 kvm: opts.kvm || (!tcg && opts.arch == Arch::X86_64 && kvm_usable()),
@@ -1948,6 +1990,7 @@ fn main() -> ExitCode {
                     .to_string(),
                 system: true,
                 commands: opts.commands.clone(),
+                pages: opts.pages.clone(),
                 extra: opts.extra.clone(),
                 memory: match (opts.memory.as_str(), opts.ports) {
                     ("", true) => SYSTEM_MEMORY_WITH_PORTS.to_string(),
@@ -1977,6 +2020,7 @@ fn main() -> ExitCode {
                 system: true,
                 desktop: true,
                 commands: Vec::new(),
+                pages: Vec::new(),
                 extra: Vec::new(),
                 memory: String::new(),
                 ..opts.clone()
@@ -1997,6 +2041,7 @@ fn main() -> ExitCode {
                 profile: opts.profile.clone(),
                 cmdline: format!("{} panic_test", opts.cmdline).trim().to_string(),
                 commands: opts.commands.clone(),
+                pages: opts.pages.clone(),
                 extra: opts.extra.clone(),
                 memory: opts.memory.clone(),
                 ..opts.clone()
@@ -2020,6 +2065,7 @@ fn main() -> ExitCode {
                     .trim()
                     .to_string(),
                 commands: opts.commands.clone(),
+                pages: opts.pages.clone(),
                 extra: opts.extra.clone(),
                 memory: opts.memory.clone(),
                 ..opts.clone()
@@ -2082,6 +2128,7 @@ fn main() -> ExitCode {
                         profile: opts.profile.clone(),
                         cmdline: with_selftest_root(&format!("{} {extra}", opts.cmdline)),
                         commands: opts.commands.clone(),
+                        pages: opts.pages.clone(),
                         extra: opts.extra.clone(),
                         memory: opts.memory.clone(),
                         ..opts.clone()
@@ -2115,6 +2162,7 @@ fn main() -> ExitCode {
                         profile: opts.profile.clone(),
                         cmdline: format!("{} {}", opts.cmdline, suite.cmdline).trim().to_string(),
                         commands: opts.commands.clone(),
+                        pages: opts.pages.clone(),
                         extra: opts.extra.clone(),
                         memory: opts.memory.clone(),
                         ..opts.clone()

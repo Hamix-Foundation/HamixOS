@@ -1,0 +1,185 @@
+use hxsign::{sha256, sha384, sha512};
+use hxweb_wire::Url;
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+#[derive(Clone, Debug, Default)]
+pub struct Policy {
+    lists: Vec<Rules>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Rules {
+    script: Option<Vec<String>>,
+    connect: Option<Vec<String>>,
+}
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for part in bytes.chunks(3) {
+        let word = part
+            .iter()
+            .chain([0u8; 2].iter())
+            .take(3)
+            .fold(0u32, |w, b| w << 8 | u32::from(*b));
+        for i in 0..4 {
+            let digit = BASE64[(word >> (18 - 6 * i) & 63) as usize];
+            out.push(if i > part.len() { '=' } else { char::from(digit) });
+        }
+    }
+    out
+}
+
+fn host_fits(source: &str, url: &Url, own: &Url) -> bool {
+    let (scheme, rest) = source.split_once("://").map_or((None, source), |(s, r)| (Some(s), r));
+    let (place, path) = rest.split_once('/').map_or((rest, ""), |(p, path)| (p, path));
+    let (host, port) = place.rsplit_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+    let upgrades = |wanted: &str| wanted == url.scheme || wanted == "http" && url.scheme == "https";
+    let scheme_fits = scheme.map_or_else(|| upgrades(&own.scheme), upgrades);
+    let host_fits = match host.strip_prefix("*.") {
+        Some(suffix) => url.host.strip_suffix(suffix).is_some_and(|rest| rest.ends_with('.')),
+        None => host == "*" || host.eq_ignore_ascii_case(&url.host),
+    };
+    let port_fits = match port {
+        None => url.port.is_none(),
+        Some(port) => port == "*" || port == url.effective_port().to_string(),
+    };
+    let here = url.path.trim_start_matches('/');
+    let path_fits = path.is_empty()
+        || if path.ends_with('/') {
+            here.starts_with(path)
+        } else {
+            here == path
+        };
+    scheme_fits && host_fits && port_fits && path_fits
+}
+
+fn allows(list: &[String], url: &Url, own: &Url) -> bool {
+    list.iter().any(|source| match source.as_str() {
+        "'self'" => url.origin() == own.origin(),
+        "*" => url.is_web(),
+        source if source.starts_with('\'') => false,
+        source => match source.strip_suffix(':') {
+            Some(scheme) => scheme == url.scheme,
+            None => host_fits(source, url, own),
+        },
+    })
+}
+
+fn has(list: &[String], word: &str) -> bool {
+    list.iter().any(|s| s == word)
+}
+
+fn has_nonce(list: &[String], nonce: Option<&str>) -> bool {
+    nonce.is_some_and(|n| !n.is_empty() && has(list, &format!("'nonce-{n}'")))
+}
+
+impl Policy {
+    pub fn add(&mut self, text: &str) {
+        for policy in text.split(',') {
+            let mut rules = Rules::default();
+            let mut default = None;
+            for directive in policy.split(';') {
+                let mut words = directive.split_ascii_whitespace();
+                let Some(name) = words.next().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                let list = words.map(|w| {
+                    if w.starts_with('\'') {
+                        w.into()
+                    } else {
+                        w.to_ascii_lowercase()
+                    }
+                });
+                let slot = match name.as_str() {
+                    "default-src" => &mut default,
+                    "script-src" | "script-src-elem" => &mut rules.script,
+                    "connect-src" => &mut rules.connect,
+                    _ => continue,
+                };
+                if slot.is_none() {
+                    *slot = Some(list.collect());
+                }
+            }
+            rules.script = rules.script.or(default.clone());
+            rules.connect = rules.connect.or(default);
+            self.lists.push(rules);
+        }
+    }
+
+    pub fn allows_script(&self, url: &Url, own: &Url, nonce: Option<&str>, by_script: bool) -> bool {
+        self.lists.iter().filter_map(|r| r.script.as_ref()).all(|list| {
+            let is_strict = has(list, "'strict-dynamic'");
+            has_nonce(list, nonce) || is_strict && by_script || !is_strict && allows(list, url, own)
+        })
+    }
+
+    pub fn allows_inline(&self, text: &str, nonce: Option<&str>) -> bool {
+        self.lists.iter().filter_map(|r| r.script.as_ref()).all(|list| {
+            let is_keyed = |s: &String| s.starts_with("'nonce-") || s.starts_with("'sha");
+            let is_open = has(list, "'unsafe-inline'") && !list.iter().any(is_keyed);
+            is_open || has_nonce(list, nonce) || list.iter().any(|s| is_hash_of(s, text))
+        })
+    }
+
+    pub fn allows_handlers(&self) -> bool {
+        self.allows_inline("", None)
+    }
+
+    pub fn allows_eval(&self) -> bool {
+        let lists = self.lists.iter().filter_map(|r| r.script.as_ref());
+        lists.into_iter().all(|list| has(list, "'unsafe-eval'"))
+    }
+
+    pub fn allows_connection(&self, url: &Url, own: &Url) -> bool {
+        self.lists
+            .iter()
+            .filter_map(|r| r.connect.as_ref())
+            .all(|list| allows(list, url, own))
+    }
+}
+
+fn is_hash_of(source: &str, text: &str) -> bool {
+    let Some((kind, wanted)) = source.trim_matches('\'').split_once('-') else {
+        return false;
+    };
+    let digest = match kind {
+        "sha256" => sha256(text.as_bytes()).to_vec(),
+        "sha384" => sha384(text.as_bytes()).to_vec(),
+        "sha512" => sha512(text.as_bytes()).to_vec(),
+        _ => return false,
+    };
+    to_base64(&digest) == wanted.replace('-', "+").replace('_', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(text: &str) -> Policy {
+        let mut policy = Policy::default();
+        policy.add(text);
+        policy
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("a url")
+    }
+
+    #[test]
+    fn scripts_need_permission() {
+        let own = url("https://a.example/page");
+        let strict = policy("default-src 'none'; script-src 'self' https://*.cdn.example/js/ 'nonce-abc'");
+        assert!(strict.allows_script(&url("https://a.example/x.js"), &own, None, false));
+        assert!(strict.allows_script(&url("https://b.cdn.example/js/x.js"), &own, None, false));
+        assert!(!strict.allows_script(&url("https://b.cdn.example/other.js"), &own, None, false));
+        assert!(!strict.allows_script(&url("https://evil.example/x.js"), &own, None, false));
+        assert!(strict.allows_script(&url("https://evil.example/x.js"), &own, Some("abc"), false));
+        assert!(!strict.allows_inline("alert(1)", None) && strict.allows_inline("alert(1)", Some("abc")));
+        assert!(!strict.allows_eval() && !strict.allows_connection(&url("https://a.example/"), &own));
+        let hashed = policy("script-src 'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='");
+        assert!(hashed.allows_inline("alert(1)", None) && !hashed.allows_inline("alert(2)", None));
+        let open = Policy::default();
+        assert!(open.allows_inline("x", None) && open.allows_eval() && open.allows_handlers());
+    }
+}

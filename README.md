@@ -206,7 +206,7 @@ The detailed documentation is currently in Ukrainian.
   [hxvfs](docs/userland/HXVFS.md), [hxfs](docs/userland/HXFS.md), [hxdev](docs/userland/HXDEV.md)
 - **Programs:** [hxlibc](docs/userland/HXLIBC.md), [shell and utilities](docs/userland/HXSH.md),
   [users and login](docs/userland/HXAUTH.md), [hxtop](docs/userland/HXTOP.md)
-- **Desktop:** [Nook](docs/userland/NOOK.md), [Wayland server](docs/userland/HXWAYLAND.md),
+- **Desktop:** [Nook](docs/userland/NOOK.md), [web browser](docs/userland/BROWSER.md), [Wayland server](docs/userland/HXWAYLAND.md),
   [ports](docs/userland/PORTS.md)
 
 Working on the code? Start with the project rules in [AGENTS.md](AGENTS.md).

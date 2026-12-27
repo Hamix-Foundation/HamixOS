@@ -1,0 +1,21 @@
+[package]
+name = "hxweb"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hximage = { path = "../../image" }
+hxdraw = { path = "../../draw" }
+hxjs = { path = "../../js" }
+hxsign = { path = "../../sign" }
+hxweb-wire = { path = "../wire" }
+nook-scene = { path = "../../nook/scene" }
+
+[dev-dependencies]
+hxfetch = { path = "../fetch" }
+hxtls = { path = "../../tls" }
+
+[lints]
+workspace = true

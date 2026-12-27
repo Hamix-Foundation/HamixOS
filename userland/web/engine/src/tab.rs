@@ -1,0 +1,1081 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use hxjs::Value;
+use hxweb_wire::{Command, Destination, Failure, Key, Modifiers, Pointer, Reply, Report, Request, Url};
+
+use crate::controls::{self, ControlKind};
+use crate::css::{ElementState, Medium};
+use crate::dom::{NodeId, ROOT};
+use crate::edit::{self, Edited};
+use crate::forms::submission;
+use crate::layout::Fonts;
+use crate::page::{Page, Storage, next_request};
+use crate::paint::Focus;
+use crate::script::Effect;
+
+const STYLE_PATIENCE: Duration = Duration::from_secs(4);
+const FIRST_PAUSE: Duration = Duration::from_millis(12);
+const FRAME: Duration = Duration::from_millis(16);
+const LOADING_PAUSE: Duration = Duration::from_millis(120);
+const MAX_REFRESH: f32 = 3600.0;
+const MAX_TEXT: usize = 1 << 20;
+const START_SCHEME: &str = "about";
+const START_PAGE: &str = include_str!("data/start.html");
+
+struct Navigation {
+    id: u32,
+    url: Url,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Work {
+    Nothing,
+    Paint,
+    Layout,
+}
+
+pub struct Tab {
+    fonts: &'static Fonts,
+    medium: Medium,
+    page: Option<Page>,
+    navigation: Option<Navigation>,
+    refresh: Option<(Instant, Url)>,
+    reports: Vec<Report>,
+    requests: Vec<Request>,
+    top: i32,
+    offsets: HashMap<u32, i32>,
+    pointer: Option<(i32, i32)>,
+    work: Work,
+    due: Instant,
+    committed: Instant,
+    loading: bool,
+    shown: bool,
+    link: Option<String>,
+    over_text: bool,
+    storage: Storage,
+    rest: Instant,
+    title: String,
+    typed: Option<(NodeId, String)>,
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+fn explain(failure: Failure) -> &'static str {
+    match failure {
+        Failure::BadUrl => "This address is not valid.",
+        Failure::Blocked => "The request was blocked for safety.",
+        Failure::NoSuchHost => "This site cannot be found. Check the address and the network.",
+        Failure::Unreachable => "The site does not answer.",
+        Failure::Insecure => "The connection is not secure: the identity of the site could not be confirmed.",
+        Failure::BadReply => "The site sent an answer that cannot be understood.",
+        Failure::TooLarge => "The answer is too large.",
+        Failure::Redirects => "The site redirects too many times.",
+    }
+}
+
+fn failure_page(url: &str, failure: Failure, detail: &str) -> String {
+    format!(
+        "<!DOCTYPE html><title>Page not opened</title><style>body{{font-family:sans-serif;max-width:34rem;\
+         margin:15vh auto;color:#333;background:#f7f7f7}}h1{{font-size:1.4rem}}small{{color:#777}}</style>\
+         <h1>Page not opened</h1><p>{}<p><b>{}</b><p><small>{}</small>",
+        explain(failure),
+        escaped(url),
+        escaped(detail)
+    )
+}
+
+fn searchable(mut url: Url) -> Url {
+    let is_search = matches!(url.host.as_str(), "duckduckgo.com" | "www.duckduckgo.com")
+        && matches!(url.path.as_str(), "/" | "")
+        && url
+            .query
+            .as_ref()
+            .is_some_and(|q| q.split('&').any(|p| p.starts_with("q=")));
+    if is_search {
+        url.host = "html.duckduckgo.com".into();
+        url.path = "/html/".into();
+    }
+    url
+}
+
+impl Tab {
+    pub fn new(fonts: &'static Fonts, now: Instant) -> Self {
+        Self {
+            fonts,
+            medium: Medium {
+                width: 1024.0,
+                height: 700.0,
+                dark: false,
+            },
+            page: None,
+            navigation: None,
+            refresh: None,
+            reports: Vec::new(),
+            requests: Vec::new(),
+            top: 0,
+            offsets: HashMap::new(),
+            pointer: None,
+            work: Work::Nothing,
+            due: now,
+            committed: now,
+            loading: false,
+            shown: false,
+            link: None,
+            over_text: false,
+            storage: Storage::default(),
+            rest: now,
+            title: String::new(),
+            typed: None,
+        }
+    }
+
+    pub fn page(&self) -> Option<&Page> {
+        self.page.as_ref()
+    }
+
+    pub fn take_reports(&mut self) -> Vec<Report> {
+        std::mem::take(&mut self.reports)
+    }
+
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        if let Some(page) = &mut self.page {
+            self.requests.extend(page.take_requests());
+        }
+        std::mem::take(&mut self.requests)
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        let work = (self.work != Work::Nothing).then_some(self.due);
+        let refresh = self.refresh.as_ref().map(|r| r.0);
+        let script = self.page.as_ref().and_then(Page::script_deadline);
+        work.into_iter().chain(refresh).chain(script).min()
+    }
+
+    fn need(&mut self, work: Work, at: Instant) {
+        self.due = if self.work == Work::Nothing {
+            at
+        } else {
+            self.due.min(at)
+        };
+        self.work = self.work.max(work);
+    }
+
+    pub fn advance(&mut self, now: Instant) {
+        if self.refresh.as_ref().is_some_and(|r| r.0 <= now)
+            && let Some((_, url)) = self.refresh.take()
+        {
+            self.open(url, false);
+        }
+        if let Some(page) = self
+            .page
+            .as_mut()
+            .filter(|p| p.script_deadline().is_some_and(|d| d <= now))
+        {
+            page.run_scripts(now);
+            self.absorb();
+        }
+        let now = now.max(Instant::now());
+        if self.work != Work::Nothing && self.due <= now {
+            self.present(now);
+        }
+    }
+
+    fn absorb(&mut self) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let effects = page
+            .web
+            .as_mut()
+            .map(|w| std::mem::take(&mut w.effects))
+            .unwrap_or_default();
+        if page.is_stale() && page.web.is_some() {
+            let title = page.title();
+            if title != self.title {
+                self.title.clone_from(&title);
+                self.reports.push(Report::Title(title));
+            }
+            self.need(Work::Layout, (Instant::now() + FRAME).max(self.rest));
+        }
+        for effect in effects {
+            self.obey(effect);
+        }
+        self.settle_loading();
+    }
+
+    fn obey(&mut self, effect: Effect) {
+        match effect {
+            Effect::Navigate(url) => self.navigate(url, false),
+            Effect::Reload => {
+                if let Some(url) = self.page.as_ref().map(|p| p.url.clone()) {
+                    self.open(url, true);
+                }
+            }
+            Effect::Address(url, true) => self.reports.push(Report::Committed {
+                url: url.to_string(),
+                same_document: true,
+            }),
+            Effect::Address(url, false) => self.reports.push(Report::Renamed(url.to_string())),
+            Effect::Scroll(top) => {
+                self.top = top as i32;
+                self.reports.push(Report::ScrollTo(self.top));
+            }
+            Effect::Focus(node) => {
+                let page = self.page.as_ref();
+                let node = node.filter(|n| page.is_some_and(|p| p.is_control(*n) == Some(*n)));
+                if self.page.as_ref().is_some_and(|p| p.focus.map(|f| f.node) != node) {
+                    self.focus(node, usize::MAX >> 1);
+                }
+            }
+            Effect::Submit(form, button) => self.send_form(form, button),
+            Effect::Activate(node) => self.perform(node, Modifiers::default()),
+            Effect::OpenTab(url) => self.reports.push(Report::OpenTab(url.to_string())),
+            Effect::Log(text) => self.reports.push(Report::Log(text)),
+        }
+    }
+
+    fn fire(&mut self, node: Option<NodeId>, kind: &str, details: &[(&str, Value)]) -> bool {
+        let Some(page) = self.page.as_mut().filter(|p| p.machine.is_some()) else {
+            return true;
+        };
+        let allowed = page.fire(node, kind, details);
+        self.absorb();
+        allowed
+    }
+
+    fn fire_heard(&mut self, node: Option<NodeId>, kind: &str, details: &[(&str, Value)]) -> bool {
+        let is_heard = self.page.as_ref().is_some_and(|p| p.listens(kind));
+        !is_heard || self.fire(node, kind, details)
+    }
+
+    fn mouse(&self, (x, y): (i32, i32), modifiers: Modifiers) -> [(&'static str, Value); 8] {
+        let (x, y, top) = (f64::from(x), f64::from(y), f64::from(self.top));
+        [
+            ("clientX", x.into()),
+            ("clientY", y.into()),
+            ("pageX", x.into()),
+            ("pageY", (y + top).into()),
+            ("ctrlKey", modifiers.control.into()),
+            ("shiftKey", modifiers.shift.into()),
+            ("altKey", modifiers.alt.into()),
+            ("detail", 1.0.into()),
+        ]
+    }
+
+    fn present(&mut self, now: Instant) {
+        let Some(page) = &mut self.page else {
+            self.work = Work::Nothing;
+            return;
+        };
+        let patience = self.committed + STYLE_PATIENCE;
+        if page.is_waiting_for_styles() && now < patience && !self.shown {
+            self.due = patience;
+            return;
+        }
+        match self.work {
+            Work::Layout => page.update(),
+            _ => page.repaint(),
+        }
+        self.work = Work::Nothing;
+        let shown = page.show();
+        for (image, bitmap) in shown.bitmaps {
+            self.reports.push(Report::Bitmap {
+                image,
+                width: bitmap.width,
+                height: bitmap.height,
+                opaque: bitmap.is_opaque(),
+                pixels: bitmap.pixels,
+            });
+        }
+        self.reports.push(Report::Scene(shown.scene));
+        self.reports.extend(shown.forget.into_iter().map(Report::Forget));
+        if !self.shown {
+            self.shown = true;
+            let place = self.page.as_ref().and_then(|p| p.anchor(p.url.fragment.as_deref()?));
+            self.reports.extend(place.map(|y| Report::ScrollTo(y as i32)));
+        }
+        self.settle_loading();
+        let cost = now.elapsed();
+        self.rest = Instant::now() + cost;
+        self.due = self.rest;
+    }
+
+    fn settle_loading(&mut self) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        if !self.loading || self.navigation.is_some() {
+            return;
+        }
+        self.reports.push(Report::Progress {
+            done: page.done,
+            total: page.total,
+        });
+        if !page.is_loading() && self.work == Work::Nothing && self.shown {
+            self.loading = false;
+            self.reports.push(Report::Finished);
+        }
+    }
+
+    pub fn open(&mut self, url: Url, fresh: bool) {
+        self.request(url, fresh, |_| {});
+    }
+
+    fn request(&mut self, url: Url, fresh: bool, adjust: impl FnOnce(&mut Request)) {
+        let url = searchable(url);
+        if url.scheme == START_SCHEME {
+            return self.commit(Page::new(url, START_PAGE, self.medium, self.fonts, false));
+        }
+        if !url.is_web() {
+            return self.fail(
+                &url.to_string(),
+                Failure::BadUrl,
+                "Only http and https pages can be opened",
+            );
+        }
+        let from = self.page.as_ref().map(|p| p.url.to_string());
+        let mut request = Request::get(next_request(), Destination::Document, url.to_string(), from);
+        request.fresh = fresh;
+        adjust(&mut request);
+        self.refresh = None;
+        self.loading = true;
+        self.reports.push(Report::Started(url.to_string()));
+        self.navigation = Some(Navigation { id: request.id, url });
+        self.requests.push(request);
+    }
+
+    fn fail(&mut self, url: &str, failure: Failure, detail: &str) {
+        let place = Url::parse(url).or_else(|| Url::parse("https://invalid/"));
+        if let Some(place) = place {
+            let html = failure_page(url, failure, detail);
+            self.commit(Page::new(place, &html, self.medium, self.fonts, false));
+        }
+    }
+
+    fn commit(&mut self, page: Page) {
+        let now = Instant::now();
+        self.reports.push(Report::Committed {
+            url: page.url.to_string(),
+            same_document: false,
+        });
+        self.title = page.title();
+        self.typed = None;
+        self.reports.push(Report::Title(self.title.clone()));
+        self.reports.push(Report::Editing(false));
+        self.navigation = None;
+        self.top = 0;
+        self.offsets.clear();
+        self.shown = false;
+        self.loading = true;
+        self.committed = now;
+        self.refresh = refresh_of(&page).map(|(wait, url)| (now + wait, url));
+        let first = page.autofocus();
+        self.page = Some(page);
+        self.work = Work::Nothing;
+        if first.is_some() {
+            self.focus(first, usize::MAX >> 1);
+        }
+        self.need(Work::Layout, now + FIRST_PAUSE);
+        self.absorb();
+    }
+
+    pub fn reply(&mut self, reply: Reply) {
+        if let Some(navigation) = self.navigation.take_if(|n| n.id == reply.id) {
+            return self.arrived(navigation, reply);
+        }
+        let Some(page) = self.page.as_mut().filter(|p| p.owns(reply.id)) else {
+            return;
+        };
+        let was_waiting = page.is_waiting_for_styles();
+        let is_data = !page.is_content(reply.id);
+        let affects_layout = page.accept(reply);
+        if is_data {
+            return self.absorb();
+        }
+        let is_ready = was_waiting && !page.is_waiting_for_styles();
+        let is_last = !page.is_loading();
+        let now = Instant::now();
+        let work = if affects_layout { Work::Layout } else { Work::Paint };
+        let pause = if is_last || is_ready {
+            FIRST_PAUSE
+        } else {
+            LOADING_PAUSE
+        };
+        if is_ready && !self.shown {
+            self.due = now;
+        }
+        self.need(work, now + pause);
+        self.absorb();
+    }
+
+    fn arrived(&mut self, navigation: Navigation, reply: Reply) {
+        let mut response = match reply.outcome {
+            Ok(response) => response,
+            Err((failure, detail)) => return self.fail(&navigation.url.to_string(), failure, &detail),
+        };
+        if response.status == 204 {
+            self.loading = false;
+            return self.reports.push(Report::Finished);
+        }
+        if let (Some(fragment), false) = (&navigation.url.fragment, response.url.contains('#')) {
+            response.url = format!("{}#{fragment}", response.url);
+        }
+        let header = response.header("refresh").map(String::from);
+        let is_download = response
+            .header("content-disposition")
+            .is_some_and(|d| d.trim_start().starts_with("attachment"));
+        let page = match is_download {
+            true => None,
+            false => Page::from_response(&response, self.medium, self.fonts, Some(self.storage.clone())),
+        };
+        match page {
+            Some(page) => self.commit(page),
+            None => self.fail(&response.url, Failure::BadReply, "Files of this type cannot be shown"),
+        }
+        if let (Some(header), Some(page)) = (header, &self.page) {
+            let refresh = parse_refresh(&header, &page.url);
+            self.refresh = refresh
+                .map(|(wait, url)| (Instant::now() + wait, url))
+                .or(self.refresh.take());
+        }
+    }
+
+    pub fn command(&mut self, command: Command) {
+        let now = Instant::now();
+        match command {
+            Command::Open { url, fresh } => match Url::parse(&url) {
+                Some(url) => self.navigate(url, fresh),
+                None => self.fail(&url, Failure::BadUrl, ""),
+            },
+            Command::Resize { width, height, dark } => {
+                self.medium = Medium {
+                    width: width.max(1) as f32,
+                    height: height.max(1) as f32,
+                    dark,
+                };
+                if let Some(page) = &mut self.page {
+                    page.resize(self.medium);
+                    self.need(Work::Layout, now);
+                    self.fire(None, "resize", &[]);
+                }
+            }
+            Command::Pointer {
+                action,
+                x,
+                y,
+                modifiers,
+            } => self.pointer(action, (x, y), modifiers),
+            Command::Key { key, modifiers } => self.key(key, modifiers),
+            Command::Insert(text) => self.insert(&text),
+            Command::Scrolled { top, offsets } => {
+                self.top = top;
+                self.offsets = offsets.into_iter().collect();
+                if let Some(web) = self.page.as_mut().and_then(|p| p.web.as_mut()) {
+                    web.top = top as f32;
+                }
+                if let Some(place) = self.pointer {
+                    self.hover(self.find(place));
+                }
+                self.fire_heard(Some(ROOT), "scroll", &[("bubbles", true.into())]);
+            }
+            Command::Stop => {
+                self.navigation = None;
+                self.refresh = None;
+                if let Some(page) = &mut self.page {
+                    page.stop();
+                }
+                self.loading = false;
+                self.reports.push(Report::Finished);
+            }
+        }
+    }
+
+    fn navigate(&mut self, url: Url, fresh: bool) {
+        let here = self.page.as_ref().map(|p| &p.url);
+        let is_jump = !fresh && url.fragment.is_some() && here.is_some_and(|h| h.same_document(&url));
+        if !is_jump {
+            return self.open(url, fresh);
+        }
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let fragment = url.fragment.clone().unwrap_or_default();
+        self.reports.push(Report::Committed {
+            url: url.to_string(),
+            same_document: true,
+        });
+        let old = std::mem::replace(&mut page.url, url.clone()).to_string();
+        page.moved(&old, &url.to_string());
+        let target = page.document.by_id(&fragment);
+        let state = ElementState { target, ..page.state };
+        let restyles = page.hover_changes(state);
+        self.reports
+            .extend(page.anchor(&fragment).map(|y| Report::ScrollTo(y as i32)));
+        if restyles {
+            self.need(Work::Layout, Instant::now());
+        }
+        self.absorb();
+    }
+
+    fn find(&self, (x, y): (i32, i32)) -> Option<(NodeId, f32, f32)> {
+        let offsets = |id: u32| self.offsets.get(&id).copied().unwrap_or(0);
+        let page = self.page.as_ref()?;
+        page.painted.find(x as f32, y as f32, self.top, &offsets)
+    }
+
+    fn restate(&mut self, change: impl FnOnce(&mut ElementState)) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let mut state = page.state;
+        change(&mut state);
+        if page.hover_changes(state) {
+            self.need(Work::Layout, Instant::now());
+        }
+    }
+
+    fn hover(&mut self, found: Option<(NodeId, f32, f32)>) {
+        let node = found.map(|f| f.0);
+        let before = self.page.as_ref().and_then(|p| p.state.hovered);
+        if before != node {
+            self.crossed(before, node);
+        }
+        self.restate(|s| s.hovered = node);
+        let Some(page) = &self.page else {
+            return;
+        };
+        let link = node.and_then(|n| page.link_of(n)).map(|l| l.1.to_string());
+        let control = node
+            .and_then(|n| page.is_control(n))
+            .and_then(|c| page.document.element(c));
+        let text = control.is_some_and(controls::is_editable);
+        if (&link, text) != (&self.link, self.over_text) {
+            self.link.clone_from(&link);
+            self.over_text = text;
+            self.reports.push(Report::Hover { link, text });
+        }
+    }
+
+    fn crossed(&mut self, before: Option<NodeId>, node: Option<NodeId>) {
+        let details = self.mouse(self.pointer.unwrap_or_default(), Modifiers::default());
+        let lineage = |tab: &Self, node: Option<NodeId>| -> Vec<NodeId> {
+            let page = tab.page.as_ref();
+            page.zip(node)
+                .map(|(p, n)| p.document.flat_ancestors(n).collect())
+                .unwrap_or_default()
+        };
+        let (old, new) = (lineage(self, before), lineage(self, node));
+        if before.is_some() {
+            self.fire_heard(before, "mouseout", &details);
+        }
+        for left in old.iter().filter(|n| !new.contains(n)) {
+            self.fire_heard(Some(*left), "mouseleave", &details);
+        }
+        if node.is_some() {
+            self.fire_heard(node, "mouseover", &details);
+        }
+        for entered in new.iter().rev().filter(|n| !old.contains(n)) {
+            self.fire_heard(Some(*entered), "mouseenter", &details);
+        }
+    }
+
+    fn pointer(&mut self, action: Pointer, place: (i32, i32), modifiers: Modifiers) {
+        self.pointer = (action != Pointer::Leave).then_some(place);
+        let found = self.pointer.and_then(|p| self.find(p));
+        match action {
+            Pointer::Move | Pointer::Leave => {
+                self.hover(found);
+                let details = self.mouse(place, modifiers);
+                let node = found.map(|f| f.0);
+                for kind in ["pointermove", "mousemove"] {
+                    self.fire_heard(node, kind, &details);
+                }
+            }
+            Pointer::Press => {
+                let details = self.mouse(place, modifiers);
+                let node = found.map(|f| f.0);
+                self.fire_heard(node, "pointerdown", &details);
+                if self.fire_heard(node, "mousedown", &details) {
+                    self.press(found);
+                } else {
+                    self.restate(|s| s.pressed = node);
+                }
+            }
+            Pointer::Release => {
+                let details = self.mouse(place, modifiers);
+                for kind in ["pointerup", "mouseup"] {
+                    self.fire_heard(found.map(|f| f.0), kind, &details);
+                }
+                let pressed = self.page.as_ref().and_then(|p| p.state.pressed);
+                self.restate(|s| s.pressed = None);
+                if let (Some(pressed), Some((released, ..)), Some(page)) = (pressed, found, &self.page) {
+                    let common = page
+                        .document
+                        .flat_ancestors(pressed)
+                        .find(|a| page.document.flat_contains(*a, released));
+                    if let Some(node) = common {
+                        self.click(node, modifiers);
+                    }
+                }
+            }
+        }
+    }
+
+    fn press(&mut self, found: Option<(NodeId, f32, f32)>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let node = found.map(|f| f.0);
+        let popup = page.focus.filter(|f| f.popup);
+        if let Some(focus) = popup {
+            if let Some(option) = node.filter(|n| page.document.is(*n, "option")) {
+                return self.choose(focus.node, option);
+            }
+            page.focus = Some(Focus { popup: false, ..focus });
+            let is_same = node.is_some_and(|n| page.document.contains(focus.node, n));
+            self.need(Work::Paint, Instant::now());
+            if is_same {
+                return;
+            }
+        }
+        self.restate(|s| s.pressed = node);
+        let Some(page) = &self.page else {
+            return;
+        };
+        let control = node.and_then(|n| page.is_control(n));
+        let control = control.filter(|c| !page.document.element(*c).is_some_and(|e| e.has("disabled")));
+        let caret = match (control, found) {
+            (Some(control), Some((_, x, y))) => page.caret_at(control, x, y),
+            _ => 0,
+        };
+        self.focus(control, caret);
+        let is_select = control.is_some_and(|c| self.kind(c) == Some(ControlKind::Select));
+        if let Some(focus) = self.page.as_mut().and_then(|p| p.focus.as_mut()).filter(|_| is_select) {
+            focus.popup = true;
+        }
+    }
+
+    fn kind(&self, node: NodeId) -> Option<ControlKind> {
+        controls::kind_of(self.page.as_ref()?.document.element(node)?)
+    }
+
+    fn focus(&mut self, node: Option<NodeId>, caret: usize) {
+        let before = self.page.as_ref().and_then(|p| p.focus).map(|f| f.node);
+        self.settle_typing(node);
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.focus = node.map(|node| Focus {
+            node,
+            caret,
+            popup: false,
+        });
+        let editing = node
+            .and_then(|n| page.document.element(n))
+            .is_some_and(controls::is_editable);
+        self.reports.push(Report::Editing(editing));
+        self.restate(|s| s.focused = node);
+        self.need(Work::Paint, Instant::now());
+        if before == node {
+            return;
+        }
+        for (node, kinds) in [(before, ["blur", "focusout"]), (node, ["focus", "focusin"])] {
+            for kind in kinds.into_iter().filter(|_| node.is_some()) {
+                self.fire(node, kind, &[]);
+            }
+        }
+    }
+
+    fn settle_typing(&mut self, next: Option<NodeId>) {
+        let Some((node, before)) = self.typed.take_if(|t| Some(t.0) != next) else {
+            return;
+        };
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| controls::value(&p.document, node) != before)
+        {
+            self.fire(Some(node), "change", &[]);
+        }
+    }
+
+    fn choose(&mut self, select: NodeId, option: NodeId) {
+        if let Some(page) = &mut self.page {
+            for other in controls::options(&page.document, select) {
+                if let Some(element) = page.document.element_mut(other) {
+                    match other == option {
+                        true => element.set("selected", ""),
+                        false => element.remove("selected"),
+                    }
+                }
+            }
+            page.focus = page.focus.map(|f| Focus { popup: false, ..f });
+            self.need(Work::Layout, Instant::now());
+            self.fire(Some(select), "input", &[]);
+            self.fire(Some(select), "change", &[]);
+        }
+    }
+
+    fn click(&mut self, node: NodeId, modifiers: Modifiers) {
+        let choice = self.page.as_ref().and_then(|p| p.is_control(node));
+        let choice = choice.filter(|c| matches!(self.kind(*c), Some(ControlKind::Check | ControlKind::Radio)));
+        let before = self.page.as_mut().zip(choice).map(|(page, node)| {
+            let element = page.document.element(node);
+            let was_checked = element.is_some_and(controls::is_checked);
+            let is_radio = element.and_then(controls::kind_of) == Some(ControlKind::Radio);
+            if element.is_some_and(|e| !e.has("disabled")) {
+                page.set_checked(node, is_radio || !was_checked);
+            }
+            (node, was_checked)
+        });
+        let details = self.mouse(self.pointer.unwrap_or_default(), modifiers);
+        let is_allowed = self.fire(Some(node), "click", &details);
+        match before {
+            Some((node, was_checked)) if !is_allowed => {
+                if let Some(page) = &mut self.page {
+                    page.set_checked(node, was_checked);
+                }
+            }
+            _ if is_allowed => self.perform(node, modifiers),
+            _ => {}
+        }
+        if choice.is_some() {
+            self.need(Work::Layout, Instant::now());
+        }
+    }
+
+    fn perform(&mut self, node: NodeId, modifiers: Modifiers) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let document = &page.document;
+        for at in document.flat_ancestors(node).collect::<Vec<_>>() {
+            let Some(element) = document.element(at) else {
+                continue;
+            };
+            if let Some(kind) = controls::kind_of(element) {
+                return if element.has("disabled") {
+                } else {
+                    self.activate(at, kind)
+                };
+            }
+            match element.tag.as_str() {
+                "a" | "area" => {
+                    let Some((anchor, url)) = page.link_of(at) else {
+                        continue;
+                    };
+                    let is_blank = document
+                        .attribute(anchor, "target")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                    return match modifiers.control || is_blank {
+                        true => self.reports.push(Report::OpenTab(url.to_string())),
+                        false => self.navigate(url, false),
+                    };
+                }
+                "label" => {
+                    let named = element
+                        .get("for")
+                        .and_then(|f| document.by_id_within(document.tree_root(at), f));
+                    let is_control = |n: &NodeId| document.element(*n).is_some_and(|e| controls::kind_of(e).is_some());
+                    let control = named
+                        .or_else(|| document.descendants(at).find(is_control))
+                        .filter(is_control);
+                    if let Some(control) = control {
+                        self.focus(Some(control), usize::MAX >> 1);
+                        if let Some(ControlKind::Check | ControlKind::Radio) = self.kind(control) {
+                            self.click(control, modifiers);
+                        }
+                    }
+                    return;
+                }
+                "summary" => {
+                    let details = document.parent(at).filter(|p| document.is(*p, "details"));
+                    if let Some(details) = details {
+                        self.toggle_details(details);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn toggle_details(&mut self, details: NodeId) {
+        if let Some(element) = self.page.as_mut().and_then(|p| p.document.element_mut(details)) {
+            match element.has("open") {
+                true => element.remove("open"),
+                false => element.set("open", ""),
+            }
+            self.need(Work::Layout, Instant::now());
+            self.fire(Some(details), "toggle", &[]);
+        }
+    }
+
+    fn activate(&mut self, node: NodeId, kind: ControlKind) {
+        match kind {
+            ControlKind::Check | ControlKind::Radio => {
+                self.need(Work::Layout, Instant::now());
+                self.fire(Some(node), "input", &[]);
+                self.fire(Some(node), "change", &[]);
+            }
+            ControlKind::Submit => {
+                let form = self.page.as_ref().and_then(|p| controls::form_of(&p.document, node));
+                if let Some(form) = form {
+                    self.submit(form, Some(node));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        if self.fire(Some(form), "submit", &[]) {
+            self.send_form(form, submitter);
+        }
+    }
+
+    fn send_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let Some(ready) = submission(&page.document, &page.resources.base, form, submitter) else {
+            return;
+        };
+        self.request(ready.url, false, |request| {
+            request.method = ready.method.into();
+            request.body = ready.body;
+            request.headers.extend(ready.kind.map(|k| ("Content-Type".into(), k)));
+        });
+    }
+
+    fn editing(&self) -> Option<(NodeId, usize, String, bool)> {
+        let page = self.page.as_ref()?;
+        let focus = page.focus?;
+        let element = page.document.element(focus.node).filter(|e| controls::is_editable(e))?;
+        let value = controls::value(&page.document, focus.node);
+        let is_area = controls::kind_of(element) == Some(ControlKind::Area);
+        Some((focus.node, focus.caret.min(value.chars().count()), value, is_area))
+    }
+
+    fn edited(&mut self, node: NodeId, change: Edited) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let before = controls::value(&page.document, node);
+        page.focus = Some(Focus {
+            node,
+            caret: change.caret,
+            popup: false,
+        });
+        let changed = before != change.text;
+        if changed && self.typed.is_none() {
+            self.typed = Some((node, before));
+        }
+        if let Some(element) = page.document.element_mut(node).filter(|_| changed) {
+            element.control.value = Some(change.text);
+        }
+        self.need(if changed { Work::Layout } else { Work::Paint }, Instant::now());
+        if changed {
+            self.fire(Some(node), "input", &[]);
+        }
+    }
+
+    fn insert(&mut self, text: &str) {
+        let Some((node, caret, value, is_area)) = self.editing() else {
+            return;
+        };
+        let text = if is_area {
+            text.replace('\r', "")
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
+        let limit = self
+            .page
+            .as_ref()
+            .and_then(|p| p.document.attribute(node, "maxlength")?.trim().parse().ok());
+        self.edited(
+            node,
+            edit::insert(&value, caret, &text, limit.unwrap_or(MAX_TEXT).min(MAX_TEXT)),
+        );
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        let target = self
+            .page
+            .as_ref()
+            .and_then(|p| p.focus.map(|f| f.node).or(p.document.body()));
+        let details = key_details(key, modifiers);
+        if self.fire(target, "keydown", &details) {
+            self.press_key(key, modifiers);
+        }
+        self.fire_heard(target, "keyup", &details);
+    }
+
+    fn press_key(&mut self, key: Key, modifiers: Modifiers) {
+        let Some(focus) = self.page.as_ref().and_then(|p| p.focus) else {
+            return;
+        };
+        let kind = self.kind(focus.node);
+        match (key, kind) {
+            (Key::Tab, _) => return self.focus_next(focus.node, modifiers.shift),
+            (Key::Escape, _) => return self.focus(None, 0),
+            (Key::Up | Key::Down, Some(ControlKind::Select)) => return self.step_select(focus.node, key == Key::Down),
+            (Key::Enter | Key::Char(' '), Some(ControlKind::Select)) => {
+                if let Some(focus) = self.page.as_mut().and_then(|p| p.focus.as_mut()) {
+                    focus.popup = !focus.popup;
+                }
+                return self.need(Work::Paint, Instant::now());
+            }
+            (
+                Key::Enter | Key::Char(' '),
+                Some(ControlKind::Submit | ControlKind::Button | ControlKind::Check | ControlKind::Radio),
+            ) => {
+                return self.click(focus.node, modifiers);
+            }
+            _ => {}
+        }
+        let Some((node, caret, value, is_area)) = self.editing() else {
+            return;
+        };
+        match key {
+            Key::Char(c) if !modifiers.control && !modifiers.alt => self.insert(c.encode_utf8(&mut [0; 4])),
+            Key::Enter if is_area => self.insert("\n"),
+            Key::Enter => {
+                self.settle_typing(None);
+                let form = self.page.as_ref().and_then(|p| controls::form_of(&p.document, node));
+                if let Some(form) = form {
+                    let button = self
+                        .page
+                        .as_ref()
+                        .and_then(|p| controls::default_button(&p.document, form));
+                    self.submit(form, button);
+                }
+            }
+            _ => {
+                if let Some(change) = edit::apply(&value, caret, key, modifiers) {
+                    self.edited(node, change);
+                }
+            }
+        }
+    }
+
+    fn step_select(&mut self, select: NodeId, forward: bool) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let popup = page.focus.is_some_and(|f| f.popup);
+        let options = controls::options(&page.document, select);
+        let chosen = controls::selected_option(&page.document, select);
+        let at = options.iter().position(|o| Some(*o) == chosen).unwrap_or(0);
+        let next = if forward { at + 1 } else { at.wrapping_sub(1) };
+        if let Some(option) = options.get(next) {
+            self.choose(select, *option);
+            if let Some(focus) = self.page.as_mut().and_then(|p| p.focus.as_mut()) {
+                focus.popup = popup;
+            }
+        }
+    }
+
+    fn focus_next(&mut self, from: NodeId, backwards: bool) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let document = &page.document;
+        let takes_focus = |n: &NodeId| {
+            document.element(*n).is_some_and(|e| {
+                let hidden = e.get("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+                controls::kind_of(e).is_some() && !hidden && !e.has("disabled")
+            }) && page.bounds(*n).is_some()
+        };
+        let all: Vec<NodeId> = document
+            .composed_descendants(ROOT)
+            .into_iter()
+            .filter(takes_focus)
+            .collect();
+        let Some(at) = all.iter().position(|n| *n == from) else {
+            return;
+        };
+        let step = if backwards { all.len() - 1 } else { 1 };
+        let next = all[(at + step) % all.len()];
+        let bounds = page.bounds(next);
+        self.focus(Some(next), usize::MAX >> 1);
+        let height = self.medium.height;
+        if let Some(b) = bounds.filter(|b| b.y < self.top as f32 || b.bottom() > self.top as f32 + height) {
+            self.reports
+                .push(Report::ScrollTo((b.y - height / 3.0).max(0.0) as i32));
+        }
+    }
+}
+
+fn key_details(key: Key, modifiers: Modifiers) -> [(&'static str, Value); 7] {
+    let (name, code): (String, u32) = match key {
+        Key::Char(' ') => (" ".into(), 32),
+        Key::Char(c) => (
+            c.into(),
+            if c.is_ascii_alphanumeric() {
+                u32::from(c.to_ascii_uppercase())
+            } else {
+                0
+            },
+        ),
+        Key::Enter => ("Enter".into(), 13),
+        Key::Tab => ("Tab".into(), 9),
+        Key::Escape => ("Escape".into(), 27),
+        Key::Backspace => ("Backspace".into(), 8),
+        Key::Delete => ("Delete".into(), 46),
+        Key::Left => ("ArrowLeft".into(), 37),
+        Key::Up => ("ArrowUp".into(), 38),
+        Key::Right => ("ArrowRight".into(), 39),
+        Key::Down => ("ArrowDown".into(), 40),
+        Key::Home => ("Home".into(), 36),
+        Key::End => ("End".into(), 35),
+        Key::PageUp => ("PageUp".into(), 33),
+        Key::PageDown => ("PageDown".into(), 34),
+    };
+    let physical = match key {
+        Key::Char(' ') => "Space".into(),
+        Key::Char(c) if c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
+        Key::Char(c) if c.is_ascii_digit() => format!("Digit{c}"),
+        _ => name.clone(),
+    };
+    [
+        ("key", name.into()),
+        ("code", physical.into()),
+        ("keyCode", f64::from(code).into()),
+        ("which", f64::from(code).into()),
+        ("ctrlKey", modifiers.control.into()),
+        ("shiftKey", modifiers.shift.into()),
+        ("altKey", modifiers.alt.into()),
+    ]
+}
+
+fn parse_refresh(text: &str, base: &Url) -> Option<(Duration, Url)> {
+    let (wait, rest) = text.split_once([';', ',']).unwrap_or((text, ""));
+    let wait = wait
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|w| (0.0..=MAX_REFRESH).contains(w))?;
+    let rest = rest.trim();
+    let is_named = rest.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("url"));
+    let target = match is_named {
+        true => rest[3..].trim_start().trim_start_matches('=').trim(),
+        false => rest,
+    };
+    let target = target.trim_matches(['"', '\'']);
+    let url = base.join(target).filter(|u| !target.is_empty() && u.is_web())?;
+    Some((Duration::from_secs_f32(wait), url))
+}
+
+fn refresh_of(page: &Page) -> Option<(Duration, Url)> {
+    let document = &page.document;
+    let is_refresh = |n: &NodeId| {
+        let kind = document.attribute(*n, "http-equiv");
+        document.is(*n, "meta") && kind.is_some_and(|k| k.eq_ignore_ascii_case("refresh"))
+    };
+    let meta = document.descendants(ROOT).find(is_refresh)?;
+    parse_refresh(document.attribute(meta, "content")?, &page.resources.base)
+}

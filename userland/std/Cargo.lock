@@ -10,6 +10,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxdraw"
+version = "0.1.0"
+dependencies = [
+ "hxfont",
+]
+
+[[package]]
+name = "hxfetch"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+ "hxtls",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "hxfont"
+version = "0.1.0"
+
+[[package]]
+name = "hximage"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+]
+
+[[package]]
+name = "hxinflate"
+version = "0.1.0"
+
+[[package]]
+name = "hxjs"
+version = "0.1.0"
+
+[[package]]
 name = "hxlibc-link"
 version = "0.1.0"
 
@@ -50,6 +85,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxtls"
+version = "0.1.0"
+dependencies = [
+ "hxsign",
+]
+
+[[package]]
 name = "hxtop"
 version = "0.1.0"
 dependencies = [
@@ -63,6 +105,46 @@ dependencies = [
  "hxposix",
  "hxregex",
  "hxsign",
+]
+
+[[package]]
+name = "hxweb"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hximage",
+ "hxjs",
+ "hxsign",
+ "hxweb-wire",
+ "nook-scene",
+]
+
+[[package]]
+name = "hxweb-wire"
+version = "0.1.0"
+dependencies = [
+ "nook-scene",
+]
+
+[[package]]
+name = "nook-scene"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxfont",
+]
+
+[[package]]
+name = "nook-web"
+version = "0.1.0"
+dependencies = [
+ "hxfetch",
+ "hxlibc-link",
+ "hxposix",
+ "hxtls",
+ "hxweb",
+ "hxweb-wire",
+ "nook-scene",
 ]
 
 [[package]]

@@ -78,7 +78,13 @@ pub const NOTEPAD: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../apps/notepad/data/nook-notepad.svg")),
 };
 
-pub const BUILTIN: [&Icon; 43] = [
+pub const BROWSER: Icon = Icon {
+    name: Cow::Borrowed("nook-browser"),
+    svg: Cow::Borrowed(include_str!("../../apps/browser/data/nook-browser.svg")),
+};
+
+pub const BUILTIN: [&Icon; 44] = [
+    &BROWSER,
     &LOGO,
     &CLOSE,
     &NEW,

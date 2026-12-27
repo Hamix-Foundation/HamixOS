@@ -1,0 +1,570 @@
+use std::rc::Rc;
+
+use super::frame::{Frame, FrameId, Kind, Marker, Replaced, Source};
+use super::numbering::numbered;
+use crate::atom::{Atom, QuickMap};
+use crate::controls;
+use crate::css::{ContentPart, Display, ListStyle, Matcher, Pseudo, Style, TextTransform};
+use crate::dom::{Content, Document, Element, NodeId};
+use crate::resources::{Resources, chosen_source};
+
+const MAX_DEPTH: usize = 500;
+const MAX_SPAN: u32 = 1000;
+const INFINITE_HEIGHT: f32 = 150.0;
+const FRAME_WIDTH: f32 = 300.0;
+
+pub type Styles = QuickMap<NodeId, Rc<Style>>;
+
+pub struct Tree {
+    pub frames: Vec<Frame>,
+    pub root: FrameId,
+    pub styles: Styles,
+}
+
+struct Builder<'a, 'm> {
+    document: &'a Document,
+    matcher: &'m mut Matcher<'a>,
+    resources: &'a Resources,
+    frames: Vec<Frame>,
+    styles: Styles,
+    counters: Vec<(Atom, i32, usize)>,
+    quotes: usize,
+    depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Caption,
+    Group,
+    Row,
+    Cell,
+    Column,
+    Other,
+}
+
+const fn part_of(display: Display) -> Part {
+    match display {
+        Display::Caption => Part::Caption,
+        Display::RowGroup | Display::HeaderGroup | Display::FooterGroup => Part::Group,
+        Display::TableRow => Part::Row,
+        Display::TableCell => Part::Cell,
+        Display::Column | Display::ColumnGroup => Part::Column,
+        _ => Part::Other,
+    }
+}
+
+fn is_private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fe0e}' | '\u{fe0f}' | '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+fn transformed(text: &str, transform: TextTransform) -> Rc<str> {
+    if !text.is_ascii() && text.contains(is_private) {
+        return transformed(&text.replace(is_private, ""), transform);
+    }
+    match transform {
+        TextTransform::None => text.into(),
+        TextTransform::Uppercase => text.to_uppercase().into(),
+        TextTransform::Lowercase => text.to_lowercase().into(),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(text.len());
+            let mut inside = false;
+            for c in text.chars() {
+                match inside {
+                    true => out.push(c),
+                    false => out.extend(c.to_uppercase()),
+                }
+                inside = c.is_alphanumeric() || (inside && matches!(c, '\'' | '’'));
+            }
+            out.into()
+        }
+    }
+}
+
+fn text_style_of(style: &Style) -> Rc<Style> {
+    let is_inline = style.display == Display::Inline;
+    let source = if is_inline { style } else { &Style::initial() };
+    Rc::new(Style {
+        vertical_align: source.vertical_align,
+        ..Style::inherit(style)
+    })
+}
+
+pub fn build<'a>(document: &'a Document, matcher: &mut Matcher<'a>, resources: &'a Resources) -> Tree {
+    let style = Rc::new(Style {
+        display: Display::Block,
+        ..Style::initial()
+    });
+    let mut builder = Builder {
+        document,
+        matcher,
+        resources,
+        frames: vec![Frame::new(None, style.clone(), Kind::Block)],
+        styles: Styles::default(),
+        counters: Vec::new(),
+        quotes: 0,
+        depth: 0,
+    };
+    let root = FrameId(0);
+    if let Some(element) = document.root_element() {
+        let children = builder.element(element, &style);
+        builder.adopt(root, children);
+        builder.normalize(root);
+    }
+    Tree {
+        frames: builder.frames,
+        root,
+        styles: builder.styles,
+    }
+}
+
+impl Builder<'_, '_> {
+    fn add(&mut self, frame: Frame) -> FrameId {
+        self.frames.push(frame);
+        FrameId(self.frames.len() as u32 - 1)
+    }
+
+    fn frame(&self, id: FrameId) -> &Frame {
+        &self.frames[id.0 as usize]
+    }
+
+    fn frame_mut(&mut self, id: FrameId) -> &mut Frame {
+        &mut self.frames[id.0 as usize]
+    }
+
+    fn adopt(&mut self, parent: FrameId, children: Vec<FrameId>) {
+        for child in &children {
+            self.frame_mut(*child).parent = Some(parent);
+        }
+        self.frame_mut(parent).children = children;
+    }
+
+    fn anonymous(&mut self, parent: &Rc<Style>, display: Display, children: Vec<FrameId>) -> FrameId {
+        let style = Style {
+            display,
+            ..Style::inherit(parent)
+        };
+        let id = self.add(Frame::new(None, Rc::new(style), Kind::Block));
+        self.adopt(id, children);
+        self.normalize(id);
+        id
+    }
+
+    fn text_frame(&mut self, node: Option<NodeId>, text: &str, style: &Rc<Style>) -> FrameId {
+        let text = transformed(text, style.text_transform);
+        self.add(Frame::new(node, style.clone(), Kind::Text(text)))
+    }
+
+    fn count(&mut self, style: &Style) {
+        for (name, value) in style.counter_reset.iter() {
+            self.counters.push((*name, *value, self.depth));
+        }
+        for (name, by) in style.counter_increment.iter() {
+            match self.counters.iter_mut().rev().find(|(n, ..)| n == name) {
+                Some((_, value, _)) => *value = value.saturating_add(*by),
+                None => self.counters.push((*name, *by, self.depth)),
+            }
+        }
+    }
+
+    fn generated_text(&mut self, element: &Element, parts: &[ContentPart]) -> (String, Option<Rc<str>>) {
+        let mut out = String::new();
+        let mut image = None;
+        for part in parts {
+            match part {
+                ContentPart::Text(text) => out.push_str(text),
+                ContentPart::Attribute(name) => out.push_str(element.get(name).unwrap_or("")),
+                ContentPart::Counter(name, style) => {
+                    let value = self.counters.iter().rev().find(|(n, ..)| n == name).map_or(0, |c| c.1);
+                    out.push_str(&numbered(*style, value));
+                }
+                ContentPart::Counters(name, between, style) => {
+                    let all = self.counters.iter().filter(|(n, ..)| n == name);
+                    let all: Vec<String> = all.map(|c| numbered(*style, c.1)).collect();
+                    out.push_str(&all.join(between));
+                }
+                ContentPart::Image(url) => image = Some(url.clone()),
+                ContentPart::Quote(true) => {
+                    out.push(if self.quotes == 0 { '“' } else { '‘' });
+                    self.quotes += 1;
+                }
+                ContentPart::Quote(false) => {
+                    self.quotes = self.quotes.saturating_sub(1);
+                    out.push(if self.quotes == 0 { '”' } else { '’' });
+                }
+            }
+        }
+        (out, image)
+    }
+
+    fn pseudo(&mut self, node: NodeId, style: &Rc<Style>, pseudo: Pseudo) -> Option<FrameId> {
+        let own = self.matcher.pseudo(node, style, pseudo)?;
+        let content = own.content.clone()?;
+        self.count(&own);
+        let element = self.document.element(node)?;
+        let (text, image) = self.generated_text(element, &content);
+        let mut children = Vec::new();
+        if let Some(url) = image {
+            let replaced = self.image(&self.resources.resolve(&url));
+            let mut inner = Style::inherit(&own);
+            inner.display = Display::InlineBlock;
+            children.push(self.add(Frame::new(None, Rc::new(inner), Kind::Replaced(replaced))));
+        }
+        if !text.is_empty() {
+            children.push(self.text_frame(None, &text, &text_style_of(&own)));
+        }
+        let kind = if own.display == Display::Inline {
+            Kind::Inline
+        } else {
+            Kind::Block
+        };
+        let mut frame = Frame::new(Some(node), own, kind);
+        frame.anonymous = true;
+        let id = self.add(frame);
+        self.adopt(id, children);
+        self.normalize(id);
+        Some(id)
+    }
+
+    fn children(&mut self, node: NodeId, style: &Rc<Style>) -> Vec<FrameId> {
+        let mut out = Vec::new();
+        out.extend(self.pseudo(node, style, Pseudo::Before));
+        let document = self.document;
+        if let Some(element) = document.element(node) {
+            self.matcher.enter(element);
+        }
+        let mut text_style = None;
+        for child in document.flat_children(node) {
+            match &document.node(child).content {
+                Content::Element(_) => out.extend(self.element(child, style)),
+                Content::Text(text) if !text.is_empty() => {
+                    let own = text_style.get_or_insert_with(|| text_style_of(style)).clone();
+                    out.push(self.text_frame(Some(child), text, &own));
+                }
+                _ => {}
+            }
+        }
+        if let Some(element) = document.element(node) {
+            self.matcher.leave(element);
+        }
+        out.extend(self.pseudo(node, style, Pseudo::After));
+        out
+    }
+
+    fn image(&self, url: &Rc<str>) -> Replaced {
+        let natural = self.resources.size(url);
+        Replaced {
+            source: Source::Image(url.clone()),
+            width: natural.map(|n| n.0),
+            height: natural.map(|n| n.1),
+        }
+    }
+
+    fn replaced(&self, node: NodeId, element: &Element) -> Option<Replaced> {
+        let blank = |width: f32, height: f32| Replaced {
+            source: Source::Blank,
+            width: Some(width),
+            height: Some(height),
+        };
+        match element.tag.as_str() {
+            "img" => {
+                let url =
+                    chosen_source(self.document, node, self.matcher.medium()).map(|s| self.resources.resolve(&s))?;
+                let hidden = self.resources.has_failed(&url) && element.get("alt").is_some_and(|a| !a.is_empty());
+                (!hidden).then(|| self.image(&url))
+            }
+            "input" if element.get("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => {
+                Some(self.image(&self.resources.resolve(element.get("src")?)))
+            }
+            "svg" => {
+                let (width, height) = crate::svg::natural_size(element);
+                Some(Replaced {
+                    source: Source::Svg(node),
+                    width,
+                    height,
+                })
+            }
+            "video" => Some(match element.get("poster") {
+                Some(poster) => self.image(&self.resources.resolve(poster)),
+                None => blank(FRAME_WIDTH, INFINITE_HEIGHT),
+            }),
+            "canvas" | "iframe" | "object" | "embed" => Some(blank(FRAME_WIDTH, INFINITE_HEIGHT)),
+            _ => None,
+        }
+    }
+
+    fn marker(&mut self, node: NodeId, element: &Element, style: &Style) -> Option<Marker> {
+        if let Some(url) = &style.list_image {
+            return Some(Marker::Image(self.resources.resolve(url)));
+        }
+        Some(match style.list_style {
+            ListStyle::None => return None,
+            ListStyle::Disc => Marker::Disc,
+            ListStyle::Circle => Marker::Circle,
+            ListStyle::Square => Marker::Square,
+            kind => Marker::Text(numbered(kind, self.ordinal(node, element)) + "."),
+        })
+    }
+
+    fn ordinal(&self, node: NodeId, element: &Element) -> i32 {
+        if let Some(value) = element.get("value").and_then(|v| v.trim().parse().ok()) {
+            return value;
+        }
+        let Some(parent) = self.document.parent(node) else {
+            return 1;
+        };
+        let known = self.counters.iter().rev().find(|(n, ..)| *n == "list-item");
+        let start = self
+            .document
+            .attribute(parent, "start")
+            .and_then(|v| v.trim().parse().ok());
+        match known {
+            Some((_, value, _)) => *value,
+            None => start.unwrap_or(1),
+        }
+    }
+
+    fn element(&mut self, node: NodeId, parent: &Rc<Style>) -> Vec<FrameId> {
+        let Some(element) = self.document.element(node) else {
+            return Vec::new();
+        };
+        self.matcher.open(node);
+        let result = self.opened(node, element, parent);
+        self.matcher.close();
+        result
+    }
+
+    fn opened(&mut self, node: NodeId, element: &Element, parent: &Rc<Style>) -> Vec<FrameId> {
+        let style = self.matcher.style(node, parent);
+        self.styles.insert(node, style.clone());
+        if style.display == Display::None || self.depth > MAX_DEPTH {
+            return Vec::new();
+        }
+        self.depth += 1;
+        let result = self.styled(node, element, style);
+        self.depth -= 1;
+        let depth = self.depth;
+        self.counters.retain(|(_, _, level)| *level <= depth + 1);
+        result
+    }
+
+    fn styled(&mut self, node: NodeId, element: &Element, mut style: Rc<Style>) -> Vec<FrameId> {
+        self.count(&style);
+        match element.tag.as_str() {
+            "ol" | "ul" | "menu" => {
+                let start = element
+                    .get("start")
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .unwrap_or(1);
+                self.counters.push((Atom::new("list-item"), start - 1, self.depth));
+            }
+            "li" => {
+                let given = element.get("value").and_then(|v| v.trim().parse().ok());
+                if let Some((_, value, _)) = self.counters.iter_mut().rev().find(|(n, ..)| *n == "list-item") {
+                    *value = given.unwrap_or(value.saturating_add(1));
+                }
+            }
+            "br" => return vec![self.add(Frame::new(Some(node), style, Kind::Break))],
+            "wbr" => return vec![self.text_frame(Some(node), "\u{200b}", &style)],
+            _ => {}
+        }
+        if style.display == Display::Contents {
+            return self.children(node, &style);
+        }
+        if let Some(replaced) = self.replaced(node, element) {
+            if matches!(style.display, Display::Inline) {
+                style = Rc::new(Style {
+                    display: Display::InlineBlock,
+                    ..(*style).clone()
+                });
+            }
+            return vec![self.add(Frame::new(Some(node), style, Kind::Replaced(replaced)))];
+        }
+        let shown = controls::shown_text(self.document, node, element);
+        let children = match shown {
+            Some(shown) => {
+                let text_style = match shown.placeholder {
+                    true => self.matcher.pseudo(node, &style, Pseudo::Placeholder),
+                    false => None,
+                };
+                let text_style = text_style.unwrap_or_else(|| Rc::new(Style::inherit(&style)));
+                match shown.text.is_empty() {
+                    true => Vec::new(),
+                    false => vec![self.text_frame(None, &shown.text, &text_style)],
+                }
+            }
+            None if element.tag == "img" => {
+                let alt = element.get("alt").unwrap_or("");
+                match alt.is_empty() {
+                    true => Vec::new(),
+                    false => vec![self.text_frame(None, alt, &style)],
+                }
+            }
+            None => self.children(node, &style),
+        };
+        let is_inline = style.display == Display::Inline;
+        let kind = if is_inline { Kind::Inline } else { Kind::Block };
+        let mut frame = Frame::new(Some(node), style.clone(), kind);
+        if style.display == Display::ListItem {
+            frame.marker = self.marker(node, element, &style);
+        }
+        if style.display == Display::TableCell {
+            let span = |name: &str| element.get(name).and_then(|v| v.trim().parse::<u32>().ok());
+            let columns = span("colspan").unwrap_or(1).clamp(1, MAX_SPAN);
+            let rows = match span("rowspan") {
+                Some(0) => MAX_SPAN,
+                rows => rows.unwrap_or(1).min(MAX_SPAN),
+            };
+            frame.span = (columns, rows);
+        }
+        if matches!(style.display, Display::Column | Display::ColumnGroup) {
+            let span = element.get("span").and_then(|v| v.trim().parse::<u32>().ok());
+            frame.span = (span.unwrap_or(1).clamp(1, MAX_SPAN), 1);
+        }
+        let id = self.add(frame);
+        self.adopt(id, children);
+        self.normalize(id);
+        vec![id]
+    }
+
+    fn part(&self, id: FrameId) -> Part {
+        let frame = self.frame(id);
+        match frame.is_out() || !frame.is_container() {
+            true => Part::Other,
+            false => part_of(frame.style.display),
+        }
+    }
+
+    fn wrap_runs(
+        &mut self,
+        children: Vec<FrameId>,
+        style: &Rc<Style>,
+        display: Display,
+        keep: impl Fn(Part) -> bool,
+    ) -> Vec<FrameId> {
+        let mut out = Vec::with_capacity(children.len());
+        let mut run: Vec<FrameId> = Vec::new();
+        for child in children {
+            if keep(self.part(child)) {
+                if !run.is_empty() {
+                    out.push(self.anonymous(style, display, std::mem::take(&mut run)));
+                }
+                out.push(child);
+            } else if !run.is_empty() || !self.frame(child).is_blank_text() {
+                run.push(child);
+            }
+        }
+        if !run.is_empty() {
+            out.push(self.anonymous(style, display, run));
+        }
+        out
+    }
+
+    fn normalize(&mut self, id: FrameId) {
+        let frame = self.frame_mut(id);
+        let (style, display) = (frame.style.clone(), frame.style.display);
+        let mut children = std::mem::take(&mut frame.children);
+        if frame.is_replaced() {
+            return;
+        }
+        let fixed = match display {
+            Display::Table | Display::InlineTable => {
+                Some(self.wrap_runs(children.clone(), &style, Display::TableRow, |p| {
+                    matches!(p, Part::Caption | Part::Group | Part::Row | Part::Column)
+                }))
+            }
+            Display::RowGroup | Display::HeaderGroup | Display::FooterGroup => {
+                Some(self.wrap_runs(children.clone(), &style, Display::TableRow, |p| p == Part::Row))
+            }
+            Display::TableRow => {
+                Some(self.wrap_runs(children.clone(), &style, Display::TableCell, |p| p == Part::Cell))
+            }
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
+            return self.adopt(id, fixed);
+        }
+        if children.iter().any(|c| self.part(*c) != Part::Other) {
+            let mut out = Vec::new();
+            let mut run = Vec::new();
+            for child in children {
+                let in_table = self.part(child) != Part::Other;
+                if in_table || (!run.is_empty() && self.frame(child).is_blank_text()) {
+                    run.push(child);
+                    continue;
+                }
+                if !run.is_empty() {
+                    out.push(self.anonymous(&style, Display::Table, std::mem::take(&mut run)));
+                }
+                out.push(child);
+            }
+            if !run.is_empty() {
+                out.push(self.anonymous(&style, Display::Table, run));
+            }
+            children = out;
+        }
+        if matches!(
+            display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        ) {
+            let mut out = Vec::new();
+            for child in children {
+                let frame = self.frame(child);
+                if frame.is_blank_text() {
+                    continue;
+                }
+                match frame.kind {
+                    Kind::Text(_) | Kind::Break | Kind::Inline => {
+                        out.push(self.anonymous(&style, Display::Block, vec![child]));
+                    }
+                    _ => out.push(child),
+                }
+            }
+            return self.adopt(id, out);
+        }
+        let is_block = |f: &Frame| !f.is_out() && !f.is_inline_level();
+        let has_block = children.iter().any(|c| is_block(self.frame(*c)));
+        if !has_block {
+            let shown = |f: &Frame| !f.is_out() && !f.is_blank_text();
+            let any = children.iter().any(|c| shown(self.frame(*c)));
+            let frame = self.frame_mut(id);
+            frame.holds_inline = any;
+            if !any && frame.is_container() {
+                children.retain(|c| self.frame(*c).is_out());
+            }
+            return self.adopt(id, children);
+        }
+        if matches!(self.frame(id).kind, Kind::Inline) {
+            let frame = self.frame_mut(id);
+            frame.kind = Kind::Block;
+            frame.style = Rc::new(Style {
+                display: Display::Block,
+                ..(*style).clone()
+            });
+        }
+        let mut out = Vec::new();
+        let mut run: Vec<FrameId> = Vec::new();
+        for child in children {
+            if is_block(self.frame(child)) {
+                self.flush(&mut run, &mut out, &style);
+                out.push(child);
+            } else {
+                run.push(child);
+            }
+        }
+        self.flush(&mut run, &mut out, &style);
+        self.adopt(id, out);
+    }
+
+    fn flush(&mut self, run: &mut Vec<FrameId>, out: &mut Vec<FrameId>, style: &Rc<Style>) {
+        let shown = |f: &Frame| !f.is_out() && !f.is_blank_text();
+        let first = run.iter().position(|c| shown(self.frame(*c)));
+        let run = std::mem::take(run);
+        let Some(first) = first else {
+            out.extend(run.into_iter().filter(|c| self.frame(*c).is_out()));
+            return;
+        };
+        let (before, inline) = run.split_at(first);
+        out.extend(before.iter().copied().filter(|c| self.frame(*c).is_out()));
+        out.push(self.anonymous(style, Display::Block, inline.to_vec()));
+    }
+}

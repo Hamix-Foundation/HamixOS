@@ -338,3 +338,48 @@ pub fn verify(public: &[u8; PUBLIC_KEY_BYTES], message: &[u8], signature: &[u8; 
     point_add(&mut p, &q);
     crate::equal_in_constant_time(&pack_point(&p), &big_r)
 }
+
+const LADDER_CONSTANT: Field = [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const X25519_BASE: [u8; 32] = {
+    let mut base = [0; 32];
+    base[0] = 9;
+    base
+};
+
+pub fn x25519(secret: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+    let mut z = *secret;
+    z[31] = (z[31] & 127) | 64;
+    z[0] &= 248;
+    let x = unpack_field(point);
+    let (mut a, mut b, mut c, mut d) = (ONE, x, ZERO, ONE);
+    for i in (0..=254).rev() {
+        let bit = i64::from((z[i >> 3] >> (i & 7)) & 1);
+        select(&mut a, &mut b, bit);
+        select(&mut c, &mut d, bit);
+        let mut e = add(&a, &c);
+        a = sub(&a, &c);
+        c = add(&b, &d);
+        b = sub(&b, &d);
+        d = square(&e);
+        let f = square(&a);
+        a = mul(&c, &a);
+        c = mul(&b, &e);
+        e = add(&a, &c);
+        a = sub(&a, &c);
+        b = square(&a);
+        c = sub(&d, &f);
+        a = mul(&c, &LADDER_CONSTANT);
+        a = add(&a, &d);
+        c = mul(&c, &a);
+        a = mul(&d, &f);
+        d = mul(&b, &x);
+        b = square(&e);
+        select(&mut a, &mut b, bit);
+        select(&mut c, &mut d, bit);
+    }
+    pack_field(&mul(&a, &invert(&c)))
+}
+
+pub fn x25519_base(secret: &[u8; 32]) -> [u8; 32] {
+    x25519(secret, &X25519_BASE)
+}

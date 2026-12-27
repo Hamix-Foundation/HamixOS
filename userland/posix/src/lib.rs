@@ -3,6 +3,7 @@ use hxlibc_link as _;
 mod ffi;
 
 pub mod bootslot;
+pub mod confine;
 pub mod fd;
 pub mod log;
 pub mod mode;

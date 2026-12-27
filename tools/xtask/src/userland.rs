@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 38] = [
+pub const PROGRAMS: [Program; 39] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -192,6 +192,11 @@ pub const PROGRAMS: [Program; 38] = [
         path: "bin/nook-terminal",
     },
     Program {
+        package: "nook-browser",
+        bin: "nook-browser",
+        path: "bin/nook-browser",
+    },
+    Program {
         package: "hxusb",
         bin: "hxusb",
         path: "bin/hxusb",
@@ -256,7 +261,17 @@ const SHARED_LINK_FLAGS: [&str; 14] = [
 ];
 const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
-pub const STD_PROGRAMS: [Program; 8] = [
+pub const STD_PROGRAMS: [Program; 10] = [
+    Program {
+        package: "nook-web",
+        bin: "nook-web",
+        path: "usr/libexec/nook-web",
+    },
+    Program {
+        package: "nook-web",
+        bin: "nook-fetch",
+        path: "usr/libexec/nook-fetch",
+    },
     Program {
         package: "hxstd-test",
         bin: "hxstd-test",
@@ -504,7 +519,14 @@ pub const ASSET_DIRECTORIES: [&str; 9] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 13] = [
+const ASSET_SOURCES: [(&str, &str, &str); 16] = [
+    ("userland/web/roots", ".pem", "etc/ssl"),
+    ("userland/nook/apps/browser/data", ".desktop", "usr/share/applications"),
+    (
+        "userland/nook/apps/browser/data",
+        ".svg",
+        "usr/share/icons/hicolor/scalable/apps",
+    ),
     ("userland/nook/icons", ".svg", "usr/share/icons/hicolor/scalable/apps"),
     ("userland/nook/apps/notepad/data", ".desktop", "usr/share/applications"),
     (
@@ -604,7 +626,7 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 41] = [
+pub const PACKAGES: [&str; 42] = [
     "hxdev",
     "hxslot",
     "hxswap",
@@ -645,6 +667,7 @@ pub const PACKAGES: [&str; 41] = [
     "nook-settings",
     "nook-about",
     "nook-terminal",
+    "nook-browser",
     "hxwayland",
 ];
 

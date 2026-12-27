@@ -121,3 +121,25 @@ fn hex_round_trip() {
     assert_eq!(from_hex::<4>(b"007fabfg"), None);
     assert_eq!(to_hex(&bytes, &mut [0u8; 7]), None);
 }
+
+#[test]
+fn x25519_matches_rfc_7748() {
+    let mut nine = [0u8; 32];
+    nine[0] = 9;
+    let once: [u8; 32] = crate::from_hex(b"422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079").unwrap();
+    assert_eq!(crate::x25519(&nine, &nine), once);
+    let (alice, bob) = ([7u8; 32], [0x5au8; 32]);
+    assert_eq!(
+        crate::x25519(&alice, &crate::x25519_base(&bob)),
+        crate::x25519(&bob, &crate::x25519_base(&alice))
+    );
+}
+
+#[test]
+fn sha384_matches_fips_180() {
+    let expected: [u8; 48] = crate::from_hex(
+        b"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+    )
+    .unwrap();
+    assert_eq!(crate::sha384(b"abc"), expected);
+}

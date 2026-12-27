@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry"]
+members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry", "../web/programs"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,39 @@ panic = "abort"
 debug = "line-tables-only"
 incremental = false
 opt-level = 1
+
+[profile.dev.package.hxweb]
+opt-level = 3
+
+[profile.dev.package.hxjs]
+opt-level = 3
+
+[profile.dev.package.nook-scene]
+opt-level = 3
+
+[profile.dev.package.hximage]
+opt-level = 3
+
+[profile.dev.package.hxinflate]
+opt-level = 3
+
+[profile.dev.package.hxtls]
+opt-level = 3
+
+[profile.dev.package.hxfetch]
+opt-level = 3
+
+[profile.dev.package.hxdraw]
+opt-level = 3
+
+[profile.dev.package.hxfont]
+opt-level = 3
+
+[profile.dev.package.hxsign]
+opt-level = 3
+
+[profile.dev.package.hxweb-wire]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

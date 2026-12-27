@@ -117,6 +117,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxfetch"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+ "hxtls",
+ "hxweb-wire",
+]
+
+[[package]]
 name = "hxfont"
 version = "0.1.0"
 
@@ -152,6 +161,17 @@ name = "hxhid"
 version = "0.1.0"
 
 [[package]]
+name = "hximage"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+]
+
+[[package]]
+name = "hxinflate"
+version = "0.1.0"
+
+[[package]]
 name = "hxinit"
 version = "0.1.0"
 dependencies = [
@@ -176,6 +196,10 @@ dependencies = [
 
 [[package]]
 name = "hxip"
+version = "0.1.0"
+
+[[package]]
+name = "hxjs"
 version = "0.1.0"
 
 [[package]]
@@ -349,6 +373,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxtls"
+version = "0.1.0"
+dependencies = [
+ "hxsign",
+]
+
+[[package]]
 name = "hxtty"
 version = "0.1.0"
 dependencies = [
@@ -398,6 +429,27 @@ dependencies = [
 [[package]]
 name = "hxwayland-wire"
 version = "0.1.0"
+
+[[package]]
+name = "hxweb"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxfetch",
+ "hximage",
+ "hxjs",
+ "hxsign",
+ "hxtls",
+ "hxweb-wire",
+ "nook-scene",
+]
+
+[[package]]
+name = "hxweb-wire"
+version = "0.1.0"
+dependencies = [
+ "nook-scene",
+]
 
 [[package]]
 name = "hxwlan"
@@ -472,6 +524,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-browser"
+version = "0.1.0"
+dependencies = [
+ "hxdisplay",
+ "hxdraw",
+ "hxproto",
+ "hxrt",
+ "hxweb-wire",
+ "nook-scene",
+ "nook-ui-framework",
+]
+
+[[package]]
 name = "nook-dialog"
 version = "0.1.0"
 dependencies = [
@@ -513,6 +578,14 @@ dependencies = [
  "hxproto",
  "hxrt",
  "nook-ui-framework",
+]
+
+[[package]]
+name = "nook-scene"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxfont",
 ]
 
 [[package]]

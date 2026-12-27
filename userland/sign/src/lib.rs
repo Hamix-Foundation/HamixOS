@@ -3,8 +3,8 @@
 mod ed25519;
 mod sha2;
 
-pub use ed25519::{PUBLIC_KEY_BYTES, SECRET_KEY_BYTES, SIGNATURE_BYTES, public_key, sign, verify};
-pub use sha2::{Sha256, Sha512, sha256, sha512};
+pub use ed25519::{PUBLIC_KEY_BYTES, SECRET_KEY_BYTES, SIGNATURE_BYTES, public_key, sign, verify, x25519, x25519_base};
+pub use sha2::{Sha256, Sha384, Sha512, sha256, sha384, sha512};
 
 pub fn to_hex(bytes: &[u8], out: &mut [u8]) -> Option<usize> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

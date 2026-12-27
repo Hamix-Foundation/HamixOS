@@ -1,0 +1,208 @@
+use std::rc::Rc;
+
+use super::inline::{Line, Pieces};
+use crate::css::{Display, Float, Style};
+use crate::dom::NodeId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FrameId(pub u32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Bounds {
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub fn union(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: self.right().max(other.right()) - x,
+            height: self.bottom().max(other.bottom()) - y,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Image(Rc<str>),
+    Svg(NodeId),
+    Blank,
+}
+
+#[derive(Clone, Debug)]
+pub struct Replaced {
+    pub source: Source,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Kind {
+    Block,
+    Inline,
+    Text(Rc<str>),
+    Break,
+    Replaced(Replaced),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Marker {
+    Disc,
+    Circle,
+    Square,
+    Text(String),
+    Image(Rc<str>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub node: Option<NodeId>,
+    pub anonymous: bool,
+    pub style: Rc<Style>,
+    pub kind: Kind,
+    pub parent: Option<FrameId>,
+    pub children: Vec<FrameId>,
+    pub holds_inline: bool,
+    pub marker: Option<Marker>,
+    pub span: (u32, u32),
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub place: Point,
+    pub baseline: Option<f32>,
+    pub lines: Vec<Line>,
+    pub content_height: f32,
+    pub(super) pieces: Option<Rc<Pieces>>,
+    pub(super) intrinsic: Option<(f32, f32)>,
+    pub(super) hollow: Option<bool>,
+    pub(super) opening: Option<(f32, super::block::Margin)>,
+    pub(super) cached: Option<(f32, Option<f32>)>,
+}
+
+impl Frame {
+    pub fn new(node: Option<NodeId>, style: Rc<Style>, kind: Kind) -> Self {
+        Self {
+            node,
+            anonymous: node.is_none(),
+            style,
+            kind,
+            parent: None,
+            children: Vec::new(),
+            holds_inline: false,
+            marker: None,
+            span: (1, 1),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            place: Point::default(),
+            baseline: None,
+            lines: Vec::new(),
+            content_height: 0.0,
+            pieces: None,
+            intrinsic: None,
+            hollow: None,
+            opening: None,
+            cached: None,
+        }
+    }
+
+    pub fn is_floating(&self) -> bool {
+        self.style.float != Float::None && !self.style.is_out_of_flow()
+    }
+
+    pub fn is_out(&self) -> bool {
+        self.style.is_out_of_flow() || self.style.float != Float::None
+    }
+
+    pub fn is_blank_text(&self) -> bool {
+        match &self.kind {
+            Kind::Text(text) => !self.style.keeps_spaces() && text.bytes().all(|b| b.is_ascii_whitespace()),
+            _ => false,
+        }
+    }
+
+    pub fn is_inline_level(&self) -> bool {
+        match self.kind {
+            Kind::Text(_) | Kind::Break | Kind::Inline => true,
+            _ => matches!(
+                self.style.display,
+                Display::Inline
+                    | Display::InlineBlock
+                    | Display::InlineFlex
+                    | Display::InlineGrid
+                    | Display::InlineTable
+            ),
+        }
+    }
+
+    pub fn is_table(&self) -> bool {
+        matches!(self.style.display, Display::Table | Display::InlineTable) && self.is_container()
+    }
+
+    pub fn is_flex(&self) -> bool {
+        matches!(self.style.display, Display::Flex | Display::InlineFlex) && self.is_container()
+    }
+
+    pub fn is_grid(&self) -> bool {
+        matches!(self.style.display, Display::Grid | Display::InlineGrid) && self.is_container()
+    }
+
+    pub const fn is_container(&self) -> bool {
+        matches!(self.kind, Kind::Block)
+    }
+
+    pub const fn is_replaced(&self) -> bool {
+        matches!(self.kind, Kind::Replaced(_))
+    }
+
+    pub fn has_columns(&self) -> bool {
+        (self.style.column_count.is_some_and(|n| n > 1) || self.style.column_width.is_some())
+            && self.is_container()
+            && matches!(
+                self.style.display,
+                Display::Block | Display::InlineBlock | Display::ListItem | Display::FlowRoot
+            )
+    }
+
+    pub fn is_independent(&self) -> bool {
+        self.is_out()
+            || self.style.clips()
+            || self.is_replaced()
+            || self.has_columns()
+            || !matches!(self.style.display, Display::Block | Display::ListItem | Display::Inline)
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        Bounds {
+            x: self.place.x,
+            y: self.place.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}

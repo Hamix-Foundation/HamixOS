@@ -96,6 +96,16 @@ const K512: [u64; 80] = [
     0x6c44198c4a475817,
 ];
 
+const H384: [u64; 8] = [
+    0xcbbb_9d5d_c105_9ed8,
+    0x629a_292a_367c_d507,
+    0x9159_015a_3070_dd17,
+    0x152f_ecd8_f70e_5939,
+    0x6733_2667_ffc0_0b31,
+    0x8eb4_4a87_6858_1511,
+    0xdb0c_2e0d_64f9_8fa7,
+    0x47b5_481d_befa_4fa4,
+];
 const H512: [u64; 8] = [
     0x6a09e667f3bcc908,
     0xbb67ae8584caa73b,
@@ -236,6 +246,7 @@ macro_rules! hasher {
 
 hasher!(Sha256, u32, BLOCK256, H256, compress256, u64, 32);
 hasher!(Sha512, u64, BLOCK512, H512, compress512, u128, 64);
+hasher!(Sha384, u64, BLOCK512, H384, compress512, u128, 48);
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -245,6 +256,12 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 pub fn sha512(data: &[u8]) -> [u8; 64] {
     let mut hasher = Sha512::new();
+    hasher.update(data);
+    hasher.finish()
+}
+
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let mut hasher = Sha384::new();
     hasher.update(data);
     hasher.finish()
 }
