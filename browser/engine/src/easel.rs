@@ -32,7 +32,7 @@ pub enum Repeat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     SourceOver,
     SourceIn,
     SourceOut,
@@ -51,9 +51,16 @@ enum Mode {
     Lighten,
     Difference,
     Exclusion,
+    SoftLight,
 }
 
-const MODES: [(&str, Mode); 18] = [
+impl Mode {
+    pub fn named(name: &str) -> Option<Self> {
+        MODES.iter().find(|(n, _)| *n == name).map(|(_, mode)| *mode)
+    }
+}
+
+const MODES: [(&str, Mode); 19] = [
     ("source-over", Mode::SourceOver),
     ("source-in", Mode::SourceIn),
     ("source-out", Mode::SourceOut),
@@ -72,6 +79,7 @@ const MODES: [(&str, Mode); 18] = [
     ("lighten", Mode::Lighten),
     ("difference", Mode::Difference),
     ("exclusion", Mode::Exclusion),
+    ("soft-light", Mode::SoftLight),
 ];
 
 impl Mode {
@@ -347,7 +355,18 @@ fn separable(s: Color, d: Color, mix: impl Fn(f32, f32, f32, f32) -> f32) -> Col
     Color(byte(alpha) << 24 | channel(16) | channel(8) | channel(0))
 }
 
-fn blended(mode: Mode, s: Color, d: Color) -> Color {
+fn soft_light(source: f32, backdrop: f32) -> f32 {
+    if source <= 0.5 {
+        return backdrop - (1.0 - 2.0 * source) * backdrop * (1.0 - backdrop);
+    }
+    let lifted = match backdrop <= 0.25 {
+        true => ((16.0 * backdrop - 12.0) * backdrop + 4.0) * backdrop,
+        false => backdrop.sqrt(),
+    };
+    backdrop + (2.0 * source - 1.0) * (lifted - backdrop)
+}
+
+pub(crate) fn blended(mode: Mode, s: Color, d: Color) -> Color {
     let (sa, da) = (s.alpha(), d.alpha());
     match mode {
         Mode::SourceOver => s.over(d),
@@ -370,6 +389,10 @@ fn blended(mode: Mode, s: Color, d: Color) -> Color {
         Mode::Darken => separable(s, d, |s, d, sa, da| (s * da).min(d * sa)),
         Mode::Lighten => separable(s, d, |s, d, sa, da| (s * da).max(d * sa)),
         Mode::Difference => separable(s, d, |s, d, sa, da| (s * da - d * sa).abs()),
+        Mode::SoftLight => separable(s, d, |s, d, sa, da| match sa > 0.0 && da > 0.0 {
+            true => sa * da * soft_light(s / sa, d / da),
+            false => 0.0,
+        }),
         Mode::Exclusion => separable(s, d, |s, d, sa, da| s * da + d * sa - 2.0 * s * d),
     }
 }

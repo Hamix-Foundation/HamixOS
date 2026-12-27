@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod atom;
+mod blur;
 mod controls;
 pub mod css;
 pub mod dom;

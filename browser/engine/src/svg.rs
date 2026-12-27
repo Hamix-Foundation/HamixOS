@@ -4,11 +4,13 @@ use hxdraw::{Cap, Color, ImageMut, Join, Nib, Path};
 use hxweb_scene::{Matrix, TextRun};
 
 use crate::atom::{QuickMap, QuickSet};
+use crate::blur::blurred;
 use crate::css::{
     Cascade, Display, Drawing, ElementState, Ink, LineEnd, LineJoin, Matcher, Medium, Rgba, Scopes, Sheet, Style,
     StyleStore, Visibility, color_from_text, parse_stylesheet, transform_matrix,
 };
 use crate::dom::{Document, Element, NodeId};
+use crate::easel::{Mode, blended};
 use crate::fonts::Fonts;
 use crate::layout::{Styles, font_style};
 use crate::motion::Shown;
@@ -41,6 +43,8 @@ struct Renderer<'a, 'p> {
     fonts: &'a Fonts,
     view: (f32, f32),
     nodes: usize,
+    blend: Mode,
+    blur: f32,
 }
 
 struct Numbers<'a> {
@@ -489,18 +493,22 @@ impl<'a> Renderer<'a, '_> {
         } else {
             path.rasterize()
         };
-        let Some(mask) = mask else {
+        let Some(mut mask) = mask else {
             return;
         };
-        let (id, opacity) = match tint {
-            Tint::Solid(color) => {
+        if self.blur > 0.0 {
+            mask = blurred(mask, self.blur * scale_of(matrix));
+        }
+        let (gradient, solid, opacity) = match tint {
+            Tint::Solid(color) if self.blend == Mode::SourceOver => {
                 self.target.draw_mask(&mask, 0, 0, *color);
                 return;
             }
-            Tint::Server(id, opacity) => (id, *opacity),
-        };
-        let Some(gradient) = self.gradient(id, matrix, bounds) else {
-            return;
+            Tint::Solid(color) => (None, *color, 1.0),
+            Tint::Server(id, opacity) => match self.gradient(id, matrix, bounds) {
+                Some(gradient) => (Some(gradient), Color::default(), *opacity),
+                None => return,
+            },
         };
         for row in 0..mask.height as i32 {
             for column in 0..mask.width as i32 {
@@ -509,9 +517,11 @@ impl<'a> Renderer<'a, '_> {
                 if cover == 0 || !self.target.clip().contains(x, y) {
                     continue;
                 }
-                let color = gradient.color(x as f32 + 0.5, y as f32 + 0.5);
+                let color = gradient
+                    .as_ref()
+                    .map_or(solid, |g| faded(g.color(x as f32 + 0.5, y as f32 + 0.5), opacity));
                 let below = self.target.as_image().at(x as u32, y as u32).unwrap_or_default();
-                let over = faded(color, opacity).fade(u32::from(cover)).over(below);
+                let over = blended(self.blend, color.fade(u32::from(cover)), below);
                 self.target.set(x, y, over);
             }
         }
@@ -676,6 +686,36 @@ impl<'a> Renderer<'a, '_> {
             false => matrix.then(transform_matrix(&style.transform, self.view)),
             true => element.get("transform").map_or(matrix, |t| matrix.then(transform(t))),
         };
+        let (outer_blend, outer_blur) = (self.blend, self.blur);
+        self.blend = blend_of(element).unwrap_or(outer_blend);
+        self.blur = self.blur_of(element).unwrap_or(outer_blur);
+        self.content(id, element, style, opacity, matrix, depth);
+        (self.blend, self.blur) = (outer_blend, outer_blur);
+    }
+
+    fn blur_of(&self, element: &Element) -> Option<f32> {
+        let name = element.get("filter")?.trim().strip_prefix("url(#")?.strip_suffix(')')?;
+        let filter = *self.ids.get(name)?;
+        let mut steps = self.document.child_elements(filter);
+        let only = self.document.element(steps.next()?)?;
+        if steps.next().is_some() || !only.tag.eq_ignore_ascii_case("fegaussianblur") {
+            return None;
+        }
+        numbers(only.get("stddeviation").or_else(|| only.get("stdDeviation"))?)
+            .first()
+            .copied()
+    }
+
+    fn content(
+        &mut self,
+        id: NodeId,
+        element: &Element,
+        style: &Rc<Style>,
+        opacity: f32,
+        matrix: Matrix,
+        depth: usize,
+    ) {
+        let document = self.document;
         match element.tag.as_str() {
             "g" | "a" | "switch" => {
                 for child in document.child_elements(id) {
@@ -751,6 +791,14 @@ impl<'a> Renderer<'a, '_> {
             }
         }
     }
+}
+
+fn blend_of(element: &Element) -> Option<Mode> {
+    let written = element.get("style")?;
+    written.split(';').find_map(|part| {
+        let (name, value) = part.split_once(':')?;
+        (name.trim() == "mix-blend-mode").then(|| Mode::named(value.trim()))?
+    })
 }
 
 enum Tint {
@@ -902,6 +950,8 @@ pub fn render(
         fonts,
         view: view.map_or((width as f32, height as f32), |v| (v[2], v[3])),
         nodes: 0,
+        blend: Mode::SourceOver,
+        blur: 0.0,
     };
     let matrix = view.map_or(Matrix::IDENTITY, |v| fit(v, width as f32, height as f32));
     for child in document.child_elements(root) {
