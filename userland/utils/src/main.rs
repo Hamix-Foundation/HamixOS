@@ -3,6 +3,7 @@ mod awk;
 mod calendar;
 mod columns;
 mod conf;
+mod confine;
 mod copying;
 mod data;
 mod diff;
@@ -185,6 +186,10 @@ fn main() {
         eprintln!("hxutils: {name}: no such tool");
         std::process::exit(127);
     };
+    if confine::restrict(name).is_err() {
+        eprintln!("hxutils: {name}: cannot give up privileges");
+        std::process::exit(126);
+    }
     let mut tool = Tool { name, status: 0 };
     let status = run(&mut tool, rest);
     std::process::exit(status);

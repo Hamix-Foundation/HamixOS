@@ -919,19 +919,31 @@ fn page_stays_painted(machine: &mut Machine, dump: &Path) -> Result<(), String> 
     Ok(())
 }
 
+const PICTURE_STEP: Duration = Duration::from_millis(500);
+const PICTURE_STEPS: usize = 120;
+
+fn picture_appears(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    let mut shown = 0;
+    for _ in 0..PICTURE_STEPS {
+        let image = dump_screen(machine, dump, None)?;
+        let all = (0..image.height()).flat_map(|y| (0..image.width()).map(move |x| (x, y)));
+        shown = all.filter(|(x, y)| image.at(*x, *y) == Colour(r, g, b)).count();
+        if shown >= 64 * 64 {
+            return Ok(());
+        }
+        std::thread::sleep(PICTURE_STEP);
+    }
+    Err(format!("the browser shows {shown} pixels of the picture"))
+}
+
 fn browser(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
     let (port, visits) = crate::browser::start()?;
     let site = format!("http://10.0.2.2:{port}/");
     start_browser(machine, width, height)?;
     open_page(machine, &site)?;
+    picture_appears(machine, dump)?;
     machine.snapshot("browser")?;
-    let image = dump_screen(machine, dump, None)?;
-    let (r, g, b) = crate::browser::PICTURE_COLOR;
-    let all = (0..image.height()).flat_map(|y| (0..image.width()).map(move |x| (x, y)));
-    let shown = all.filter(|(x, y)| image.at(*x, *y) == Colour(r, g, b)).count();
-    if shown < 64 * 64 {
-        return Err(format!("the browser shows {shown} pixels of the picture"));
-    }
     page_stays_painted(machine, dump)?;
     many_tabs(machine, &site)?;
     open_page(machine, &site)?;
