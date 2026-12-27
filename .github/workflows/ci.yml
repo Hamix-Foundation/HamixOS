@@ -15,7 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rust-src, clippy, rustfmt
-      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: sudo apt-get update && sudo apt-get install -y lld mtools dosfstools
       - run: cargo xtask check
       - run: cargo xtask model
 
