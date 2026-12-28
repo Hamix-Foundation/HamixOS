@@ -1051,6 +1051,7 @@ fn host_audio() -> String {
 }
 
 const TEST_MEMORY: &str = "512M";
+const RISCV_TEST_MEMORY: &str = "1G";
 const SYSTEM_MEMORY: &str = "1G";
 const SYSTEM_MEMORY_WITH_PORTS: &str = "2G";
 
@@ -1157,6 +1158,7 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     }
     let memory = match (opts.memory.as_str(), opts.system) {
         ("", true) => SYSTEM_MEMORY,
+        ("", false) if opts.arch == Arch::Riscv64 => RISCV_TEST_MEMORY,
         ("", false) => TEST_MEMORY,
         (given, _) => given,
     };
@@ -1796,7 +1798,7 @@ fn usage() -> ExitCode {
          --changed                         check: only the packages changed since the upstream branch and their\n                                           users, on x86_64 unless a changed path names another architecture\n  \
          --release                         optimised build\n  \
          --smp <n>                         number of CPUs (run: 1, test: both 1 and 4)\n  \
-         --memory <size>                   guest memory (default 512M, 1G for the system, 2G with --ports)\n  \
+         --memory <size>                   guest memory (default 512M, 1G for the system and riscv64 tests, 2G with --ports)\n  \
          --gdb                             wait for a debugger on :1234\n  \
          --gdbstub                         test: drive the kernel gdb stub over the console\n  \
          --config <name|path>              kernel profile from microhx/config (default: default)\n  \
