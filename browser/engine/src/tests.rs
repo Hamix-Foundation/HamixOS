@@ -912,3 +912,28 @@ fn a_feed_is_parsed_as_xml() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_subgrid_takes_the_columns_of_its_parent() {
+    let work = || {
+        let html = "<style>ul { display: grid; grid-template-columns: max-content 1fr; column-gap: 10px; padding: 0 }\
+            li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 0 5px }\
+            b { order: -1 } i, b { height: 10px }</style>\
+            <ul style=width:300px><li><i id=probe></i><b><div style=width:40px></div></b></li>\
+            <li><i></i><b id=wide><div style=width:70px></div></b></li></ul>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        let page = tab.page().expect("a page");
+        let (narrow, wide) = (by_id(page, "probe"), by_id(page, "wide"));
+        assert_eq!((wide.x, wide.width), (13.0, 70.0));
+        assert_eq!((narrow.x, narrow.width), (93.0, 210.0));
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

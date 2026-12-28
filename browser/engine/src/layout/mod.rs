@@ -19,6 +19,7 @@ pub use inline::{Line, Part, PartKind, Pieces};
 pub use reuse::repaint_only;
 pub use tree::{Styles, Tree, build};
 
+use crate::atom::QuickMap;
 use crate::css::{Size, Style};
 use crate::dom::Document;
 pub use crate::fonts::Fonts;
@@ -32,6 +33,7 @@ pub struct Layouter<'a> {
     pub document: &'a Document,
     pub viewport: (f32, f32),
     floats: Vec<Floats>,
+    subgrids: QuickMap<FrameId, grid::Shared>,
     work: u32,
 }
 
@@ -67,6 +69,7 @@ impl<'a> Layouter<'a> {
             document,
             viewport,
             floats: Vec::new(),
+            subgrids: QuickMap::default(),
             work: 0,
         }
     }

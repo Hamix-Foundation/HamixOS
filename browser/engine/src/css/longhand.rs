@@ -620,7 +620,10 @@ impl Property {
             Self::JustifySelf => to.justify_self = from.justify_self,
             Self::RowGap => to.row_gap = from.row_gap,
             Self::ColumnGap => to.column_gap = from.column_gap,
-            Self::GridTemplateColumns => to.grid_columns.clone_from(&from.grid_columns),
+            Self::GridTemplateColumns => {
+                to.grid_columns.clone_from(&from.grid_columns);
+                to.subgrid_columns = from.subgrid_columns;
+            }
             Self::GridTemplateRows => to.grid_rows.clone_from(&from.grid_rows),
             Self::GridTemplateAreas => to.grid_areas.clone_from(&from.grid_areas),
             Self::GridAutoColumns => to.grid_auto_columns = from.grid_auto_columns,

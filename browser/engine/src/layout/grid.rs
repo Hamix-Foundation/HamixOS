@@ -3,7 +3,7 @@ use super::flex::distribute;
 use super::frame::FrameId;
 use super::sizing::{HUGE, insets};
 use crate::atom::{Atom, QuickSet};
-use crate::css::{Align, Breadth, GridFlow, GridLine, Size, Style, Track, TrackItem};
+use crate::css::{Align, Breadth, Extent, GridFlow, GridLine, Size, Style, Track, TrackItem};
 
 const MAX_TRACKS: usize = 1000;
 
@@ -19,6 +19,12 @@ struct Item {
     column: usize,
     rows: usize,
     columns: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Shared {
+    columns: Vec<f32>,
+    gap: f32,
 }
 
 struct Axis {
@@ -273,9 +279,19 @@ fn offsets(sizes: &[f32], gap: f32, room: Option<f32>, align: Align) -> Vec<f32>
 impl Layouter<'_> {
     fn grid_items(&self, id: FrameId, room: Option<f32>, inner: Option<f32>) -> (Vec<Item>, Axis, Axis) {
         let style = &self.frame(id).style;
-        let gap = style.column_gap.map_or(0.0, |g| g.of(room.unwrap_or(0.0)));
+        let gap = self.column_gap(id, room.unwrap_or(0.0));
         let row_gap = style.row_gap.of(inner.unwrap_or(0.0));
         let (mut columns, mut column_lines) = explicit(&style.grid_columns, room, gap);
+        if let Some(shared) = self.shared_with(id) {
+            let fixed = |width: &f32| {
+                let breadth = Breadth::Extent(Extent::px(*width));
+                Track {
+                    min: breadth,
+                    max: breadth,
+                }
+            };
+            columns.tracks = shared.columns.iter().map(fixed).collect();
+        }
         let (mut rows, mut row_lines) = explicit(&style.grid_rows, inner, row_gap);
         let area_columns = style.grid_areas.iter().map(|r| r.len()).max().unwrap_or(0);
         while columns.tracks.len() < area_columns {
@@ -400,30 +416,74 @@ impl Layouter<'_> {
         (items, columns, rows)
     }
 
-    fn width_wishes(&mut self, items: &[Item]) -> Vec<Wish> {
-        items
-            .iter()
-            .map(|item| {
-                let (mut min, max) = self.outer_intrinsic(item.id);
-                let style = &self.frame(item.id).style;
-                if style.clips() && style.min_width == Size::Auto {
-                    min = 0.0;
-                }
-                Wish {
-                    at: item.column,
-                    span: item.columns,
-                    min,
-                    max,
-                }
-            })
-            .collect()
+    fn shared_with(&self, id: FrameId) -> Option<&Shared> {
+        let shared = self.subgrids.get(&id)?;
+        self.frame(id).style.subgrid_columns.then_some(shared)
+    }
+
+    fn column_gap(&self, id: FrameId, room: f32) -> f32 {
+        let own = self.frame(id).style.column_gap.map(|g| g.of(room));
+        own.unwrap_or_else(|| self.shared_with(id).map_or(0.0, |s| s.gap))
+    }
+
+    fn share_columns(&mut self, id: FrameId, mut columns: Vec<f32>, gap: f32, room: f32) {
+        let space = insets(&self.frame(id).style, room);
+        if let Some(first) = columns.first_mut() {
+            *first = (*first - space.left).max(0.0);
+        }
+        if let Some(last) = columns.last_mut() {
+            *last = (*last - (space.across() - space.left)).max(0.0);
+        }
+        self.subgrids.insert(id, Shared { columns, gap });
+    }
+
+    fn width_wishes(&mut self, items: &[Item], gap: f32) -> Vec<Wish> {
+        let mut wishes = Vec::with_capacity(items.len());
+        for item in items {
+            if self.frame(item.id).style.subgrid_columns {
+                self.subgrid_wishes(item, gap, &mut wishes);
+                continue;
+            }
+            let (mut min, max) = self.outer_intrinsic(item.id);
+            let style = &self.frame(item.id).style;
+            if style.clips() && style.min_width == Size::Auto {
+                min = 0.0;
+            }
+            wishes.push(Wish {
+                at: item.column,
+                span: item.columns,
+                min,
+                max,
+            });
+        }
+        wishes
+    }
+
+    fn subgrid_wishes(&mut self, item: &Item, gap: f32, wishes: &mut Vec<Wish>) {
+        let columns = vec![0.0; item.columns];
+        self.subgrids.insert(item.id, Shared { columns, gap });
+        let (items, _, _) = self.grid_items(item.id, None, None);
+        let gap = self.column_gap(item.id, 0.0);
+        let space = insets(&self.frame(item.id).style, 0.0);
+        for mut wish in self.width_wishes(&items, gap) {
+            let mut extra = 0.0;
+            if wish.at == 0 {
+                extra += space.left;
+            }
+            if wish.at + wish.span >= item.columns {
+                extra += space.across() - space.left;
+            }
+            (wish.min, wish.max) = (wish.min + extra, wish.max + extra);
+            wish.at += item.column;
+            wishes.push(wish);
+        }
     }
 
     pub(super) fn grid_intrinsic(&mut self, id: FrameId) -> (f32, f32) {
         let (items, columns, _) = self.grid_items(id, None, None);
-        let gap = self.frame(id).style.column_gap.map_or(0.0, |g| g.px);
+        let gap = self.column_gap(id, 0.0);
         let gaps = gap * columns.tracks.len().saturating_sub(1) as f32;
-        let mut wishes = self.width_wishes(&items);
+        let mut wishes = self.width_wishes(&items, gap);
         let max: f32 = size_tracks(&columns.tracks, &mut wishes, None, gap, false).iter().sum();
         wishes.iter_mut().for_each(|w| w.max = w.min);
         let min: f32 = size_tracks(&columns.tracks, &mut wishes, None, gap, false).iter().sum();
@@ -441,10 +501,10 @@ impl Layouter<'_> {
             }
         }
         let (items, columns, rows) = self.grid_items(id, Some(room), inner);
-        let gap = style.column_gap.map_or(0.0, |g| g.of(room));
+        let gap = self.column_gap(id, room);
         let row_gap = style.row_gap.of(inner.unwrap_or(0.0));
         let fills = |a: Align| matches!(a, Align::Normal | Align::Stretch);
-        let mut wishes = self.width_wishes(&items);
+        let mut wishes = self.width_wishes(&items, gap);
         let widths = size_tracks(
             &columns.tracks,
             &mut wishes,
@@ -466,6 +526,10 @@ impl Layouter<'_> {
         for item in &items {
             let (left, cell) = area(item.column, item.columns, &lefts, &widths);
             let s = self.frame(item.id).style.clone();
+            if s.subgrid_columns {
+                let spanned = widths.iter().skip(item.column).take(item.columns).copied().collect();
+                self.share_columns(item.id, spanned, gap, cell);
+            }
             let justify = match s.justify_self {
                 Align::Auto => style.justify_items,
                 own => own,

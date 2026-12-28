@@ -1817,7 +1817,12 @@ pub fn apply_values(
                 Some(extent(first, c)?)
             }
         }
-        Property::GridTemplateColumns => style.grid_columns = tracks(values, c)?,
+        Property::GridTemplateColumns => {
+            style.grid_columns = tracks(values, c)?;
+            style.subgrid_columns = values
+                .iter()
+                .any(|v| matches!(v, CssValue::Keyword(k) if k.as_str() == "subgrid"));
+        }
         Property::GridTemplateRows => style.grid_rows = tracks(values, c)?,
         Property::GridTemplateAreas => {
             let rows = values.iter().filter_map(|v| match v {
