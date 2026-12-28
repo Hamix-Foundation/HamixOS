@@ -734,6 +734,10 @@ fn blockify(style: &mut Style, parent: &Style) {
     if in_items {
         style.float = Float::None;
     }
+    style.block_level = !matches!(
+        style.display,
+        Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
+    );
     if in_items || style.is_out_of_flow() || style.float != Float::None {
         style.display = match style.display {
             Display::Inline

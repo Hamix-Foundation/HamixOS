@@ -629,7 +629,11 @@ impl Layouter<'_> {
             Piece::Out(child) => {
                 if !self.frame(child).is_floating() {
                     let (l, _) = self.limits(flow, flow.y);
-                    let (x, y) = (l + flow.cursor, flow.y);
+                    let starts_a_line = self.frame(child).style.block_level && flow.solid;
+                    let (x, y) = match starts_a_line {
+                        true => (l, flow.y + self.frame(flow.id).style.line_height_px()),
+                        false => (l + flow.cursor, flow.y),
+                    };
                     let frame = self.frame_mut(child);
                     (frame.x, frame.y) = (x, y);
                 }

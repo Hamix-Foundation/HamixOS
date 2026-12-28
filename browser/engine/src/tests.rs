@@ -1152,3 +1152,13 @@ fn a_share_of_padding_on_an_absolute_box_is_taken_from_its_container() {
     let placed = by_id(&page, "a");
     assert_eq!((placed.x, placed.width, placed.height), (560.0, 40.0, 260.0));
 }
+
+#[test]
+fn an_absolute_block_after_words_stands_on_the_next_line() {
+    let page = page(
+        "<body style=margin:0><div style=width:300px;line-height:20px>words \
+         <a id=a style=position:absolute;display:block>b</a><a id=c style=position:absolute>d</a></div>",
+    );
+    let (block, inline) = (by_id(&page, "a"), by_id(&page, "c"));
+    assert_eq!((block.x, block.y, inline.y), (0.0, 20.0, 0.0));
+}
