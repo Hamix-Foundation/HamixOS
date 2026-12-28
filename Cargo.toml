@@ -80,6 +80,36 @@ opt-level = 3
 [profile.dev.package.hxweb-wire]
 opt-level = 3
 
+[profile.dev.package.hxweb]
+opt-level = 3
+
+[profile.dev.package.hxweb-brotli]
+opt-level = 3
+
+[profile.dev.package.hxweb-gl]
+opt-level = 3
+
+[profile.dev.package.hxweb-image]
+opt-level = 3
+
+[profile.dev.package.hxweb-inflate]
+opt-level = 3
+
+[profile.dev.package.hxweb-net]
+opt-level = 3
+
+[profile.dev.package.hxweb-sandbox]
+opt-level = 3
+
+[profile.dev.package.hxweb-tls]
+opt-level = 3
+
+[profile.dev.package.nook-browser]
+opt-level = 3
+
+[profile.dev.package.nook-browser-core]
+opt-level = 3
+
 [profile.release]
 panic = "abort"
 opt-level = 3
