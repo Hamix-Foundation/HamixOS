@@ -1020,3 +1020,14 @@ fn a_dashed_border_is_drawn_as_separate_strokes() {
     assert!(painted("dashed") > solid + 20);
     assert!(painted("dotted") > painted("dashed"));
 }
+
+#[test]
+fn all_takes_back_what_came_before_it() {
+    let page = page(
+        "<style>div { width: 50px; height: 30px; padding: 9px } .a { all: revert; height: 10px }\
+         .b { all: unset; height: 12px }</style><div class=a id=a></div><div class=b id=b></div><p id=p>x</p>",
+    );
+    let (a, b, p) = (by_id(&page, "a"), by_id(&page, "b"), by_id(&page, "p"));
+    assert_eq!((a.width, a.height), (p.width, 10.0));
+    assert_eq!((b.height, b.width), (0.0, 0.0));
+}

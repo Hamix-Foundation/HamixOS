@@ -16,6 +16,7 @@ pub enum Wide {
     Inherit,
     Initial,
     Unset,
+    Revert,
 }
 
 #[derive(Clone, Debug)]
@@ -128,7 +129,8 @@ fn alias(name: &str) -> String {
 fn is_shorthand(name: &str) -> bool {
     matches!(
         name,
-        "margin"
+        "all"
+            | "margin"
             | "padding"
             | "inset"
             | "margin-inline"
@@ -221,7 +223,8 @@ fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
     match word.to_ascii_lowercase().as_str() {
         "inherit" => Some(Wide::Inherit),
         "initial" => Some(Wide::Initial),
-        "unset" | "revert" | "revert-layer" => Some(Wide::Unset),
+        "unset" => Some(Wide::Unset),
+        "revert" | "revert-layer" => Some(Wide::Revert),
         _ => None,
     }
 }
@@ -870,6 +873,13 @@ impl Declaration {
         }
     }
 
+    pub fn resets_everything(&self) -> Option<Wide> {
+        match (&self.target, &self.given) {
+            (Target::Shorthand(name), Given::Wide(wide)) if *name == "all" => Some(*wide),
+            _ => None,
+        }
+    }
+
     pub fn apply(&self, style: &mut Style, parent: &Style, context: &Context) {
         match (&self.target, &self.given) {
             (Target::Longhand(property), Given::Values(values)) => {
@@ -910,7 +920,7 @@ impl Declaration {
 fn apply_wide(property: Property, wide: Wide, style: &mut Style, parent: &Style) {
     match wide {
         Wide::Inherit => property.copy(parent, style),
-        Wide::Unset if INHERITED.contains(&property) => property.copy(parent, style),
+        Wide::Unset | Wide::Revert if INHERITED.contains(&property) => property.copy(parent, style),
         _ => property.copy(&Style::initial(), style),
     }
 }

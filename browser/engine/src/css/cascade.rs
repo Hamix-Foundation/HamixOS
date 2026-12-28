@@ -4,7 +4,7 @@ use super::longhand::Property;
 use super::media::Medium;
 use super::media::matches as fits;
 use super::parser::{Condition, FaceRule, Keyframe, Stylesheet, parse_inline};
-use super::property::{Declaration, Given, Target, resolve_variables};
+use super::property::{Declaration, Given, Target, Wide, resolve_variables};
 use super::restyle::{StyleStore, Traces};
 use super::selector::{
     Combinator, ElementState, PseudoElement, Reach, Selector, Simple, matches, matches_host, matches_part,
@@ -528,7 +528,7 @@ impl<'a> Matcher<'a> {
                 .flat_map(|l| l.iter())
                 .filter(move |d| d.important == important)
         };
-        let all: Vec<&'d Declaration> = ordered(false).chain(ordered(true)).collect();
+        let mut all: Vec<&'d Declaration> = ordered(false).chain(ordered(true)).collect();
         if all.iter().any(|d| d.is_custom()) {
             let mut variables = (*style.variables).clone();
             for declaration in &all {
@@ -568,6 +568,26 @@ impl<'a> Matcher<'a> {
             }
             if variables != *parent.variables {
                 style.variables = Rc::new(variables);
+            }
+        }
+        let reset = all
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, d)| d.resets_everything().map(|wide| (at, wide)));
+        if let Some((at, wide)) = reset {
+            let browser = lists[..first_page.min(lists.len())].iter().flat_map(|l| l.iter());
+            let kept = match wide {
+                Wide::Revert => browser.filter(|d| !d.important).count().min(at),
+                Wide::Inherit | Wide::Initial | Wide::Unset => 0,
+            };
+            all.drain(kept..=at);
+            if wide == Wide::Initial {
+                style = Style {
+                    variables: style.variables,
+                    zoom: style.zoom,
+                    ..Style::initial()
+                };
             }
         }
         let is_zoom = |d: &&&Declaration| matches!(d.target, Target::Longhand(Property::Zoom));
