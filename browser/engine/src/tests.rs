@@ -1042,3 +1042,13 @@ fn a_column_group_gives_a_table_its_widths() {
     );
     assert_eq!((by_id(&page, "a").width, by_id(&page, "b").width), (430.0, 470.0));
 }
+
+#[test]
+fn a_length_divided_by_a_length_is_a_number() {
+    let page = page(
+        "<style>body{margin:0}.box{width:700px;container-type:inline-size}\
+         .in{width:1400px;height:100px;zoom:min(1,calc(100cqw / 1400px))}</style>\
+         <div class=box><div class=in id=a></div></div>",
+    );
+    assert_eq!((by_id(&page, "a").width, by_id(&page, "a").height), (700.0, 50.0));
+}

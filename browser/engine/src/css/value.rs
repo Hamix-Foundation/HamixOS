@@ -42,6 +42,12 @@ pub struct Measure {
     pub number: f32,
 }
 
+impl Measure {
+    fn is_length(self) -> bool {
+        self.px != 0.0 && self.percent == 0.0 && self.number == 0.0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub font_size: f32,
@@ -169,6 +175,13 @@ impl Math {
                 };
                 for (divide, item) in items {
                     let value = item.evaluate(c)?;
+                    if *divide && value.is_length() && all.is_length() {
+                        all = Measure {
+                            number: all.px / value.px,
+                            ..Measure::default()
+                        };
+                        continue;
+                    }
                     let (base, factor) = match (divide, value.px == 0.0 && value.percent == 0.0) {
                         (true, _) if value.number == 0.0 => return None,
                         (true, _) => (all, 1.0 / value.number),
