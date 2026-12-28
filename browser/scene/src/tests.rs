@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -5,7 +6,7 @@ use alloc::vec;
 use hxdraw::{Color, ImageMut, Radii, Rect};
 
 use crate::codec::{Reader, Writer};
-use crate::{Fill, FontStyle, Item, Layer, Painter, Scene, TextRun, Typefaces, View};
+use crate::{Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Painter, Scene, TextRun, Typefaces, View};
 
 const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
@@ -112,4 +113,41 @@ fn sticky_layers_stop_at_their_limit() {
     assert_eq!(painted(&page, 0)[5 * 20], RED.0);
     assert_eq!(painted(&page, 12)[0], RED.0);
     assert_eq!(painted(&page, 18)[2 * 20], Color::WHITE.0);
+}
+
+#[test]
+fn a_kept_layer_paints_the_same_and_is_not_reused_after_a_change() {
+    let faces = Typefaces::parse(SANS, BOLD, MONO).unwrap();
+    let mut layers = Layers::default();
+    let mut kept = |scene: &Scene| {
+        let mut pixels = vec![0u32; 400];
+        let mut image = ImageMut::new(&mut pixels, 20, 20, 20).unwrap();
+        let painter = Painter {
+            faces: &faces,
+            pictures: &BTreeMap::new(),
+            offsets: &BTreeMap::new(),
+            sketches: &BTreeMap::new(),
+        };
+        let area = Rect::sized(20, 20);
+        painter.paint_keeping(&mut image, scene, View { area, scroll: 0 }, &mut layers);
+        pixels
+    };
+    let grouped = |scale: f32, color: Color| {
+        scene(vec![
+            Item::PushGroup(Box::new(Group {
+                area: Rect::new(2, 2, 12, 12),
+                matrix: Matrix([scale, 0.0, 0.0, scale, 1.0, 1.0]),
+                opacity: 200,
+                blur: 0,
+                veil: None,
+            })),
+            solid(Rect::new(2, 2, 12, 6), color),
+            solid(Rect::new(2, 8, 12, 6), Color::BLACK),
+            Item::Pop,
+        ])
+    };
+    for (scale, color) in [(1.2, RED), (0.8, RED), (0.8, Color::BLACK)] {
+        let drawn = grouped(scale, color);
+        assert_eq!(kept(&drawn), painted(&drawn, 0), "scale {scale}");
+    }
 }

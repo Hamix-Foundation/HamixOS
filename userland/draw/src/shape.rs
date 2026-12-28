@@ -230,8 +230,11 @@ impl SoftEdge {
     fn alpha(&self, x: i64, y: i64) -> u32 {
         let dx = Self::outside(x, self.left, self.right);
         let dy = Self::outside(y, self.top, self.bottom);
-        let squared = (dx * dx + dy * dy) * DISTANCE_UNIT * DISTANCE_UNIT;
-        let depth = (self.inset + self.blur) * DISTANCE_UNIT - squared.isqrt();
+        let distance = match dx == 0 || dy == 0 {
+            true => (dx + dy) * DISTANCE_UNIT,
+            false => ((dx * dx + dy * dy) * DISTANCE_UNIT * DISTANCE_UNIT).isqrt(),
+        };
+        let depth = (self.inset + self.blur) * DISTANCE_UNIT - distance;
         let span = 2 * self.blur * DISTANCE_UNIT;
         let t = depth.clamp(0, span) * FADE_ONE / span;
         let smooth = t * t / FADE_ONE * (3 * FADE_ONE - 2 * t) / FADE_ONE;
@@ -331,12 +334,17 @@ impl ImageMut<'_> {
                 _ => end..end,
             };
             let row = self.span(clip.x as u32, y as u32, clip.width as usize);
+            let straight = edge.alpha(edge.left, i64::from(y));
             for x in (first..skipped.start).chain(skipped.end..end) {
                 let open = match covered {
                     Some(span) if span.covers(x) => FULL - cover_at(&hole, span, x as i32, y),
                     _ => FULL,
                 };
-                let alpha = edge.alpha(x, i64::from(y)) * open / FULL;
+                let faded = match x >= edge.left && x < edge.right {
+                    true => straight,
+                    false => edge.alpha(x, i64::from(y)),
+                };
+                let alpha = faded * open / FULL;
                 if alpha != 0 {
                     let pixel = &mut row[(x - first) as usize];
                     *pixel = color.fade(alpha).over(Color(*pixel)).0;

@@ -38,6 +38,7 @@ pub struct Tab<L> {
     pub seen: u64,
     pub scene: Scene,
     pub pictures: Picture,
+    pub pictured: u64,
     pub offsets: Offsets,
     pub sketches: Sketches,
     marks: Option<Vec<Rect>>,
@@ -95,6 +96,7 @@ impl<L: Link> Tab<L> {
             seen: 0,
             scene: Scene::default(),
             pictures: Picture::new(),
+            pictured: 0,
             offsets: Offsets::new(),
             sketches: Sketches::new(),
             marks: None,
@@ -136,6 +138,7 @@ impl<L: Link> Tab<L> {
         self.loading = false;
         self.editing = false;
         self.pictures.clear();
+        self.pictured += 1;
     }
 
     pub fn fail(&mut self) {
@@ -354,6 +357,7 @@ impl<L: Link> Tab<L> {
                             pixels,
                         };
                         self.pictures.insert(image, bitmap);
+                        self.pictured += 1;
                         self.mark_picture(image);
                     }
                     self.send(Command::Film(Notice::Painted { film: image }));
@@ -369,6 +373,7 @@ impl<L: Link> Tab<L> {
                 }
                 Report::Forget(image) => {
                     self.pictures.remove(&image);
+                    self.pictured += 1;
                 }
                 Report::Hover { link, text } => {
                     self.link = link;
@@ -415,6 +420,7 @@ impl<L: Link> Tab<L> {
                 Report::Film(order) => {
                     if let Order::Close { film } = order {
                         self.pictures.remove(&film);
+                        self.pictured += 1;
                     }
                     if let Some(engine) = &self.engine {
                         engine.play(order);
@@ -451,6 +457,7 @@ impl<L: Link> Tab<L> {
                         pixels,
                     };
                     self.pictures.insert(film, bitmap);
+                    self.pictured += 1;
                     shown.push(film);
                 }
                 other => self.send(Command::Film(other)),

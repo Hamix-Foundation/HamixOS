@@ -52,12 +52,10 @@ impl Color {
 
     pub fn mix(self, other: Self, weight: u32) -> Self {
         let weight = weight.min(256);
-        let channel = |shift: u32| {
-            let a = (self.0 >> shift) & 0xff;
-            let b = (other.0 >> shift) & 0xff;
-            ((a * (256 - weight) + b * weight + 128) >> 8) << shift
-        };
-        Self(channel(24) | channel(16) | channel(8) | channel(0))
+        let rest = 256 - weight;
+        let rb = (self.0 & RED_BLUE) * rest + (other.0 & RED_BLUE) * weight + 0x0080_0080;
+        let ag = ((self.0 >> 8) & RED_BLUE) * rest + ((other.0 >> 8) & RED_BLUE) * weight + 0x0080_0080;
+        Self(((rb >> 8) & RED_BLUE) | (ag & ALPHA_GREEN))
     }
 
     pub const fn swap_red_blue(self) -> Self {

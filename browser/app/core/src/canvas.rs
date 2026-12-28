@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxdraw::{Damage, Image, ImageMut, Rect};
-use hxweb_scene::{Painter, Typefaces, View, still_places};
+use hxweb_scene::{Layers, Painter, Typefaces, View, still_places};
 
 use crate::tab::{Link, Tab};
 
@@ -16,11 +16,14 @@ pub struct Canvas {
     touched: Damage,
     still: Damage,
     late: Vec<Rect>,
+    layers: Layers,
+    pictured: u64,
 }
 
 impl Canvas {
     pub fn invalidate(&mut self) {
         self.valid = false;
+        self.layers.clear();
     }
 
     pub fn update<L: Link>(&mut self, tab: &mut Tab<L>, faces: &Typefaces, size: (u32, u32)) -> Damage {
@@ -30,6 +33,9 @@ impl Canvas {
             self.pixels.clear();
             self.pixels.resize(width as usize * height as usize, 0);
             (self.size, self.valid) = (size, false);
+        }
+        if core::mem::replace(&mut self.pictured, tab.pictured) != tab.pictured {
+            self.layers.clear();
         }
         let marks = tab.take_marks();
         self.valid &= marks.is_some();
@@ -106,7 +112,7 @@ impl Canvas {
             area: whole,
             scroll: tab.top,
         };
-        painter.paint(&mut image, &tab.scene, view);
+        painter.paint_keeping(&mut image, &tab.scene, view, &mut self.layers);
     }
 
     pub fn update_places<L: Link>(&mut self, tab: &Tab<L>, faces: &Typefaces, places: &[Rect]) {
