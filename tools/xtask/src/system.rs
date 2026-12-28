@@ -527,6 +527,7 @@ fn windows(machine: &mut Machine, dump: &Path) -> Result<(), String> {
             axis("abs", "y", absolute(INSIDE_FIRST.1, height)),
         ],
     )?;
+    std::thread::sleep(MOVE_SETTLE);
     send_input(machine, &[button("left", true)])?;
     machine.expect("hxdisplay-test: focus 1", STEP_BUDGET)?;
     machine.expect("hxdisplay-test: buttons 1 on 1 at 20,20", STEP_BUDGET)?;
@@ -656,6 +657,7 @@ fn click_with(
             axis("abs", "y", absolute(y, screen.1)),
         ],
     )?;
+    std::thread::sleep(MOVE_SETTLE);
     send_input(machine, &[button(which, true)])?;
     send_input(machine, &[button(which, false)])
 }
@@ -701,6 +703,7 @@ const DRAG_STEPS: usize = 40;
 const DRAG_BY: (usize, usize) = (60, 40);
 const DRAG_PATCH: (usize, usize) = (90, 30);
 const DRAG_SEARCH: usize = 12;
+const NUDGES: usize = 3;
 
 fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Result<(), String> {
     let title = (
@@ -739,20 +742,31 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
     let end = (title.0 + DRAG_BY.0, title.1 + DRAG_BY.1);
     pointer_at(machine, (end.0 - 1, end.1), screen)?;
     pointer_at(machine, end, screen)?;
-    std::thread::sleep(HOVER_SETTLE);
-    send_input(machine, &[button("left", false)])?;
     let differs = |image: &Image, left: usize, top: usize| {
         let there = patch(image, left, top);
         before.iter().zip(&there).filter(|(was, is)| was != is).count()
     };
-    let mut after = dump_screen(machine, dump, None)?;
-    for _ in 0..PICTURE_STEPS {
-        if differs(&after, x + DRAG_BY.0, y + DRAG_BY.1) == 0 {
+    let arrived = |machine: &mut Machine| -> Result<Image, String> {
+        let mut image = dump_screen(machine, dump, None)?;
+        for _ in 0..PICTURE_STEPS / NUDGES {
+            if differs(&image, x + DRAG_BY.0, y + DRAG_BY.1) == 0 {
+                break;
+            }
+            std::thread::sleep(HOVER_SETTLE);
+            image = dump_screen(machine, dump, None)?;
+        }
+        Ok(image)
+    };
+    for _ in 0..NUDGES {
+        if differs(&arrived(machine)?, x + DRAG_BY.0, y + DRAG_BY.1) == 0 {
             break;
         }
-        std::thread::sleep(HOVER_SETTLE);
-        after = dump_screen(machine, dump, None)?;
+        pointer_at(machine, (end.0 - 1, end.1), screen)?;
+        pointer_at(machine, end, screen)?;
     }
+    send_input(machine, &[button("left", false)])?;
+    std::thread::sleep(HOVER_SETTLE);
+    let after = arrived(machine)?;
     machine.snapshot("settings-dragged")?;
     let differing = differs(&after, x + DRAG_BY.0, y + DRAG_BY.1);
     if differing == 0 {
@@ -1434,22 +1448,39 @@ fn pointer_at(machine: &mut Machine, (x, y): (usize, usize), screen: (usize, usi
     )
 }
 
+fn outline_change(before: &Image, during: &Image, to: (usize, usize), screen: (usize, usize)) -> usize {
+    let (width, height) = screen;
+    let edge_y = to.1 + CORNER_INSET - 1;
+    (width / 4..to.0)
+        .flat_map(|x| (edge_y.saturating_sub(4)..edge_y + 4).map(move |y| (x, y)))
+        .filter(|&(x, y)| y < height && before.at(x, y) != during.at(x, y))
+        .count()
+}
+
 fn drag_corner(
     machine: &mut Machine,
     from: (usize, usize),
     to: (usize, usize),
     screen: (usize, usize),
     dump: &Path,
-) -> Result<Image, String> {
+) -> Result<usize, String> {
     pointer_at(machine, from, screen)?;
     std::thread::sleep(HOVER_SETTLE);
+    let before = dump_screen(machine, dump, None)?;
     send_input(machine, &[button("left", true)])?;
-    pointer_at(machine, to, screen)?;
-    std::thread::sleep(HOVER_SETTLE);
-    let during = dump_screen(machine, dump, None)?;
+    let mut changed = 0;
+    for _ in 0..NUDGES {
+        pointer_at(machine, (to.0 - 1, to.1), screen)?;
+        pointer_at(machine, to, screen)?;
+        std::thread::sleep(HOVER_SETTLE);
+        changed = outline_change(&before, &dump_screen(machine, dump, None)?, to, screen);
+        if changed >= OUTLINE_MIN_CHANGED {
+            break;
+        }
+    }
     machine.snapshot("resize-outline")?;
     send_input(machine, &[button("left", false)])?;
-    Ok(during)
+    Ok(changed)
 }
 
 fn resize_outline(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
@@ -1462,13 +1493,7 @@ fn resize_outline(machine: &mut Machine, width: usize, height: usize, dump: &Pat
         (corner.0 + RESIZE_BY.0).min(width - CORNER_INSET),
         (corner.1 + RESIZE_BY.1).min(height - TASKBAR_HEIGHT - CORNER_INSET),
     );
-    let before = dump_screen(machine, dump, None)?;
-    let during = drag_corner(machine, corner, pulled, screen, dump)?;
-    let edge_y = pulled.1 + CORNER_INSET - 1;
-    let changed = (width / 4..pulled.0)
-        .flat_map(|x| (edge_y.saturating_sub(4)..edge_y + 4).map(move |y| (x, y)))
-        .filter(|&(x, y)| y < height && before.at(x, y) != during.at(x, y))
-        .count();
+    let changed = drag_corner(machine, corner, pulled, screen, dump)?;
     if changed < OUTLINE_MIN_CHANGED {
         return Err(format!(
             "no resize outline along the new bottom edge ({changed} pixels changed)"
@@ -2179,11 +2204,13 @@ const TONE_HZ: f64 = 440.0;
 const TONE_TOLERANCE_HZ: f64 = 10.0;
 const TONE_PEAK: std::ops::RangeInclusive<i16> = 12_000..=20_000;
 const LOUD: i16 = 2_000;
+const STEADY_SHARE: usize = 10;
 const WAV_HEADER: usize = 44;
 
 const MENU_POINTER: (usize, usize) = (60, 22);
 const MENU_PROBE: (usize, usize) = (165, 22);
 const HOVER_SETTLE: Duration = Duration::from_millis(800);
+const MOVE_SETTLE: Duration = Duration::from_millis(300);
 const HOVER_BRIGHTNESS: u8 = 0x58;
 const PCM_FRAME: usize = 4;
 
@@ -2222,10 +2249,22 @@ fn heard_tone(wav: &[u8]) -> Result<(f64, i16), String> {
         .ok_or("the recording is silent")?;
     let last = left.iter().rposition(|s| s.abs() > LOUD).unwrap_or(first);
     let tone = &left[first..=last];
-    let crossings = tone.windows(2).filter(|pair| (pair[0] < 0) != (pair[1] < 0)).count();
-    let seconds = tone.len() as f64 / f64::from(rate);
     let peak = tone.iter().map(|s| s.saturating_abs()).max().unwrap_or(0);
-    Ok((crossings as f64 / 2.0 / seconds.max(f64::EPSILON), peak))
+    Ok((steady_frequency(tone, rate), peak))
+}
+
+fn steady_frequency(tone: &[i16], rate: u32) -> f64 {
+    let crossings: Vec<usize> = (1..tone.len())
+        .filter(|&i| (tone[i - 1] < 0) != (tone[i] < 0))
+        .collect();
+    let mut halves: Vec<usize> = crossings.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    halves.sort_unstable();
+    let Some(&median) = halves.get(halves.len() / 2) else {
+        return 0.0;
+    };
+    halves.retain(|&half| half.abs_diff(median) * STEADY_SHARE <= median);
+    let samples: usize = halves.iter().sum();
+    halves.len() as f64 * f64::from(rate) / 2.0 / samples.max(1) as f64
 }
 
 fn sound(machine: &mut Machine, arch: Arch) -> Result<(), String> {
@@ -2595,6 +2634,7 @@ fn pointer(machine: &mut Machine) -> Result<(), String> {
         started(machine, line)?;
     }
     send_input(machine, &[axis("abs", "x", 16384), axis("abs", "y", 8192)])?;
+    std::thread::sleep(MOVE_SETTLE);
     send_input(machine, &[button("left", true)])?;
     machine.expect("hxinput-probe: buttons 1 at 32768,16384", STEP_BUDGET)?;
     send_input(machine, &[button("left", false)])?;
