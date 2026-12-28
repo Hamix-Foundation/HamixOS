@@ -735,6 +735,11 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
         );
         pointer_at(machine, at, screen)?;
     }
+    std::thread::sleep(HOVER_SETTLE);
+    let end = (title.0 + DRAG_BY.0, title.1 + DRAG_BY.1);
+    pointer_at(machine, (end.0 - 1, end.1), screen)?;
+    pointer_at(machine, end, screen)?;
+    std::thread::sleep(HOVER_SETTLE);
     send_input(machine, &[button("left", false)])?;
     let differs = |image: &Image, left: usize, top: usize| {
         let there = patch(image, left, top);
