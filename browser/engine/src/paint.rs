@@ -1684,6 +1684,22 @@ impl<'a> Canvas<'a> {
                 }
             }
             Some(ControlKind::Text | ControlKind::Area) => self.caret(frame, node),
+            Some(ControlKind::Other) if !style.bare => match element.get("type") {
+                Some(kind) if kind.eq_ignore_ascii_case("range") => {
+                    let share = controls::slider_share(element, &controls::value(self.document, node));
+                    self.slider(&area, share, accent);
+                }
+                Some(kind) if kind.eq_ignore_ascii_case("color") => {
+                    let chosen = controls::value(self.document, node);
+                    let tint = crate::css::color_from_text(chosen.trim()).unwrap_or(Rgba::new(0, 0, 0, 255));
+                    self.push(Item::Box {
+                        area: snapped(&frame.content_box()),
+                        corners: Radii::default(),
+                        fill: Fill::Solid(color(tint)),
+                    });
+                }
+                _ => {}
+            },
             None if matches!(element.tag.as_str(), "progress" | "meter") => {
                 let number = |name: &str| element.get(name).and_then(|v| v.parse::<f32>().ok());
                 let most = number("max").unwrap_or(1.0).max(1e-6);
@@ -1712,6 +1728,36 @@ impl<'a> Canvas<'a> {
                 [1.0; 4],
                 [accent; 4],
             );
+        }
+    }
+
+    fn slider(&mut self, area: &Bounds, share: f32, accent: Rgba) {
+        let knob = area.height.min(area.width).min(16.0);
+        let reach = area.width - knob;
+        let track = |width: f32| Bounds {
+            x: area.x,
+            y: area.y + area.height / 2.0 - 2.0,
+            width,
+            height: 4.0,
+        };
+        let handle = Bounds {
+            x: area.x + reach * share,
+            y: area.y + (area.height - knob) / 2.0,
+            width: knob,
+            height: knob,
+        };
+        let shapes = [
+            (track(area.width), Rgba::new(0xd0, 0xd0, 0xd4, 255)),
+            (track(reach * share + knob / 2.0), accent),
+            (handle, accent),
+        ];
+        for (shape, tint) in shapes {
+            let shape = snapped(&shape);
+            self.push(Item::Box {
+                area: shape,
+                corners: Radii::all(shape.height / 2),
+                fill: Fill::Solid(color(tint)),
+            });
         }
     }
 

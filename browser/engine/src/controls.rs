@@ -87,8 +87,31 @@ pub fn value(document: &Document, node: NodeId) -> String {
     }
 }
 
+pub fn slider_share(element: &Element, value: &str) -> f32 {
+    let number = |text: Option<&str>| {
+        text.and_then(|t| t.trim().parse::<f32>().ok())
+            .filter(|n| n.is_finite())
+    };
+    let least = number(element.get("min")).unwrap_or(0.0);
+    let most = number(element.get("max")).unwrap_or(100.0).max(least);
+    let held = number(Some(value)).unwrap_or(least / 2.0 + most / 2.0);
+    ((held - least) / (most - least).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0)
+}
+
 pub fn is_checked(element: &Element) -> bool {
     element.control.checked.unwrap_or_else(|| element.has("checked"))
+}
+
+fn format_hint(element: &Element) -> &'static str {
+    let kind = element.get("type").unwrap_or("").to_ascii_lowercase();
+    match kind.as_str() {
+        "date" => "yyyy-mm-dd",
+        "time" => "--:--",
+        "datetime-local" => "yyyy-mm-dd --:--",
+        "month" => "yyyy-mm",
+        "week" => "yyyy-Www",
+        _ => "",
+    }
 }
 
 pub fn shown_text(document: &Document, node: NodeId, element: &Element) -> Option<Shown> {
@@ -103,7 +126,10 @@ pub fn shown_text(document: &Document, node: NodeId, element: &Element) -> Optio
             let text = value(document, node);
             if text.is_empty() {
                 return Some(Shown {
-                    text: element.get("placeholder").unwrap_or("").into(),
+                    text: element
+                        .get("placeholder")
+                        .unwrap_or_else(|| format_hint(element))
+                        .into(),
                     placeholder: true,
                 });
             }
@@ -164,4 +190,19 @@ pub fn default_button(document: &Document, form: NodeId) -> Option<NodeId> {
         kind == Some(ControlKind::Submit) && form_of(document, *n) == Some(form)
     };
     document.descendants(crate::dom::ROOT).find(is_submit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slider_stands_where_its_value_is_between_its_ends() {
+        let document = crate::html::parse("<input type=range min=10 max=20 id=a><input type=range id=b>", false);
+        let element = |id: &str| document.by_id(id).and_then(|n| document.element(n)).expect("an input");
+        assert_eq!(slider_share(element("a"), "12.5"), 0.25);
+        assert_eq!(slider_share(element("a"), "90"), 1.0);
+        assert_eq!(slider_share(element("a"), ""), 0.5);
+        assert_eq!(slider_share(element("b"), "nan"), 0.5);
+    }
 }
