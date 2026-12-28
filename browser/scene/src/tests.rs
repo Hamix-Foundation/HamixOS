@@ -6,7 +6,10 @@ use alloc::vec;
 use hxdraw::{Color, ImageMut, Radii, Rect};
 
 use crate::codec::{Reader, Writer};
-use crate::{Bitmap, Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Painter, Scene, TextRun, Typefaces, View};
+use crate::{
+    Bitmap, Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Offsets, Painter, Scene, TextRun, Typefaces, View,
+    picture_places,
+};
 
 const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
@@ -186,4 +189,41 @@ fn an_enlarged_picture_repeats_its_pixels() {
         };
         assert_eq!(*pixel, wanted.0, "{x} {y}");
     }
+}
+
+#[test]
+fn a_new_picture_beside_a_scaled_group_repaints_only_its_own_place() {
+    let picture = |x, image| Item::Picture {
+        area: Rect::new(x, 0, 10, 10),
+        corners: Radii::default(),
+        image,
+    };
+    let group = Group {
+        area: Rect::new(100, 0, 10, 10),
+        matrix: Matrix([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+        opacity: 128,
+        blur: 0,
+        veil: None,
+    };
+    let shown = scene(vec![
+        picture(0, 1),
+        Item::PushGroup(Box::new(group)),
+        picture(100, 2),
+        Item::Pop,
+    ]);
+    let view = View {
+        area: Rect::sized(400, 400),
+        scroll: 0,
+    };
+    let places = |image| picture_places(&shown, &[image], view, &Offsets::new()).rects().to_vec();
+    let first = places(1);
+    assert!(
+        first.len() == 1 && first[0].contains(9, 9) && !first[0].contains(14, 0),
+        "{first:?}"
+    );
+    let second = places(2);
+    assert!(
+        second.len() == 1 && second[0].contains(219, 19) && !second[0].contains(9, 9),
+        "{second:?}"
+    );
 }

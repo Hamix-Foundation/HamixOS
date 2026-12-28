@@ -10,7 +10,7 @@ mod item;
 mod paint;
 mod typeface;
 
-pub use changes::{changes, still_places};
+pub use changes::{changes, picture_places, still_places};
 pub use hxdraw::{Color, Radii, Rect};
 pub use item::{Blend, Fill, FontStyle, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil};
 pub use paint::{Bitmap, Layers, Offsets, Painter, Picture, View, whole};

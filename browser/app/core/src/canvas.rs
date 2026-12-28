@@ -34,9 +34,7 @@ impl Canvas {
             self.pixels.resize(width as usize * height as usize, 0);
             (self.size, self.valid) = (size, false);
         }
-        if core::mem::replace(&mut self.pictured, tab.pictured) != tab.pictured {
-            self.layers.clear();
-        }
+        self.forget_old_pictures(tab.pictured);
         let marks = tab.take_marks();
         self.valid &= marks.is_some();
         let delta = tab.top - self.top;
@@ -115,7 +113,14 @@ impl Canvas {
         painter.paint_keeping(&mut image, &tab.scene, view, &mut self.layers);
     }
 
+    fn forget_old_pictures(&mut self, pictured: u64) {
+        if core::mem::replace(&mut self.pictured, pictured) != pictured {
+            self.layers.forget_pictures();
+        }
+    }
+
     pub fn update_places<L: Link>(&mut self, tab: &Tab<L>, faces: &Typefaces, places: &[Rect]) {
+        self.forget_old_pictures(tab.pictured);
         if self.valid && tab.top == self.top {
             let whole = Rect::sized(self.size.0, self.size.1);
             for place in places {

@@ -45,6 +45,7 @@ struct Kept {
     veil: Option<Veil>,
     glyphs: usize,
     offsets: Offsets,
+    has_pictures: bool,
     pixels: Vec<u32>,
 }
 
@@ -56,6 +57,10 @@ pub struct Layers {
 impl Layers {
     pub fn clear(&mut self) {
         self.kept.clear();
+    }
+
+    pub fn forget_pictures(&mut self) {
+        self.kept.retain(|k| !k.has_pictures);
     }
 }
 
@@ -366,6 +371,7 @@ impl Painter<'_> {
                 veil: group.veil.clone(),
                 glyphs,
                 offsets: self.offsets.clone(),
+                has_pictures: items.iter().any(|i| matches!(i, Item::Picture { .. })),
                 pixels,
             });
         }

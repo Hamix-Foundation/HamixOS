@@ -2,7 +2,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use core::cell::Cell;
-use hxweb_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, whole};
+use hxweb_scene::{
+    Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, picture_places, whole,
+};
 use hxweb_wire::{Allowed, Command, Key, Notice, Order, Pointer, Report};
 
 use crate::address::START;
@@ -12,6 +14,7 @@ const MAX_HISTORY: usize = 200;
 const MAX_PIXELS: usize = 24 << 20;
 const MAX_FAILURES: u32 = 2;
 const MAX_MARKS: usize = 24;
+const FARTHEST: u32 = 1 << 20;
 
 struct Visit {
     url: String,
@@ -302,11 +305,6 @@ impl<L: Link> Tab<L> {
     }
 
     fn mark_picture(&mut self, image: u32) {
-        let is_moved = |i: &Item| matches!(i, Item::PushGroup(g) if !g.matrix.is_shift());
-        if self.scene.items.iter().any(is_moved) {
-            self.marks = None;
-            return;
-        }
         for place in self.places_of(&[image]) {
             self.mark(place);
         }
@@ -491,15 +489,13 @@ impl<L: Link> Tab<L> {
     }
 
     pub fn places_of(&self, pictures: &[u32]) -> Vec<Rect> {
-        let mut places = Vec::new();
-        self.walk(|item, shift| {
-            if let Item::Picture { area, image, .. } = item
-                && pictures.contains(image)
-            {
-                places.push(Rect::new(area.x - shift.0, area.y - shift.1, area.width, area.height));
-            }
-        });
-        places
+        let view = View {
+            area: Rect::sized(self.scene.width, FARTHEST),
+            scroll: self.top,
+        };
+        picture_places(&self.scene, pictures, view, &self.offsets)
+            .rects()
+            .to_vec()
     }
 
     pub fn scroller_at(&self, x: i32, y: i32) -> Option<(u32, i32)> {

@@ -139,6 +139,26 @@ fn mark(scene: &Scene, changed: &[bool], view: View, offsets: &Offsets, out: &mu
     }
 }
 
+pub fn picture_places(scene: &Scene, pictures: &[u32], view: View, offsets: &Offsets) -> Damage {
+    let mut changed = alloc::vec![false; scene.items.len()];
+    let mut blurred = Vec::new();
+    for (at, item) in scene.items.iter().enumerate() {
+        match item {
+            Item::Pop => drop(blurred.pop()),
+            Item::PushGroup(group) => blurred.push((group.blur > 0).then_some(at)),
+            push if push.is_push() => blurred.push(None),
+            Item::Picture { image, .. } if pictures.contains(image) => {
+                let outermost = blurred.iter().flatten().next().copied();
+                changed[outermost.unwrap_or(at)] = true;
+            }
+            _ => {}
+        }
+    }
+    let mut out = Damage::new();
+    mark(scene, &changed, view, offsets, &mut out);
+    out
+}
+
 pub fn changes(old: &Scene, new: &Scene, view: View, offsets: &Offsets) -> Option<Damage> {
     let is_same = (old.width, old.height, old.background) == (new.width, new.height, new.background);
     if !is_same {
