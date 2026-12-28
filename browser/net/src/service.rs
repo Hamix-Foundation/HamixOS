@@ -331,12 +331,11 @@ impl Fetcher {
             _ => "gzip, br",
         };
         let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: {}\r\n\
-             Accept-Language: en-US,en;q=0.8\r\nAccept-Encoding: {encoding}\r\nConnection: keep-alive\r\n",
+            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\n\
+             Accept-Encoding: {encoding}\r\nConnection: keep-alive\r\n",
             hop.method,
             url.target(),
             url.authority(),
-            accepts(request.destination),
         );
         let mut field = |name: &str, value: &str| {
             head.push_str(name);
@@ -344,6 +343,18 @@ impl Fetcher {
             head.push_str(value);
             head.push_str("\r\n");
         };
+        let usual = [
+            ("Accept", accepts(request.destination)),
+            ("Accept-Language", "en-US,en;q=0.8"),
+        ];
+        for (name, value) in usual {
+            if !extra
+                .iter()
+                .any(|(own, v)| own.eq_ignore_ascii_case(name) && allows_header(own, v))
+            {
+                field(name, value);
+            }
+        }
         if let Some(page) = hop.page {
             if let Some(referrer) = request.referrer.value(page, url) {
                 field("Referer", &referrer);
@@ -442,5 +453,48 @@ impl Fetcher {
                 since: Instant::now(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(headers: &[(&str, &str)]) -> String {
+        let fetcher = Fetcher::new(TrustStore::from_pem(""), Box::new(std::io::empty()));
+        let request = Request {
+            id: 1,
+            destination: Destination::Data,
+            method: "GET".into(),
+            url: "https://example.com/data".into(),
+            page: None,
+            top: None,
+            cookies: Vec::new(),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+            body: Vec::new(),
+            fresh: false,
+            referrer: Default::default(),
+        };
+        let hop = Hop {
+            request: &request,
+            page: None,
+            top: None,
+            method: "GET",
+            body: &[],
+        };
+        let url = Url::parse(&request.url).expect("url");
+        String::from_utf8(fetcher.compose(&hop, &url, None, &request.headers)).expect("text")
+    }
+
+    #[test]
+    fn a_header_of_the_page_takes_the_place_of_the_usual_one() {
+        let own = sent(&[("accept", "application/json")]);
+        let named: Vec<&str> = own
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("accept:"))
+            .collect();
+        assert_eq!(named, ["accept: application/json"]);
+        assert!(own.contains("\r\nAccept-Language: "));
+        assert!(sent(&[]).contains("\r\nAccept: "));
     }
 }
