@@ -11,7 +11,7 @@ mod url;
 
 pub use fetch::{Destination, Failure, Reply, Request, Response};
 pub use film::{Hardware, Notice, Order, Pace, UNKNOWN_LENGTH};
-pub use page::{Allowed, Command, Drawn, Key, Modifiers, Pointer, Report};
+pub use page::{Allowed, Command, Drawn, Key, MAX_PICKED_BYTES, Modifiers, PickedFile, Pointer, Report};
 pub use referrer::Referrer;
 pub use url::{Origin, Url, decode_percent, encode_form};
 

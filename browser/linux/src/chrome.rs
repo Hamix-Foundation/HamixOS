@@ -10,13 +10,13 @@ const TEXT_SIZE: f32 = 13.0;
 const ICON: f32 = 12.0;
 const STROKE: f32 = 1.6;
 const TAB_WIDTH: u32 = 200;
-const BACKGROUND: Color = Color(0xff2b_2b2b);
-const FIELD: Color = Color(0xff1e_1e1e);
-const FOCUS: Color = Color(0xff4a_86c5);
-const SELECTED: Color = Color(0xff2f_5d8c);
-const TEXT: Color = Color(0xffe6_e6e6);
-const FAINT: Color = Color(0xff8c_8c8c);
-const HOVER: Color = Color(0xff3d_3d3d);
+pub const BACKGROUND: Color = Color(0xff2b_2b2b);
+pub const FIELD: Color = Color(0xff1e_1e1e);
+pub const FOCUS: Color = Color(0xff4a_86c5);
+pub const SELECTED: Color = Color(0xff2f_5d8c);
+pub const TEXT: Color = Color(0xffe6_e6e6);
+pub const FAINT: Color = Color(0xff8c_8c8c);
+pub const HOVER: Color = Color(0xff3d_3d3d);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -159,7 +159,7 @@ pub fn fitted<'a>(faces: &Typefaces, text: &'a str, width: f32, keeps_end: bool)
     rest
 }
 
-fn write(target: &mut ImageMut, faces: &Typefaces, text: &str, at: (i32, i32), color: Color) -> f32 {
+pub fn write(target: &mut ImageMut, faces: &Typefaces, text: &str, at: (i32, i32), color: Color) -> f32 {
     let width = faces.width(PLAIN, TEXT_SIZE, 0.0, text);
     let run = TextRun {
         x: at.0 as f32,

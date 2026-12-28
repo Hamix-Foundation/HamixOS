@@ -9,6 +9,7 @@ mod engine;
 mod error;
 mod settings;
 mod tabs;
+mod transfer;
 mod view;
 
 use alloc::string::String;

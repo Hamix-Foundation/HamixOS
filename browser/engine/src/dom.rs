@@ -78,6 +78,10 @@ pub struct Document {
 pub const ROOT: NodeId = NodeId(0);
 
 impl Element {
+    pub fn is_modal(&self) -> bool {
+        self.tag.as_str() == "dialog" && self.control.shown && self.has("open")
+    }
+
     pub fn new(tag: Atom, foreign: bool, attributes: Vec<(Atom, Rc<str>)>) -> Self {
         let mut element = Self {
             tag,

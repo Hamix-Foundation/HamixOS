@@ -8,8 +8,8 @@ use hxrt::println;
 use hxrt::time::monotonic_ns;
 use hxweb_scene::Typefaces;
 use hxweb_wire::{Allowed, Command, Hardware, Key as PageKey, Modifiers, Notice, Pointer};
-use nook_browser_core::{Canvas, Life, Link, START, resolve};
-use nook_ui::app::AppWindow;
+use nook_browser_core::{Canvas, Life, Link, Pick, START, Save, resolve};
+use nook_ui::app::{AppWindow, FileMode, home_directory, is_directory, join, write_file};
 use nook_ui::fonts::Text;
 use nook_ui::session::{Child, Session};
 use nook_ui::style::Fill;
@@ -20,6 +20,7 @@ use crate::engine::{Engine, has_player};
 use crate::error::BrowserError;
 use crate::settings;
 use crate::tabs::Tab;
+use crate::transfer;
 use crate::view::{BAR_WIDTH, THUMB_LEAST, draw_hint, draw_scrollbar};
 
 const LEFT: u32 = 1;
@@ -31,6 +32,8 @@ const FRAME_NS: u64 = 16_000_000;
 const MAX_TABS: usize = 64;
 const RELIEF_NS: u64 = 400_000_000;
 const ABOUT_DIALOG: u32 = 1;
+const PICK_DIALOG: u32 = 2;
+const SAVE_DIALOG: u32 = 3;
 
 pub struct Browser<'a> {
     window: AppWindow<'a>,
@@ -47,6 +50,9 @@ pub struct Browser<'a> {
     grip: Option<i32>,
     pressed: bool,
     menu_link: Option<String>,
+    menu_at: (i32, i32),
+    picking: Option<NodeId>,
+    saving: Option<Save>,
     stale: bool,
     closing: bool,
     allowed: Allowed,
@@ -101,6 +107,9 @@ impl<'a> Browser<'a> {
             grip: None,
             pressed: false,
             menu_link: None,
+            menu_at: (0, 0),
+            picking: None,
+            saving: None,
             stale: true,
             closing: false,
             allowed,
@@ -628,7 +637,9 @@ impl<'a> Browser<'a> {
             self.send_pointer(Pointer::Press, (x, y), false);
         }
         if pressed & RIGHT != 0 {
-            self.open_page_menu(event.x, event.y);
+            self.focus_page();
+            self.menu_at = (event.x, event.y);
+            self.send_pointer(Pointer::Context, (x, y), false);
             return true;
         }
         false
@@ -651,11 +662,61 @@ impl<'a> Browser<'a> {
         }
     }
 
+    fn ask_files(&mut self, node: NodeId, pick: Pick) {
+        let (mode, title) = match pick.folder {
+            true => (FileMode::Folder, "Choose a Folder"),
+            false => (FileMode::Open, "Choose a File"),
+        };
+        let home = home_directory().unwrap_or_default();
+        self.picking = Some(node);
+        if let Err(e) = self.window.choose_file(PICK_DIALOG, mode, title, &home, "") {
+            println!("nook-browser: cannot show the file dialog: {e:?}");
+        }
+    }
+
+    fn ask_place(&mut self, save: Save) {
+        let home = home_directory().unwrap_or_default();
+        let downloads = join(&home, "Downloads");
+        let start = if is_directory(&downloads) { downloads } else { home };
+        let shown = self
+            .window
+            .choose_file(SAVE_DIALOG, FileMode::Save, "Save File", &start, &save.name);
+        self.saving = Some(save);
+        if let Err(e) = shown {
+            println!("nook-browser: cannot show the file dialog: {e:?}");
+        }
+    }
+
+    fn send_chosen(&mut self) {
+        let (Some(path), Some(node)) = (self.window.take_chosen_file(), self.picking.take()) else {
+            return;
+        };
+        let Some(files) = transfer::gather(&path) else {
+            println!("nook-browser: cannot read {path}, or it is too large to send to a page");
+            return;
+        };
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.node == node) {
+            tab.send(Command::Files(files));
+        }
+    }
+
+    fn save_chosen(&mut self) {
+        let (Some(path), Some(save)) = (self.window.take_chosen_file(), self.saving.take()) else {
+            return;
+        };
+        match write_file(&path, &save.bytes) {
+            Ok(()) => println!("nook-browser: saved {path}"),
+            Err(e) => println!("nook-browser: cannot save {path}: {e:?}"),
+        }
+    }
+
     fn respond(&mut self, response: Response) {
         match response {
             Response::Close if self.is_page_focused() => self.closing = true,
             Response::Close => self.focus_page(),
             Response::Menu(command) => self.perform(command),
+            Response::Dialog(PICK_DIALOG, _) => self.send_chosen(),
+            Response::Dialog(SAVE_DIALOG, _) => self.save_chosen(),
             Response::Key(key) => self.page_key(key),
             Response::Command(letter) => {
                 self.shortcut(letter);
@@ -698,6 +759,7 @@ impl<'a> Browser<'a> {
     fn collect(&mut self) {
         let height = self.size.1;
         let mut to_open = Vec::new();
+        let (mut wants_menu, mut pick, mut save) = (false, None, None);
         let mut copied = None;
         let mut changed_chrome = false;
         let mut failed = false;
@@ -724,6 +786,11 @@ impl<'a> Browser<'a> {
             changed_chrome |= changes.chrome || closed;
             to_open.extend(changes.open);
             copied = changes.copied.or(copied);
+            if index == self.current {
+                wants_menu |= changes.menu;
+                pick = changes.pick.map(|p| (tab.node, p)).or(pick);
+            }
+            save = changes.save.or(save);
             if index == self.current && changes.hint {
                 self.stale = true;
             }
@@ -737,6 +804,15 @@ impl<'a> Browser<'a> {
         }
         for url in to_open {
             self.new_tab(&url, false);
+        }
+        if wants_menu {
+            self.open_page_menu(self.menu_at.0, self.menu_at.1);
+        }
+        if let Some((node, pick)) = pick {
+            self.ask_files(node, pick);
+        }
+        if let Some(save) = save {
+            self.ask_place(save);
         }
         if failed {
             self.relieved = 0;

@@ -9,6 +9,8 @@ use crate::film::{Notice, Order};
 const MAX_OFFSETS: u32 = 4096;
 const MAX_EDGE: u32 = 1 << 14;
 const MAX_LINK: usize = 1 << 16;
+const MAX_FILES: u32 = 4096;
+pub const MAX_PICKED_BYTES: usize = 128 << 20;
 const MAX_GLYPHS: u32 = 1 << 16;
 const MAX_STROKES: u32 = 1 << 18;
 
@@ -53,15 +55,29 @@ const KEYS: [Key; 13] = [
     Key::PageDown,
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedFile {
+    pub path: String,
+    pub kind: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pointer {
     Move,
     Press,
     Release,
     Leave,
+    Context,
 }
 
-const POINTERS: [Pointer; 4] = [Pointer::Move, Pointer::Press, Pointer::Release, Pointer::Leave];
+const POINTERS: [Pointer; 5] = [
+    Pointer::Move,
+    Pointer::Press,
+    Pointer::Release,
+    Pointer::Leave,
+    Pointer::Context,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowed {
@@ -126,6 +142,7 @@ pub enum Command {
     },
     SelectAll,
     Allow(Allowed),
+    Files(Vec<PickedFile>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,6 +225,15 @@ pub enum Report {
     Hover {
         link: Option<String>,
         text: bool,
+    },
+    Menu,
+    Pick {
+        multiple: bool,
+        folder: bool,
+    },
+    Save {
+        name: String,
+        bytes: Vec<u8>,
     },
     Progress {
         done: u32,
@@ -310,6 +336,15 @@ impl Command {
                 w.byte(11);
                 w.byte(allowed.bits());
             }
+            Self::Files(files) => {
+                w.byte(12);
+                w.number(files.len() as u32);
+                for file in files {
+                    w.text(&file.path);
+                    w.text(&file.kind);
+                    w.block(&file.bytes);
+                }
+            }
         }
         w.bytes
     }
@@ -358,6 +393,17 @@ impl Command {
             9 => Self::Copy { cut: r.flag()? },
             10 => Self::SelectAll,
             11 => Self::Allow(Allowed::from_bits(r.byte()?)),
+            12 => {
+                let count = r.number().filter(|n| *n <= MAX_FILES)?;
+                let files = (0..count).map(|_| {
+                    Some(PickedFile {
+                        path: r.text()?,
+                        kind: r.text()?,
+                        bytes: r.block()?.to_vec(),
+                    })
+                });
+                Self::Files(files.collect::<Option<_>>()?)
+            }
             _ => return None,
         })
     }
@@ -402,6 +448,17 @@ impl Report {
             Self::Forget(image) => {
                 w.byte(5);
                 w.number(*image);
+            }
+            Self::Menu => w.byte(18),
+            Self::Pick { multiple, folder } => {
+                w.byte(19);
+                w.flag(*multiple);
+                w.flag(*folder);
+            }
+            Self::Save { name, bytes } => {
+                w.byte(20);
+                w.text(name);
+                w.block(bytes);
             }
             Self::Hover { link, text } => {
                 w.byte(6);
@@ -506,6 +563,15 @@ impl Report {
             15 => Self::Film(Order::decode(r.block()?)?),
             16 => Self::Drawn(Drawn::read(&mut r)?),
             17 => Self::Copied(r.text()?),
+            18 => Self::Menu,
+            19 => Self::Pick {
+                multiple: r.flag()?,
+                folder: r.flag()?,
+            },
+            20 => Self::Save {
+                name: r.text()?,
+                bytes: r.block()?.to_vec(),
+            },
             _ => return None,
         })
     }

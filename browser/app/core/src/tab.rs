@@ -5,6 +5,7 @@ use hxweb_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sk
 use hxweb_wire::{Allowed, Command, Notice, Order, Report};
 
 use crate::address::START;
+use crate::files::safe_name;
 
 const MAX_HISTORY: usize = 200;
 const MAX_PIXELS: usize = 24 << 20;
@@ -59,6 +60,17 @@ pub struct Tab<L> {
     is_fresh: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub multiple: bool,
+    pub folder: bool,
+}
+
+pub struct Save {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 pub struct Changes {
     pub scene: bool,
@@ -67,6 +79,9 @@ pub struct Changes {
     pub open: Vec<String>,
     pub log: Vec<String>,
     pub copied: Option<String>,
+    pub menu: bool,
+    pub pick: Option<Pick>,
+    pub save: Option<Save>,
     pub committed: bool,
     pub finished: bool,
 }
@@ -359,6 +374,14 @@ impl<L: Link> Tab<L> {
                     self.link = link;
                     self.over_text = text;
                     news.hint = true;
+                }
+                Report::Menu => news.menu = true,
+                Report::Pick { multiple, folder } => news.pick = Some(Pick { multiple, folder }),
+                Report::Save { name, bytes } => {
+                    news.save = Some(Save {
+                        name: safe_name(&name),
+                        bytes,
+                    });
                 }
                 Report::Progress { done, total } => {
                     self.progress = (done, total);

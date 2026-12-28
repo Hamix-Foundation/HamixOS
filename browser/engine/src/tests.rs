@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use hxweb_scene::Typefaces;
-use hxweb_wire::{Allowed, Command, Key, Modifiers, Pointer, Referrer, Reply, Report, Request, Response, Url};
+use hxweb_wire::{
+    Allowed, Command, Key, Modifiers, PickedFile, Pointer, Referrer, Reply, Report, Request, Response, Url,
+};
 
 use crate::layout::{Bounds, Kind};
 use crate::{Medium, Page, Tab};
@@ -1161,4 +1163,88 @@ fn an_absolute_block_after_words_stands_on_the_next_line() {
     );
     let (block, inline) = (by_id(&page, "a"), by_id(&page, "c"));
     assert_eq!((block.x, block.y, inline.y), (0.0, 20.0, 0.0));
+}
+
+#[test]
+fn a_modal_dialog_covers_the_page_and_escape_cancels_it() {
+    let html = "<!DOCTYPE html><body><dialog id=\"d\" style=\"width: 200px; height: 100px\">x</dialog>\
+        <script>d.showModal();d.onclose = () => console.log('closed')</script>";
+    let mut tab = opened(html);
+    settle(&mut tab);
+    let shown = by_id(tab.page().expect("page"), "d");
+    assert!(shown.x > 100.0 && shown.y > 100.0, "{shown:?}");
+    press(&mut tab, Key::Escape);
+    let logged = |r: &Report| matches!(r, Report::Log(t) if t == "closed");
+    assert!(tab.take_reports().iter().any(logged));
+}
+
+#[test]
+fn the_context_menu_is_offered_unless_the_page_takes_it() {
+    let html = "<!DOCTYPE html><body><p id=\"own\">own</p><p id=\"plain\">plain</p>\
+        <script>own.oncontextmenu = (e) => { e.preventDefault(); console.log('button ' + e.button) }</script>";
+    let mut tab = opened(html);
+    settle(&mut tab);
+    for (id, offers_menu) in [("own", false), ("plain", true)] {
+        let area = by_id(tab.page().expect("page"), id);
+        tab.take_reports();
+        mouse(
+            &mut tab,
+            Pointer::Context,
+            (area.x + 2.0, area.y + area.height / 2.0),
+            false,
+        );
+        let reports = tab.take_reports();
+        assert_eq!(reports.contains(&Report::Menu), offers_menu, "{id}");
+        let logged = |r: &Report| matches!(r, Report::Log(t) if t == "button 2");
+        assert_eq!(reports.iter().any(logged), !offers_menu, "{id}");
+    }
+}
+
+#[test]
+fn chosen_files_reach_the_page_and_download_links_are_saved() {
+    let html = "<!DOCTYPE html><body><input type=\"file\" id=\"pick\" multiple><a id=\"keep\" download=\"a.txt\">keep</a>\
+        <script>pick.onchange = async () => { const form = new FormData(); for (const f of pick.files) form.append('f', f); \
+        console.log([pick.files.length, pick.files[0].name, await pick.files[0].text(), form.getAll('f').length, pick.value].join(' ')); \
+        keep.href = URL.createObjectURL(new Blob(['saved'])); pick.value = ''; console.log('left ' + pick.files.length) }</script>";
+    let mut tab = opened(html);
+    settle(&mut tab);
+    tab.take_reports();
+    click(&mut tab, "pick");
+    let asked = Report::Pick {
+        multiple: true,
+        folder: false,
+    };
+    assert!(tab.take_reports().contains(&asked));
+    let file = |path: &str| PickedFile {
+        path: path.into(),
+        kind: "text/plain".into(),
+        bytes: b"hi".to_vec(),
+    };
+    tab.command(Command::Files(vec![file("one.txt"), file("two.txt")]));
+    settle(&mut tab);
+    let logged: Vec<String> = tab
+        .take_reports()
+        .into_iter()
+        .filter_map(|r| match r {
+            Report::Log(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(logged, ["2 one.txt hi 2 C:\\fakepath\\one.txt", "left 0"]);
+    click(&mut tab, "keep");
+    assert!(tab.take_requests().is_empty());
+    let saved = Report::Save {
+        name: "a.txt".into(),
+        bytes: b"saved".to_vec(),
+    };
+    assert!(tab.take_reports().contains(&saved));
+}
+
+#[test]
+fn a_growing_item_of_a_column_without_a_height_keeps_its_content() {
+    let shown = page(
+        "<div style=\"display: flex; flex-direction: column\">\
+         <div id=\"grows\" style=\"flex: 1; min-height: 0; overflow: auto\"><div style=\"height: 240px\"></div></div></div>",
+    );
+    assert_eq!(by_id(&shown, "grows").height, 240.0);
 }

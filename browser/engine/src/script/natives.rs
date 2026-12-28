@@ -7,7 +7,7 @@ use hxweb_wire::{Order, Url, decode_percent, encode_form};
 use super::computed::computed;
 use super::nodes::{self, change_attribute, node_arg, node_of};
 use super::{Effect, LEAST_REPEAT, MAX_TIMERS, Machine, PRELUDE, Stage, Timer};
-use crate::controls;
+use crate::controls::{self, ControlKind};
 use crate::css::{self, Ease, Keyframe, parse_inline};
 use crate::dom::{Content, NodeId, ROOT};
 use crate::family::Letter;
@@ -205,10 +205,33 @@ fn control_value(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
         }
     } else if page.document.is(node, "option") {
         change_attribute(vm, page, node, "value", Some(&value));
+    } else if page
+        .document
+        .element(node)
+        .is_some_and(|e| controls::kind_of(e) == Some(ControlKind::File))
+    {
+        if value.is_empty() {
+            page.forget_files(node);
+        }
     } else if let Some(element) = page.document.element_mut(node) {
         element.control.value = Some(value);
     }
     Ok(Value::Undefined)
+}
+
+fn picked_files(vm: &mut Machine, page: &mut Page, node: NodeId, known: f64) -> Value {
+    let picked = page.picked.get(&node);
+    let serial = picked.map_or(0, |p| p.serial);
+    if f64::from(serial) == known {
+        return Value::Null;
+    }
+    let mut out: Vec<Value> = vec![f64::from(serial).into()];
+    for file in picked.map_or(&[][..], |p| &p.files) {
+        let bytes = vm.typed_bytes(file.bytes.clone()).into();
+        let entry = vec![file.path.as_str().into(), file.kind.as_str().into(), bytes];
+        out.push(vm.array(entry).into());
+    }
+    vm.array(out).into()
 }
 
 fn choose(page: &mut Page, option: NodeId, is_chosen: bool) {
@@ -989,6 +1012,11 @@ const NATIVES: &[Method] = &[
             element.control.shown = shown;
         }
         Ok(Value::Undefined)
+    }),
+    ("picked", 2, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let known = vm.integer_arg(page, &call, 1)?;
+        Ok(picked_files(vm, page, node, known))
     }),
     ("option", 2, |vm, page, call| {
         let node = node_arg(vm, &call, 0)?;

@@ -2,6 +2,7 @@ mod chrome;
 mod display;
 mod engine;
 mod memory;
+mod picker;
 mod pipes;
 mod player;
 mod roles;

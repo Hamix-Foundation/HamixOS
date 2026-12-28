@@ -1828,7 +1828,12 @@ pub fn apply_values(
         Property::FlexWrap => style.flex_wrap = FlexWrap::named(keyword)?,
         Property::FlexGrow => style.flex_grow = number(first, c)?.max(0.0),
         Property::FlexShrink => style.flex_shrink = number(first, c)?.max(0.0),
-        Property::FlexBasis => style.flex_basis = size(first, c)?,
+        Property::FlexBasis => {
+            style.flex_basis = match first {
+                CssValue::Percent(0.0) => Size::NONE_OF_WHOLE,
+                value => size(value, c)?,
+            }
+        }
         Property::Order => style.order = number(first, c)? as i32,
         Property::AlignItems => style.align_items = align()?,
         Property::AlignSelf => style.align_self = align()?,

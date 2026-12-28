@@ -1040,10 +1040,24 @@
     get control() { return this.htmlFor ? document.getElementById(this.htmlFor) : this.querySelector("input, select, textarea, button"); },
   });
   mix(HTMLDialogElement, {
-    show() { this.open = true; },
-    showModal() { this.open = true; },
+    show() {
+      if (this.open && native.popover(this)) throw new DOMException("The dialog is already open as modal", "InvalidStateError");
+      this.open = true;
+    },
+    showModal() {
+      if (this.open && native.popover(this)) return;
+      if (this.open || this.hasAttribute("popover")) throw new DOMException("The dialog cannot be shown as modal", "InvalidStateError");
+      if (!this.isConnected) throw new DOMException("The dialog is not connected", "InvalidStateError");
+      this.open = true;
+      native.popover(this, true);
+      (this.querySelector("[autofocus]") || this.querySelector("button, input, select, textarea, a[href], [tabindex]"))?.focus();
+    },
+    requestClose(value) {
+      if (this.open && this.dispatchEvent(new Event("cancel", { cancelable: true }))) this.close(value);
+    },
     close(value) {
       if (!this.open) return;
+      native.popover(this, false);
       this.open = false;
       if (value !== undefined) this.returnValue = value;
       send(this, new Event("close"));
@@ -1427,7 +1441,7 @@
     get checked() { return native.checked(this); },
     set checked(value) { native.checked(this, !!value); },
     get valueAsNumber() { return parseFloat(this.value); },
-    get files() { return this.type === "file" ? [] : null; },
+    get files() { return this.type === "file" ? filesOf(this) : null; },
     get list() { return document.getElementById(this.getAttribute("list") || ""); },
     indeterminate: false,
   });
@@ -3417,9 +3431,31 @@
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     return native.encode(String(value));
   };
+  const picks = new WeakMap();
+  const fileList = (files) => Object.assign(files, { item(index) { return this[index] || null; } });
+  const filesOf = (input) => {
+    const known = picks.get(input) || { serial: 0, list: fileList([]) };
+    const fresh = native.picked(input, known.serial);
+    if (fresh === null) {
+      picks.set(input, known);
+      return known.list;
+    }
+    const [serial, ...entries] = fresh;
+    const list = fileList(entries.map(([path, type, bytes]) => {
+      const file = new File([bytes], path.slice(path.lastIndexOf("/") + 1), { type });
+      file.webkitRelativePath = path.includes("/") ? path : "";
+      return file;
+    }));
+    picks.set(input, { serial, list });
+    return list;
+  };
   class FormData {
     constructor(form, button) {
-      Object.defineProperty(this, TOKEN, { value: { list: form ? native.entries(form, button) : [] } });
+      const list = form ? native.entries(form, button) : [];
+      for (const input of form ? form.querySelectorAll("input[type=file][name]") : []) {
+        for (const file of filesOf(input)) list.push([input.name, file]);
+      }
+      Object.defineProperty(this, TOKEN, { value: { list } });
     }
     append(name, value) { this[TOKEN].list.push([String(name), value instanceof Blob ? value : String(value)]); }
     set(name, value) {

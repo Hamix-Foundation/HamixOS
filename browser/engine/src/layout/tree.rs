@@ -413,6 +413,14 @@ impl Builder<'_, '_> {
         result
     }
 
+    fn backdrop(&mut self, node: NodeId, style: &Rc<Style>) -> Option<FrameId> {
+        let own = self.matcher.pseudo(node, style, Pseudo::Backdrop)?;
+        let mut frame = Frame::new(Some(node), own, Kind::Block);
+        frame.anonymous = true;
+        frame.slot = None;
+        Some(self.add(frame))
+    }
+
     fn opened(&mut self, node: NodeId, element: &Element, parent: &Rc<Style>) -> Vec<FrameId> {
         let style = self.matcher.style(node, parent);
         if style.display == Display::None || self.depth > MAX_DEPTH {
@@ -423,7 +431,11 @@ impl Builder<'_, '_> {
         self.looks.styles.insert(node, style.clone());
         self.depth += 1;
         let is_container = self.matcher.enter_container(node, &style);
-        let result = self.styled(node, element, style, &heir);
+        let backdrop = element.is_modal().then(|| self.backdrop(node, &style)).flatten();
+        let mut result = self.styled(node, element, style, &heir);
+        if let Some(backdrop) = backdrop {
+            result.insert(0, backdrop);
+        }
         if is_container {
             self.matcher.leave_container();
         }

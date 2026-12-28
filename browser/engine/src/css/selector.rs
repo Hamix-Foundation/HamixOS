@@ -15,6 +15,7 @@ pub enum PseudoElement {
     Before,
     After,
     Placeholder,
+    Backdrop,
     Other,
 }
 
@@ -62,6 +63,7 @@ pub enum Simple {
     Required,
     PlaceholderShown,
     PopoverOpen,
+    Modal,
     Target,
     Defined,
     Always,
@@ -342,6 +344,7 @@ impl<'a> Parser<'a> {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
             "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => Some(PseudoElement::Placeholder),
+            "backdrop" => Some(PseudoElement::Backdrop),
             "slotted" => {
                 let list = parse_list(arguments, None, self.depth + 1)?;
                 let weight = highest(&list);
@@ -478,6 +481,7 @@ impl<'a> Parser<'a> {
             "placeholder-shown" => Simple::PlaceholderShown,
             "target" => Simple::Target,
             "popover-open" => Simple::PopoverOpen,
+            "modal" => Simple::Modal,
             "defined" => Simple::Defined,
             "read-write" | "valid" | "optional" => Simple::Always,
             "lang" => match arguments.first() {
@@ -489,9 +493,9 @@ impl<'a> Parser<'a> {
                 Some(Token::Ident(_)) => Simple::Never,
                 _ => return None,
             },
-            "indeterminate" | "invalid" | "user-invalid" | "fullscreen" | "modal" | "open" | "autofill"
-            | "-webkit-autofill" | "default" | "read-only" | "out-of-range" | "in-range" | "current" | "past"
-            | "future" | "playing" | "paused" | "state" | "picture-in-picture" => Simple::Never,
+            "indeterminate" | "invalid" | "user-invalid" | "fullscreen" | "open" | "autofill" | "-webkit-autofill"
+            | "default" | "read-only" | "out-of-range" | "in-range" | "current" | "past" | "future" | "playing"
+            | "paused" | "state" | "picture-in-picture" => Simple::Never,
             _ => return None,
         };
         Some((Some(simple), CLASS))
@@ -640,7 +644,8 @@ fn simple_matches(document: &Document, id: NodeId, element: &Element, simple: &S
             element.has("placeholder") && value.unwrap_or("").is_empty()
         }
         Simple::Target => state.target == Some(id),
-        Simple::PopoverOpen => element.control.shown,
+        Simple::PopoverOpen => element.control.shown && element.has("popover"),
+        Simple::Modal => element.is_modal(),
         Simple::Defined => document.is_defined(element),
         Simple::Always => true,
         Simple::Host(_) | Simple::HostContext(_) => false,

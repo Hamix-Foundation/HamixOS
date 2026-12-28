@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hxweb_image::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
-use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, Referrer, Reply, Request, Response, Url};
+use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, PickedFile, Referrer, Reply, Request, Response, Url};
 
 use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls::{self, ControlKind};
@@ -149,7 +149,14 @@ impl Home {
 pub type Blobs = Rc<RefCell<QuickMap<String, BlobData>>>;
 pub type Storage = Rc<RefCell<QuickMap<String, BTreeMap<String, String>>>>;
 
+#[derive(Default)]
+pub struct Picked {
+    pub serial: u32,
+    pub files: Vec<PickedFile>,
+}
+
 pub struct Page {
+    pub picked: QuickMap<NodeId, Picked>,
     pub url: Url,
     pub document: Document,
     pub resources: Resources,
@@ -258,6 +265,7 @@ impl Page {
             laid_for: None,
             #[cfg(test)]
             layouts_reused: 0,
+            picked: QuickMap::default(),
             built: QuickMap::default(),
             adopted: QuickMap::default(),
             constructed: Vec::new(),
@@ -382,6 +390,24 @@ impl Page {
         };
         let pairs = line.split("; ").filter_map(|pair| pair.split_once('='));
         self.cookies = pairs.map(|(name, value)| (name.into(), value.into())).collect();
+    }
+
+    pub fn set_files(&mut self, input: NodeId, files: Vec<PickedFile>) {
+        let shown = files
+            .first()
+            .map(|f| format!("C:\\fakepath\\{}", f.path.rsplit('/').next().unwrap_or("")));
+        let picked = self.picked.entry(input).or_default();
+        picked.serial += 1;
+        picked.files = files;
+        if let Some(element) = self.document.element_mut(input) {
+            element.control.value = shown;
+        }
+    }
+
+    pub fn forget_files(&mut self, input: NodeId) {
+        if self.picked.get(&input).is_some_and(|p| !p.files.is_empty()) {
+            self.set_files(input, Vec::new());
+        }
     }
 
     pub fn answer_blob(&self, request: &Request) -> Reply {

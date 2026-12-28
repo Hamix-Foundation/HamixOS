@@ -14,6 +14,7 @@ pub enum ControlKind {
     Submit,
     Button,
     Select,
+    File,
     Other,
 }
 
@@ -29,7 +30,8 @@ pub fn kind_of(element: &Element) -> Option<ControlKind> {
         ("input", "button") => ControlKind::Button,
         ("input", "checkbox") => ControlKind::Check,
         ("input", "radio") => ControlKind::Radio,
-        ("input", "hidden" | "reset" | "file" | "range" | "color") => ControlKind::Other,
+        ("input", "file") => ControlKind::File,
+        ("input", "hidden" | "reset" | "range" | "color") => ControlKind::Other,
         ("input", _) => ControlKind::Text,
         _ => return None,
     })
@@ -140,6 +142,15 @@ pub fn shown_text(document: &Document, node: NodeId, element: &Element) -> Optio
                 text
             })
         }
+        ControlKind::File => {
+            let prompt = if element.has("multiple") {
+                "Choose files"
+            } else {
+                "Choose a file"
+            };
+            let chosen = element.control.value.as_deref().and_then(|v| v.rsplit('\\').next());
+            plain(chosen.map_or_else(|| prompt.into(), |name| format!("{prompt}: {name}")))
+        }
         ControlKind::Select => plain(selected_option(document, node).map_or_else(String::new, |o| label(document, o))),
         _ if element.tag == "button" => None,
         ControlKind::Submit if element.get("type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => None,
@@ -174,7 +185,7 @@ pub fn entries(document: &Document, form: NodeId, submitter: Option<NodeId>) -> 
             ControlKind::Text | ControlKind::Area | ControlKind::Select => true,
             ControlKind::Check | ControlKind::Radio => is_checked(element),
             ControlKind::Submit => submitter == Some(node),
-            ControlKind::Button => false,
+            ControlKind::Button | ControlKind::File => false,
             ControlKind::Other => hidden,
         };
         if included {

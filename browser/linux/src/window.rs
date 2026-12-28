@@ -6,17 +6,19 @@ use hxdraw::{Color, Damage, Image, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, PRESSED, RELEASED};
 use hxweb_scene::Typefaces;
 use hxweb_wire::{Command, Key as PageKey, Modifiers, Pointer};
-use nook_browser_core::{Canvas, Life, START, Tab, resolve, shown};
+use nook_browser_core::{Canvas, Life, Pick, START, Save, Tab, resolve, shown};
 
 use crate::Event;
 use crate::chrome::{self, Look, Part, SCROLL_WIDTH};
 use crate::display::{Display, Input, Shape};
 use crate::engine::Engine;
+use crate::picker::{self, Choice, Mode, Picker};
 
 const TITLE: &str = "Nook Browser";
 const FIRST_SIZE: (u32, u32) = (1180, 800);
 const LEAST_SIZE: (u32, u32) = (480, 320);
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
 const MIDDLE: u32 = 0x112;
 const FRAME: Duration = Duration::from_millis(16);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -35,6 +37,18 @@ struct Shown {
     thumb: Option<Rect>,
     link: Option<String>,
     look: Look,
+    picker: u64,
+}
+
+enum Purpose {
+    Send,
+    Save(Vec<u8>),
+}
+
+struct Dialog {
+    picker: Picker,
+    purpose: Purpose,
+    tab: usize,
 }
 
 struct Held {
@@ -65,6 +79,8 @@ pub struct Window {
     last_click: Option<Instant>,
     is_maximized: bool,
     stale: bool,
+    dialog: Option<Dialog>,
+    dialog_turn: u64,
     shown: Option<Shown>,
     is_seen: bool,
     closing: bool,
@@ -115,6 +131,8 @@ impl Window {
             last_click: None,
             is_maximized: false,
             stale: true,
+            dialog: None,
+            dialog_turn: 0,
             shown: None,
             is_seen: true,
             closing: false,
@@ -267,6 +285,12 @@ impl Window {
 
     fn wheel(&mut self, amount: f32) {
         let step = (amount * WHEEL_SCALE) as i32;
+        if let Some(dialog) = &mut self.dialog {
+            dialog.picker.wheel(step.signum() * 3, self.size);
+            self.dialog_turn += 1;
+            self.stale = true;
+            return;
+        }
         let (x, y) = (self.pointer.0, self.pointer.1 - self.top());
         if let Some(tab) = self.tab()
             && let Some((id, limit)) = tab.scroller_at(x, y)
@@ -329,6 +353,9 @@ impl Window {
 
     fn moved(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
+        if self.dialog.is_some() {
+            return self.display.set_cursor(Shape::Arrow);
+        }
         if self.grip.is_some() {
             return self.drag_thumb();
         }
@@ -365,6 +392,16 @@ impl Window {
     }
 
     fn button(&mut self, code: u32, is_down: bool) -> io::Result<()> {
+        if self.dialog.is_some() {
+            if is_down && code == LEFT {
+                let (pointer, size, adds) = (self.pointer, self.size, self.keys.ctrl());
+                if let Some(dialog) = &mut self.dialog {
+                    let choice = dialog.picker.click(pointer, size, adds);
+                    self.answer(choice);
+                }
+            }
+            return Ok(());
+        }
         if !is_down {
             if code == LEFT && self.grip.take().is_some() {
                 return Ok(());
@@ -400,6 +437,8 @@ impl Window {
                 });
                 self.drag_thumb();
             }
+        } else if code == RIGHT {
+            self.point(Pointer::Context, false);
         } else if matches!(code, LEFT | MIDDLE) {
             self.is_pressed = true;
             self.point(Pointer::Press, false);
@@ -437,7 +476,57 @@ impl Window {
         self.display.set_maximized(self.is_maximized);
     }
 
+    fn answer(&mut self, choice: Choice) {
+        self.dialog_turn += 1;
+        self.stale = true;
+        let paths = match choice {
+            Choice::Stay => return,
+            Choice::Cancel => {
+                self.dialog = None;
+                return;
+            }
+            Choice::Chosen(paths) => paths,
+        };
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        match dialog.purpose {
+            Purpose::Send => match picker::gather(&paths) {
+                Some(files) => {
+                    if let Some(tab) = self.tabs.get_mut(dialog.tab) {
+                        tab.send(Command::Files(files));
+                    }
+                }
+                None => eprintln!("nook-browser-linux: the files cannot be read or are too large for a page"),
+            },
+            Purpose::Save(bytes) => {
+                if let Some(path) = paths.first()
+                    && let Err(e) = std::fs::write(path, bytes)
+                {
+                    eprintln!("nook-browser-linux: cannot save {}: {e}", path.display());
+                }
+            }
+        }
+    }
+
+    fn open_dialog(&mut self, picker: Picker, purpose: Purpose) {
+        self.dialog = Some(Dialog {
+            picker,
+            purpose,
+            tab: self.current,
+        });
+        self.dialog_turn += 1;
+        self.is_pressed = false;
+        self.grip = None;
+        self.stale = true;
+    }
+
     fn key(&mut self, key: Key) -> io::Result<()> {
+        if let Some(dialog) = &mut self.dialog {
+            let choice = dialog.picker.key(key, self.size);
+            self.answer(choice);
+            return Ok(());
+        }
         let tabs = self.tabs.len().max(1);
         match key {
             Key::Ctrl('l') => self.type_address(true),
@@ -606,6 +695,7 @@ impl Window {
         let mut to_open = Vec::new();
         let mut copied = None;
         let mut has_new_title = false;
+        let (mut pick, mut save) = (None, None);
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let (reports, closed) = tab.take_reports();
             let before = tab.top;
@@ -621,10 +711,22 @@ impl Window {
                 self.stale |= changes.chrome;
                 continue;
             }
+            pick = changes.pick.or(pick);
+            save = changes.save.or(save);
             has_new_title |= changes.chrome;
             self.stale |= changes.scene || changes.hint || changes.chrome || closed || tab.top != before;
         }
         self.rouse();
+        if let Some(Pick { multiple, folder }) = pick {
+            let mode = match folder {
+                true => Mode::Folder,
+                false => Mode::Open { multiple },
+            };
+            self.open_dialog(Picker::new(mode, ""), Purpose::Send);
+        }
+        if let Some(Save { name, bytes }) = save {
+            self.open_dialog(Picker::new(Mode::Save, &name), Purpose::Save(bytes));
+        }
         if let Some(text) = copied {
             self.display.copy(&text)?;
         }
@@ -662,7 +764,8 @@ impl Window {
             damage.add(whole);
             return damage;
         };
-        if (old.size, old.has_page) != (now.size, now.has_page) {
+        let redraws_all = (old.size, old.has_page) != (now.size, now.has_page);
+        if redraws_all || old.picker != now.picker || self.dialog.is_some() {
             damage.add(whole);
         }
         if old.look != now.look {
@@ -691,6 +794,7 @@ impl Window {
             thumb,
             link: tab.link.clone(),
             look: self.look(tab),
+            picker: self.dialog_turn,
         };
         let mut damage = self.differences(&now);
         if let Some(tab) = self.tabs.get_mut(self.current).filter(|_| now.has_page) {
@@ -718,6 +822,9 @@ impl Window {
             }
             if !rect.intersect(&bar).is_empty() {
                 chrome::draw(&mut target, self.faces, width, &now.look);
+            }
+            if let Some(dialog) = &self.dialog {
+                dialog.picker.draw(&mut target, self.faces, self.size);
             }
         }
         if let Ok(image) = Image::new(&self.pixels, width, height, width as usize) {

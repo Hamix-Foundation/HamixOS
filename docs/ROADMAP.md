@@ -937,6 +937,10 @@ HamixOS — Unix-подібна операційна система на Rust, �
 - [x] `nook-browser` ([опис](../browser/docs/BROWSER.md)): процес на вкладку без файлів і мережі, окремий процес мережі, власні
   TLS 1.3, HTTP/1.1, HTML, CSS (flex, grid, таблиці, float), PNG/JPEG/GIF/SVG, форми й JavaScript з DOM; крок `browser`
   у `cargo xtask system --desktop`
+- [x] `nook-browser`: модальний `<dialog>`, подія `contextmenu`, `input type=file` (також тека), `a[download]` і відповіді
+  `attachment`; перевірено тестами рушія і на сайті HXCloud у знімках (вікна HamixOS і Linux із діалогом вручну ще не проходили)
+- [ ] Браузер: кілька файлів у діалозі на HamixOS, перетягування файлів із файлового менеджера, `multipart` для звичайних форм,
+  власне контекстне меню в Linux-вікні
 - [x] Важкі сайти: TLS 1.2, ES-модулі, WebP, `BigInt`, Shadow DOM, частковий перерахунок стилів; перевірено на YouTube,
   Reddit, BBC, Steam, The Guardian, GitHub і fsf.org
 - [x] Нестача пам'яті: фонові вкладки засинають, вкладка після збою запускається сама; `hxswap` більше не падає, коли

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use hxweb_js::Value;
 use hxweb_scene::{Scene, Typefaces};
 use hxweb_wire::{
-    Command, Destination, Failure, Key, Modifiers, Pointer, Referrer, Reply, Report, Request, Response, Url,
+    Command, Destination, Failure, Key, Modifiers, PickedFile, Pointer, Referrer, Reply, Report, Request, Response, Url,
 };
 
 use crate::atom::QuickMap;
@@ -35,6 +35,11 @@ const START_PAGE: &str = include_str!("data/start.html");
 struct Navigation {
     id: u32,
     url: Url,
+}
+
+struct Download {
+    id: u32,
+    name: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +87,8 @@ pub struct Tab {
     committed: Instant,
     loading: bool,
     shown: bool,
+    choosing: Option<NodeId>,
+    downloads: Vec<Download>,
     link: Option<String>,
     over_text: bool,
     rest: Instant,
@@ -170,6 +177,8 @@ impl Tab {
             committed: now,
             loading: false,
             shown: false,
+            choosing: None,
+            downloads: Vec::new(),
             link: None,
             over_text: false,
             rest: now,
@@ -407,7 +416,7 @@ impl Tab {
         !is_heard || self.fire(node, kind, details)
     }
 
-    fn mouse(&self, (x, y): (i32, i32), modifiers: Modifiers) -> [(&'static str, Value); 11] {
+    fn mouse(&self, (x, y): (i32, i32), modifiers: Modifiers) -> [(&'static str, Value); 12] {
         let (x, y, top) = (f64::from(x), f64::from(y), f64::from(self.top));
         [
             ("clientX", x.into()),
@@ -420,6 +429,7 @@ impl Tab {
             ("screenX", x.into()),
             ("screenY", y.into()),
             ("buttons", f64::from(u8::from(self.is_held)).into()),
+            ("button", 0.0.into()),
             ("detail", 1.0.into()),
         ]
     }
@@ -581,6 +591,7 @@ impl Tab {
         self.reports.push(Report::Title(self.title.clone()));
         self.reports.push(Report::Editing(false));
         self.navigation = None;
+        self.choosing = None;
         self.top = 0;
         self.offsets.clear();
         self.shown = false;
@@ -601,6 +612,7 @@ impl Tab {
 
     fn owns(&self, id: u32) -> bool {
         self.navigation.as_ref().is_some_and(|n| n.id == id)
+            || self.downloads.iter().any(|d| d.id == id)
             || self.page.as_ref().is_some_and(|p| p.owns(id))
             || self.embeds.iter().any(|e| e.tab.owns(id))
     }
@@ -617,6 +629,10 @@ impl Tab {
     }
 
     fn take_reply(&mut self, reply: Reply) {
+        if let Some(index) = self.downloads.iter().position(|d| d.id == reply.id) {
+            let download = self.downloads.swap_remove(index);
+            return self.saved(download, reply);
+        }
         if let Some(navigation) = self.navigation.take_if(|n| n.id == reply.id) {
             return self.arrived(navigation, reply);
         }
@@ -670,7 +686,7 @@ impl Tab {
         }
         let home = (self.role.has_scripts && self.home.allowed.get().scripts).then_some(home);
         let page = match is_download {
-            true => None,
+            true => return self.offer(&navigation.url, response),
             false => Page::from_response(&response, self.medium, self.fonts, home),
         };
         if page.as_ref().is_some_and(|p| !self.may_be_embedded(&response, p)) {
@@ -679,7 +695,7 @@ impl Tab {
         }
         match page {
             Some(page) => self.commit(page),
-            None => self.fail(&response.url, Failure::BadReply, "Files of this type cannot be shown"),
+            None => return self.offer(&navigation.url, response),
         }
         if let (Some(header), Some(page)) = (header, &self.page) {
             let refresh = parse_refresh(&header, &page.url);
@@ -687,6 +703,16 @@ impl Tab {
                 .map(|(wait, url)| (Instant::now() + wait, url))
                 .or(self.refresh.take());
         }
+    }
+
+    fn offer(&mut self, asked: &Url, response: Response) {
+        let name = attached_name(&response).unwrap_or_else(|| name_in(asked));
+        self.loading = false;
+        self.reports.push(Report::Save {
+            name,
+            bytes: response.body,
+        });
+        self.reports.push(Report::Finished);
     }
 
     fn may_be_embedded(&self, response: &Response, page: &Page) -> bool {
@@ -761,6 +787,10 @@ impl Tab {
             Command::Insert(text) => self.insert(&text),
             Command::Copy { cut } => self.copy(cut),
             Command::Allow(allowed) => self.home.allowed.set(allowed),
+            Command::Files(files) if self.choosing.is_some() => self.choose_files(files),
+            Command::Files(files) => {
+                self.choose_inside(&Command::Files(files));
+            }
             Command::SelectAll => self.select_all(),
             Command::Scrolled { top, offsets } => {
                 self.top = top;
@@ -881,10 +911,32 @@ impl Tab {
         }
     }
 
+    fn context_menu(&mut self, found: Option<(NodeId, f32, f32)>, place: (i32, i32), modifiers: Modifiers) {
+        let node = found.map(|f| f.0);
+        self.hover(found);
+        let mut details = self.mouse(place, modifiers);
+        for (name, value) in &mut details {
+            match *name {
+                "button" => *value = 2.0.into(),
+                "buttons" => *value = 2.0.into(),
+                _ => {}
+            }
+        }
+        self.fire_heard(node, "pointerdown", &details);
+        self.fire_heard(node, "mousedown", &details);
+        if self.fire(node, "contextmenu", &details) {
+            self.reports.push(Report::Menu);
+        }
+        for kind in ["pointerup", "mouseup"] {
+            self.fire_heard(node, kind, &details);
+        }
+    }
+
     fn pointer(&mut self, action: Pointer, place: (i32, i32), modifiers: Modifiers) {
         self.pointer = (action != Pointer::Leave).then_some(place);
         let found = self.pointer.and_then(|p| self.find(p));
         match action {
+            Pointer::Context => self.context_menu(found, place, modifiers),
             Pointer::Move | Pointer::Leave => {
                 self.hover(found);
                 let details = self.mouse(place, modifiers);
@@ -1221,6 +1273,9 @@ impl Tab {
                     let Some((anchor, url)) = page.link_of(at) else {
                         continue;
                     };
+                    if document.attribute(anchor, "download").is_some() {
+                        return self.save_link(anchor, url);
+                    }
                     let target = document.attribute(anchor, "target").unwrap_or("").to_ascii_lowercase();
                     let (window, kin) = (self.home.window, self.home.kin.clone());
                     let kin = &mut kin.borrow_mut();
@@ -1295,10 +1350,13 @@ impl Tab {
             return;
         }
         element.control.shown = shown;
+        let is_popover = element.has("popover");
         let (old, new) = if shown { ("closed", "open") } else { ("open", "closed") };
         let states = [("oldState", Value::from(old)), ("newState", Value::from(new))];
         self.need(Work::Layout, Instant::now());
-        self.fire(Some(popover), "toggle", &states);
+        if is_popover {
+            self.fire(Some(popover), "toggle", &states);
+        }
     }
 
     fn dismiss_popovers(&mut self, clicked: Option<NodeId>) -> bool {
@@ -1319,13 +1377,35 @@ impl Tab {
             .descendants(crate::dom::ROOT)
             .filter(|n| {
                 document.element(*n).is_some_and(|e| {
-                    e.control.shown && !e.get("popover").is_some_and(|p| p.eq_ignore_ascii_case("manual"))
+                    e.control.shown && e.get("popover").is_some_and(|p| !p.eq_ignore_ascii_case("manual"))
                 })
             })
             .filter(|n| !keeps(*n))
             .collect();
         dismissed.iter().for_each(|popover| self.show_popover(*popover, false));
         !dismissed.is_empty()
+    }
+
+    fn cancel_modal(&mut self) -> bool {
+        let Some(document) = self.page.as_ref().map(|p| &p.document) else {
+            return false;
+        };
+        let top = document
+            .descendants(crate::dom::ROOT)
+            .filter(|n| document.element(*n).is_some_and(|e| e.is_modal()))
+            .last();
+        let Some(dialog) = top else {
+            return false;
+        };
+        if self.fire(Some(dialog), "cancel", &[])
+            && let Some(element) = self.page.as_mut().and_then(|p| p.document.element_mut(dialog))
+        {
+            element.control.shown = false;
+            element.remove("open");
+            self.need(Work::Layout, Instant::now());
+            self.fire(Some(dialog), "close", &[]);
+        }
+        true
     }
 
     fn toggle_details(&mut self, details: NodeId) {
@@ -1346,6 +1426,7 @@ impl Tab {
                 self.fire(Some(node), "input", &[]);
                 self.fire(Some(node), "change", &[]);
             }
+            ControlKind::File => self.ask_files(node),
             ControlKind::Submit => {
                 let form = self.page.as_ref().and_then(|p| controls::form_of(&p.document, node));
                 if let Some(form) = form {
@@ -1354,6 +1435,66 @@ impl Tab {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn is_choosing(&self) -> bool {
+        self.choosing.is_some() || self.embeds.iter().any(|e| e.tab.is_choosing())
+    }
+
+    fn ask_files(&mut self, input: NodeId) {
+        let Some(element) = self.page.as_ref().and_then(|p| p.document.element(input)) else {
+            return;
+        };
+        let (multiple, folder) = (element.has("multiple"), element.has("webkitdirectory"));
+        self.choosing = Some(input);
+        self.reports.push(Report::Pick { multiple, folder });
+    }
+
+    fn choose_files(&mut self, files: Vec<PickedFile>) {
+        let Some(input) = self.choosing.take() else {
+            return;
+        };
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.set_files(input, files);
+        self.need(Work::Layout, Instant::now());
+        self.fire(Some(input), "input", &[]);
+        self.fire(Some(input), "change", &[]);
+    }
+
+    fn save_link(&mut self, anchor: NodeId, url: Url) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let given = page.document.attribute(anchor, "download").unwrap_or("");
+        let name = match given.is_empty() {
+            true => name_in(&url),
+            false => given.to_string(),
+        };
+        let from = Some(page.url.to_string());
+        let mut request = Request::get(next_number(), Destination::Data, url.to_string(), from);
+        request.referrer = page.referrer.unwrap_or_default();
+        self.downloads.push(Download { id: request.id, name });
+        self.requests.push(request);
+    }
+
+    fn saved(&mut self, download: Download, reply: Reply) {
+        match reply.outcome {
+            Ok(response) if response.status < 400 => {
+                let name = attached_name(&response).unwrap_or(download.name);
+                self.reports.push(Report::Save {
+                    name,
+                    bytes: response.body,
+                });
+            }
+            Ok(response) => self.log_failure(&format!("Download failed with status {}", response.status)),
+            Err((_, detail)) => self.log_failure(&format!("Download failed: {detail}")),
+        }
+    }
+
+    fn log_failure(&mut self, text: &str) {
+        self.reports.push(Report::Log(text.to_string()));
     }
 
     fn submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
@@ -1439,7 +1580,8 @@ impl Tab {
             .as_ref()
             .and_then(|p| p.focus.map(|f| f.node).or(p.document.body()));
         let details = key_details(key, modifiers);
-        if self.fire(target, "keydown", &details) && !(key == Key::Escape && self.dismiss_popovers(None)) {
+        let closed_above = |tab: &mut Self| key == Key::Escape && (tab.dismiss_popovers(None) || tab.cancel_modal());
+        if self.fire(target, "keydown", &details) && !closed_above(self) {
             self.press_key(key, modifiers);
         }
         self.fire_heard(target, "keyup", &details);
@@ -1652,4 +1794,28 @@ fn refresh_of(page: &Page) -> Option<(Duration, Url)> {
     };
     let meta = document.descendants(ROOT).find(is_refresh)?;
     parse_refresh(document.attribute(meta, "content")?, &page.resources.base)
+}
+
+fn name_in(url: &Url) -> String {
+    let text = url.to_string();
+    let path = text.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
+    match text.starts_with("blob:") || last.is_empty() {
+        true => "download".into(),
+        false => hxweb_wire::decode_percent(last),
+    }
+}
+
+fn attached_name(response: &Response) -> Option<String> {
+    let header = response.header("content-disposition")?;
+    let fields = || header.split(';').skip(1).filter_map(|f| f.trim().split_once('='));
+    let encoded = fields()
+        .find(|(key, _)| key.eq_ignore_ascii_case("filename*"))
+        .and_then(|(_, value)| value.split_once("''"))
+        .map(|(_, value)| hxweb_wire::decode_percent(value));
+    let plain = || {
+        let found = fields().find(|(key, _)| key.eq_ignore_ascii_case("filename"));
+        found.map(|(_, value)| value.trim_matches('"').to_string())
+    };
+    encoded.or_else(plain).filter(|n| !n.is_empty())
 }

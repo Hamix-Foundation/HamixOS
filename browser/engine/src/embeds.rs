@@ -329,7 +329,7 @@ impl Tab {
                 self.type_inside(window);
             }
             Pointer::Release => self.held = None,
-            Pointer::Move | Pointer::Leave => {}
+            Pointer::Move | Pointer::Leave | Pointer::Context => {}
         }
         let Some((index, local)) = found else {
             return false;
@@ -362,6 +362,15 @@ impl Tab {
         if window.is_some() {
             self.blur();
         }
+    }
+
+    pub fn choose_inside(&mut self, command: &Command) -> bool {
+        let Some(index) = self.embeds.iter().position(|e| e.tab.is_choosing()) else {
+            return false;
+        };
+        self.embeds[index].tab.act(command.clone());
+        self.gather(index);
+        true
     }
 
     pub fn type_into_embed(&mut self, command: &Command) -> bool {

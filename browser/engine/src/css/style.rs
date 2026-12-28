@@ -57,6 +57,7 @@ impl Pick {
 
 impl Size {
     pub const ZERO: Self = Self::Fixed(Extent::ZERO);
+    pub const NONE_OF_WHOLE: Self = Self::Either(Extent::ZERO, Extent::ZERO, Pick::Lesser);
 
     pub fn of(self, whole: f32) -> Option<f32> {
         match self {

@@ -46,10 +46,15 @@ pub fn vfs_root() -> Option<vfs::Client> {
 }
 
 pub fn read_bytes(path: &str) -> Option<Vec<u8>> {
+    read_limited(path, usize::MAX)
+}
+
+pub fn read_limited(path: &str, limit: usize) -> Option<Vec<u8>> {
     let file = vfs_root()?.open_path(path, vfs::READ, 0).ok()?;
     let mut bytes = Vec::new();
     let complete = loop {
         match file.read(IO_BYTES as u32) {
+            Ok(chunk) if chunk.as_slice().len() > limit - bytes.len() => break false,
             Ok(chunk) if !chunk.as_slice().is_empty() => bytes.extend_from_slice(chunk.as_slice()),
             Ok(_) => break true,
             Err(_) => break false,
