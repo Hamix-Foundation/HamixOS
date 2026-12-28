@@ -887,3 +887,28 @@ fn a_noscript_block_is_shown_only_without_scripts() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_feed_is_parsed_as_xml() {
+    let work = || {
+        let html = "<div id=probe></div><script>\
+            const parse = (text) => new DOMParser().parseFromString(text, 'application/xml');\
+            const feed = parse('<?xml version=\"1.0\"?><feed><title>F &amp; G</title>\
+              <entry><title><![CDATA[a<b]]></title><link href=\"u&#38;v\"/></entry><entry/></feed>');\
+            const passed = [!feed.querySelector('parsererror'), feed.querySelectorAll(':root > entry').length === 2,\
+              feed.querySelector('entry > title').textContent === 'a<b', feed.querySelector('title').textContent === 'F & G',\
+              feed.querySelector('link').getAttribute('href') === 'u&v', !!parse('<a><b></a>').querySelector('parsererror')];\
+            document.getElementById('probe').style.width = passed.filter(Boolean).length + 'px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").width, 6.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

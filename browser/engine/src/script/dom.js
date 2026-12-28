@@ -3056,8 +3056,56 @@
     },
     toString() { return chosen.range ? chosen.range.toString() : ""; },
   };
+  const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  const xmlText = (text) => text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/g, (whole, name) => {
+    if (name[0] !== "#") return Object.prototype.hasOwnProperty.call(XML_ENTITIES, name) ? XML_ENTITIES[name] : whole;
+    const code = Number(name[1] === "x" ? "0" + name.slice(1) : name.slice(1));
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+  const xmlTree = (markup, root) => {
+    const token = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE(?:[^>\[]|\[[\s\S]*?\])*>|<\/([^\s>]+)\s*>|<([^\s\/>!?]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/y;
+    const open = [root], names = [""];
+    const element = (tag) => native.create("svg", tag);
+    let roots = 0;
+    while (token.lastIndex < markup.length) {
+      const found = token.exec(markup);
+      if (!found) return false;
+      const [, data, closed, name, attributes, empty, text] = found;
+      const parent = open[open.length - 1];
+      if (closed !== undefined) {
+        if (open.length === 1 || names.pop() !== closed) return false;
+        open.pop();
+      } else if (name !== undefined) {
+        if (open.length === 1 && roots++) return false;
+        const made = parent.appendChild(element(name));
+        for (const [, key, double, single] of attributes.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) made.setAttribute(key, xmlText(double ?? single));
+        if (!empty) {
+          open.push(made);
+          names.push(name);
+        }
+      } else if (data !== undefined || (text !== undefined && open.length > 1)) {
+        parent.appendChild(document.createTextNode(data ?? xmlText(text)));
+      } else if (text !== undefined && text.trim()) return false;
+    }
+    return open.length === 1 && roots === 1;
+  };
+  const xmlDocument = (markup) => {
+    const root = native.create("fragment", "");
+    if (!xmlTree(markup.replace(/^\ufeff/, ""), root)) {
+      root.textContent = "";
+      root.appendChild(native.create("svg", "parsererror")).textContent = "The document is not well formed";
+    }
+    hidden(root, {
+      documentElement: root.firstElementChild,
+      createElement: (tag) => native.create("svg", String(tag)),
+      createTextNode: (text) => document.createTextNode(text),
+      importNode: (node, deep) => document.importNode(node, deep),
+    });
+    return root;
+  };
   class DOMParser {
-    parseFromString(markup) {
+    parseFromString(markup, type) {
+      if (/[\/+]xml$/.test(String(type))) return xmlDocument(String(markup));
       const root = native.create("fragment", "");
       const top = root.appendChild(document.createElement("html"));
       const head = top.appendChild(document.createElement("head"));

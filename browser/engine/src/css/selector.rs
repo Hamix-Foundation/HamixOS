@@ -615,7 +615,7 @@ fn simple_matches(document: &Document, id: NodeId, element: &Element, simple: &S
                 step => at % step == 0 && at / step >= 0,
             }
         }
-        Simple::Root => document.root_element() == Some(id),
+        Simple::Root => document.root_element() == Some(id) || heads_a_parsed_document(document, id),
         Simple::Scope => state.scope.or_else(|| document.root_element()) == Some(id),
         Simple::Empty => document
             .children(id)
@@ -647,6 +647,14 @@ fn simple_matches(document: &Document, id: NodeId, element: &Element, simple: &S
         }
         Simple::Never => false,
     }
+}
+
+fn heads_a_parsed_document(document: &Document, id: NodeId) -> bool {
+    document.parent(id).is_some_and(|parent| {
+        matches!(document.node(parent).content, Content::Fragment)
+            && document.parent(parent).is_none()
+            && document.child_elements(parent).next() == Some(id)
+    })
 }
 
 fn next_elements(document: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
