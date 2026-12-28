@@ -976,8 +976,23 @@ fn size(value: &CssValue, c: &Context) -> Option<Size> {
             _ => None,
         },
         CssValue::Function(name, _) if *name == "fit-content" => Some(Size::FitContent),
+        CssValue::Math(math) => either(math, c).or_else(|| extent(value, c).map(Size::Fixed)),
         value => extent(value, c).map(Size::Fixed),
     }
+}
+
+fn either(math: &Math, c: &Context) -> Option<Size> {
+    let (parts, pick) = match math {
+        Math::Min(parts) => (parts, Pick::Lesser),
+        Math::Max(parts) => (parts, Pick::Greater),
+        _ => return None,
+    };
+    let [first, second] = parts.as_slice() else {
+        return None;
+    };
+    let part = |math: &Math| extent(&CssValue::Math(Rc::new(math.clone())), c);
+    let (first, second) = (part(first)?, part(second)?);
+    (first.is_relative() != second.is_relative()).then_some(Size::Either(first, second, pick))
 }
 
 fn positive(value: &CssValue, c: &Context) -> Option<Size> {
@@ -1340,11 +1355,12 @@ fn shadow(part: &[CssValue], style: &Style, c: &Context) -> Option<Shadow> {
 fn breadth(value: &CssValue, c: &Context) -> Option<Breadth> {
     match value {
         CssValue::Length(v, unit) if *unit == "fr" => Some(Breadth::Fraction(*v)),
+        CssValue::Math(_) => extent(value, c).map(Breadth::Extent),
         value => Some(match size(value, c)? {
             Size::Fixed(extent) => Breadth::Extent(extent),
             Size::MinContent => Breadth::MinContent,
             Size::MaxContent => Breadth::MaxContent,
-            Size::Auto | Size::FitContent => Breadth::Auto,
+            Size::Auto | Size::FitContent | Size::Either(..) => Breadth::Auto,
         }),
     }
 }

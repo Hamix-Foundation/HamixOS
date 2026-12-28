@@ -37,6 +37,22 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    Either(Extent, Extent, Pick),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Lesser,
+    Greater,
+}
+
+impl Pick {
+    fn of(self, first: f32, second: f32) -> f32 {
+        match self {
+            Self::Lesser => first.min(second),
+            Self::Greater => first.max(second),
+        }
+    }
 }
 
 impl Size {
@@ -45,6 +61,7 @@ impl Size {
     pub fn of(self, whole: f32) -> Option<f32> {
         match self {
             Self::Fixed(extent) => Some(extent.of(whole)),
+            Self::Either(first, second, pick) => Some(pick.of(first.of(whole), second.of(whole))),
             _ => None,
         }
     }
@@ -53,6 +70,7 @@ impl Size {
         match (self, whole) {
             (Self::Fixed(extent), Some(whole)) => Some(extent.of(whole)),
             (Self::Fixed(extent), None) if !extent.is_relative() => Some(extent.px),
+            (Self::Either(..), Some(whole)) => self.of(whole),
             _ => None,
         }
     }

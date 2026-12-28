@@ -1,4 +1,6 @@
-use crate::css::{self, Ease, Extent, LineHeight, Moved, Property, Rgba, Size, Style, VerticalAlign, transform_matrix};
+use crate::css::{
+    self, Ease, Extent, LineHeight, Moved, Pick, Property, Rgba, Size, Style, VerticalAlign, transform_matrix,
+};
 use crate::dom::NodeId;
 use crate::page::Page;
 
@@ -33,6 +35,13 @@ fn size(value: Size, automatic: &str) -> String {
         Size::MinContent => "min-content".into(),
         Size::MaxContent => "max-content".into(),
         Size::FitContent => "fit-content".into(),
+        Size::Either(first, second, pick) => {
+            let name = match pick {
+                Pick::Lesser => "min",
+                Pick::Greater => "max",
+            };
+            format!("{name}({}, {})", extent(first), extent(second))
+        }
     }
 }
 

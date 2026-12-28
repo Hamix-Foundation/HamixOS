@@ -67,9 +67,9 @@ impl Layouter<'_> {
         let across = insets(&style, basis).across();
         match size {
             Size::Auto => None,
-            Size::Fixed(extent) => Some(match style.box_sizing {
-                BoxSizing::Content => extent.of(basis).max(0.0) + across,
-                BoxSizing::Border => extent.of(basis).max(across),
+            Size::Fixed(_) | Size::Either(..) => size.of(basis).map(|width| match style.box_sizing {
+                BoxSizing::Content => width.max(0.0) + across,
+                BoxSizing::Border => width.max(across),
             }),
             size => {
                 let room = basis - self.side_margins(id, basis);

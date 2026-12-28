@@ -1130,3 +1130,14 @@ fn environment_insets_are_zero_and_unknown_names_take_the_fallback() {
     );
     assert_eq!((by_id(&page, "a").width, by_id(&page, "b").width), (26.0, 30.0));
 }
+
+#[test]
+fn the_lesser_of_a_length_and_a_share_is_taken_in_the_room_there_is() {
+    let page = page(
+        "<div style=width:240px><div id=a style='min-width:min(360px,100%);width:10px;height:1px'></div></div>\
+         <div style=width:500px><div id=b style='width:min(100%,360px);height:1px'></div></div>\
+         <div style=width:100px><div id=c style='width:max(40px,50%);height:1px'></div></div>",
+    );
+    let width = |id| by_id(&page, id).width;
+    assert_eq!((width("a"), width("b"), width("c")), (240.0, 360.0, 50.0));
+}
