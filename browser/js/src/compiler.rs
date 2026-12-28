@@ -345,7 +345,55 @@ impl<'a> Compiler<'a> {
         index
     }
 
+    fn objects(&self, name: &str) -> Vec<Name> {
+        let mut found = Vec::new();
+        let mut scope = (!name.starts_with('%')).then_some(self.scope);
+        while let Some(id) = scope {
+            let info = &self.scopes[id as usize];
+            if info.bindings.position(name).is_some() {
+                break;
+            }
+            found.extend(info.object.clone());
+            scope = info.parent;
+        }
+        found
+    }
+
+    fn through_objects(
+        &mut self,
+        objects: &[Name],
+        name: &str,
+        at: u32,
+        found: impl Fn(&mut Self),
+        otherwise: impl FnOnce(&mut Self),
+    ) {
+        let mut ends = Vec::new();
+        for object in objects {
+            self.text(name);
+            self.read(object, at);
+            self.emit(Op::Binary(Binary::In));
+            let next = self.emit(Op::JumpIfFalse(0));
+            self.read(object, at);
+            found(self);
+            ends.push(self.emit(Op::Jump(0)));
+            self.patch(next);
+        }
+        otherwise(self);
+        ends.into_iter().for_each(|end| self.patch(end));
+    }
+
     fn read(&mut self, name: &str, at: u32) {
+        let objects = self.objects(name);
+        self.through_objects(
+            &objects,
+            name,
+            at,
+            |this| this.cached(name, Op::GetField),
+            |this| this.read_bound(name, at),
+        );
+    }
+
+    fn read_bound(&mut self, name: &str, at: u32) {
         if name == "undefined" {
             self.emit(Op::Undefined);
             return;
@@ -366,6 +414,20 @@ impl<'a> Compiler<'a> {
     }
 
     fn write(&mut self, name: &str, initializes: bool) {
+        let objects = self.objects(name);
+        self.through_objects(
+            &objects,
+            name,
+            0,
+            |this| {
+                this.emit(Op::Swap);
+                this.cached(name, Op::SetField);
+            },
+            |this| this.write_bound(name, initializes),
+        );
+    }
+
+    fn write_bound(&mut self, name: &str, initializes: bool) {
         let (variable, kind) = self.lookup(name);
         if !initializes
             && matches!(
@@ -794,6 +856,16 @@ impl<'a> Compiler<'a> {
     fn statement(&mut self, statement: &'a Statement) -> Result<()> {
         match statement {
             Statement::Empty | Statement::Function(_) => {}
+            Statement::With(scope, object, body) => {
+                self.expr(object)?;
+                let before = self.enter(*scope);
+                if let Some(name) = self.scopes[*scope as usize].object.clone() {
+                    self.write(&name, true);
+                }
+                self.emit(Op::Pop);
+                self.nested(body)?;
+                self.scope = before;
+            }
             Statement::Expr(expr, at) => {
                 self.place(*at);
                 self.effect(expr)?;
@@ -1182,6 +1254,19 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Undefined);
                 self.patch(end);
             }
+            Expr::Name(name, at) if !self.objects(name).is_empty() => {
+                let objects = self.objects(name);
+                self.through_objects(
+                    &objects,
+                    name,
+                    *at,
+                    |this| this.cached(name, Op::GetMethod),
+                    |this| {
+                        this.read_bound(name, *at);
+                        this.emit(Op::Undefined);
+                    },
+                );
+            }
             other => {
                 self.expr(other)?;
                 self.emit(Op::Undefined);
@@ -1451,11 +1536,32 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    fn typeof_bound(&mut self, name: &str, at: u32) {
+        if matches!(self.lookup(name).0, Variable::Global) {
+            let name = self.name_of(name);
+            self.emit(Op::TypeofGlobal(name));
+        } else {
+            self.read_bound(name, at);
+            self.emit(Op::Typeof);
+        }
+    }
+
     fn unary(&mut self, operator: Unary, operand: &'a Expr) -> Result<()> {
         match (operator, operand) {
-            (Unary::Typeof, Expr::Name(name, _)) if matches!(self.lookup(name).0, Variable::Global) => {
-                let name = self.name_of(name);
-                self.emit(Op::TypeofGlobal(name));
+            (Unary::Typeof, Expr::Name(name, at))
+                if matches!(self.lookup(name).0, Variable::Global) || !self.objects(name).is_empty() =>
+            {
+                let objects = self.objects(name);
+                self.through_objects(
+                    &objects,
+                    name,
+                    *at,
+                    |this| {
+                        this.cached(name, Op::GetField);
+                        this.emit(Op::Typeof);
+                    },
+                    |this| this.typeof_bound(name, *at),
+                );
                 return Ok(());
             }
             (Unary::Delete, Expr::Member(object, key, _)) => {

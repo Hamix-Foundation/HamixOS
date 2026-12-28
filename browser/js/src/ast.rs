@@ -220,6 +220,7 @@ pub struct Loop {
 #[derive(Clone, Debug)]
 pub enum Statement {
     Empty,
+    With(ScopeId, Expr, Box<Statement>),
     Expr(Expr, u32),
     Declare(Declaration, Vec<(Pattern, Option<Expr>)>),
     Function(Box<Function>),
@@ -322,6 +323,7 @@ pub struct Scope {
     pub bindings: Bindings,
     pub uses: Vec<Name>,
     pub uses_arguments: bool,
+    pub object: Option<Name>,
 }
 
 #[derive(Default)]

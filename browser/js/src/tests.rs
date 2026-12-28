@@ -723,3 +723,36 @@ fn a_proxy_is_asked_even_where_a_plain_object_was_read_before() {
         ),
     ]);
 }
+
+#[test]
+fn names_inside_with_come_from_the_object_first() {
+    check(&[
+        ("var o = {a: 1}, b = 2; with (o) { var out = a + b }", "3"),
+        ("var o = {a: 1}; var a = 5; with (o) { a = 7 } o.a * 10 + a", "75"),
+        (
+            "var o = {a: 1}; var z = 0; with (o) { z = a; a += 2; a++ } [z, o.a].join()",
+            "1,4",
+        ),
+        (
+            "var o = {f() { return this.g }, g: 'own'}; with (o) { var out = f() }",
+            "own",
+        ),
+        (
+            "function f(o) { with (o || {}) { return typeof q + typeof missing } } f({q: 1})",
+            "numberundefined",
+        ),
+        (
+            "var out; with ({n: 'x'}) { out = [1, 2].map((v) => n + v).join() } out",
+            "x1,x2",
+        ),
+        ("var o = {v: 1}; with (o) { let v = 2; v = 3 } o.v", "1"),
+        (
+            "var p = {a: 'outer'}, q = {b: 'inner'}; with (p) { with (q) { var out = a + b } }",
+            "outerinner",
+        ),
+        (
+            "var t = new Function('obj', 'var p = \\'\\'; with (obj || {}) { p += name; } return p;'); t({name: 'hx'})",
+            "hx",
+        ),
+    ]);
+}

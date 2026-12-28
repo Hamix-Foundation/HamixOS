@@ -295,6 +295,10 @@ impl<'a> Parser<'a> {
                 binding.captured |= crossed;
                 return;
             }
+            if let Some(object) = scope.object.clone().filter(|object| **object != **name) {
+                self.bind(from, &object);
+            }
+            let scope = &mut self.scopes[index];
             let provides = scope.is_function && !scope.is_arrow && scope.parent.is_some();
             if provides && **name == *ARGUMENTS {
                 scope.uses_arguments = true;
@@ -560,6 +564,7 @@ impl<'a> Parser<'a> {
                 Statement::If(test, then, other)
             }
             "for" => self.for_statement()?,
+            "with" => self.with_statement()?,
             "while" => {
                 self.advance()?;
                 let test = self.parenthesized()?;
@@ -613,6 +618,19 @@ impl<'a> Parser<'a> {
             "export" => return self.error("Cannot use export outside a module"),
             _ => return Ok(None),
         }))
+    }
+
+    fn with_statement(&mut self) -> Result<Statement> {
+        self.advance()?;
+        let object = self.parenthesized()?;
+        let scope = self.open(false, false);
+        let name: Name = format!("%with{scope}").into();
+        self.declare(&name, BindingKind::Const)?;
+        self.uses(&name);
+        self.scopes[scope as usize].object = Some(name);
+        let body = self.statement();
+        self.close();
+        Ok(Statement::With(scope, object, Box::new(body?)))
     }
 
     fn parenthesized(&mut self) -> Result<Expr> {
