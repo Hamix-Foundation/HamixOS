@@ -1,6 +1,5 @@
 use super::Layouter;
 use super::frame::FrameId;
-use super::sizing::insets;
 
 impl Layouter<'_> {
     fn breakable(&self, id: FrameId, origin: (f32, f32), out: &mut Vec<(FrameId, f32, f32)>) {
@@ -21,7 +20,7 @@ impl Layouter<'_> {
 
     pub(super) fn columns_flow(&mut self, id: FrameId, width: f32) -> f32 {
         let style = self.frame(id).style.clone();
-        let space = insets(&style, width);
+        let space = self.own_insets(id, width);
         let room = (width - space.across()).max(1.0);
         let gap = style.column_gap.map_or(style.font_size, |g| g.of(room));
         let fitting = style

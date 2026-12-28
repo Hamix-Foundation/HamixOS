@@ -307,7 +307,7 @@ impl Layouter<'_> {
 
     pub(super) fn table_flow(&mut self, id: FrameId, width: f32, inner: Option<f32>) -> f32 {
         let style = self.frame(id).style.clone();
-        let space = insets(&style, width);
+        let space = self.own_insets(id, width);
         let room = (width - space.across()).max(0.0);
         let table = self.table(id);
         let open = (room - Self::gaps(&table)).max(0.0);

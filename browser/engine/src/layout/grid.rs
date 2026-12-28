@@ -545,7 +545,7 @@ impl Layouter<'_> {
 
     pub(super) fn grid_flow(&mut self, id: FrameId, width: f32, inner: Option<f32>) -> f32 {
         let style = self.frame(id).style.clone();
-        let space = insets(&style, width);
+        let space = self.own_insets(id, width);
         let room = (width - space.across()).max(0.0);
         for child in self.frame(id).children.clone() {
             if self.frame(child).style.is_out_of_flow() {

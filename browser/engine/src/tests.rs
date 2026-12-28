@@ -1141,3 +1141,14 @@ fn the_lesser_of_a_length_and_a_share_is_taken_in_the_room_there_is() {
     let width = |id| by_id(&page, id).width;
     assert_eq!((width("a"), width("b"), width("c")), (240.0, 360.0, 50.0));
 }
+
+#[test]
+fn a_share_of_padding_on_an_absolute_box_is_taken_from_its_container() {
+    let page = page(
+        "<body style=margin:0><div style=position:relative;width:600px>\
+         <div id=a style='position:absolute;top:0;right:0;padding-top:calc(50% - 50px)'>\
+         <div style=width:40px;height:10px></div></div></div>",
+    );
+    let placed = by_id(&page, "a");
+    assert_eq!((placed.x, placed.width, placed.height), (560.0, 40.0, 260.0));
+}

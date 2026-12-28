@@ -36,6 +36,11 @@ pub fn insets(style: &Style, basis: f32) -> Insets {
 }
 
 impl Layouter<'_> {
+    pub(super) fn own_insets(&self, id: FrameId, width: f32) -> Insets {
+        let frame = self.frame(id);
+        insets(&frame.style, frame.padding_basis.unwrap_or(width))
+    }
+
     pub(super) fn margin(&self, size: Size, basis: f32) -> f32 {
         size.of(basis).unwrap_or(0.0)
     }
@@ -95,7 +100,7 @@ impl Layouter<'_> {
 
     pub(super) fn size_height(&self, id: FrameId, size: Size, width: f32, basis: Option<f32>) -> Option<f32> {
         let style = &self.frame(id).style;
-        let along = insets(style, width).along();
+        let along = self.own_insets(id, width).along();
         size.definite(basis).map(|height| match style.box_sizing {
             BoxSizing::Content => height.max(0.0) + along,
             BoxSizing::Border => height.max(along),

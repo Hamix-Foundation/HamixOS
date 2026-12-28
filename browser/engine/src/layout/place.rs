@@ -1,7 +1,6 @@
 use super::Layouter;
 use super::frame::{Bounds, FrameId, Point};
 use super::inline::PartKind;
-use super::sizing::insets;
 use crate::css::{Display, Position, Size};
 
 impl Layouter<'_> {
@@ -57,6 +56,7 @@ impl Layouter<'_> {
                 y: origin.y + frame.y,
             }
         };
+        self.frame_mut(id).padding_basis = Some(w);
         let margins = self.side_margins(id, w);
         let (is_replaced, is_table) = (self.frame(id).is_replaced(), self.frame(id).is_table());
         let width = match (self.size_width(id, style.width, w), left, right) {
@@ -196,7 +196,7 @@ impl Layouter<'_> {
 
     pub fn content_bounds(&self, id: FrameId) -> Bounds {
         let frame = self.frame(id);
-        let space = insets(&frame.style, frame.width);
+        let space = self.own_insets(id, frame.width);
         Bounds {
             x: frame.place.x + space.left,
             y: frame.place.y + space.top,

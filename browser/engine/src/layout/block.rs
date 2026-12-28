@@ -158,7 +158,7 @@ impl Layouter<'_> {
     ) -> Margin {
         let frame = self.frame(id);
         let style = frame.style.clone();
-        let space = insets(&style, width);
+        let space = self.own_insets(id, width);
         if frame.is_replaced() {
             let size = self.replaced_size(id, width, basis);
             let frame = self.frame_mut(id);
@@ -224,7 +224,7 @@ impl Layouter<'_> {
         if !self.is_control(id) || frame.is_flex() || frame.is_grid() {
             return;
         }
-        let room = frame.height - insets(&frame.style, frame.width).along() - content;
+        let room = frame.height - self.own_insets(id, frame.width).along() - content;
         let is_button = frame.node.is_some_and(|n| self.document.is(n, "button"));
         let shift = if is_button { room.max(0.0) } else { room } / 2.0;
         if shift.abs() < 0.01 {
@@ -295,7 +295,7 @@ impl Layouter<'_> {
         let style = frame.style.clone();
         let independent = !in_flow || frame.is_independent();
         let own_floats = frame.is_independent() || origin == (0.0, 0.0) && !in_flow;
-        let space = insets(&style, width);
+        let space = self.own_insets(id, width);
         let room = (width - space.across()).max(0.0);
         if frame.holds_inline {
             let mut height = self.inline_flow(id, (space.left, space.top), room, origin, percent_of);
