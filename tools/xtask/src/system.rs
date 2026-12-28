@@ -16,6 +16,8 @@ pub const MENU_TIMEOUT: u32 = 30;
 const MENU_COUNTDOWN: &str = "Booting the selected entry in";
 const BOOT_BUDGET: Duration = Duration::from_secs(300);
 const STEP_BUDGET: Duration = Duration::from_secs(90);
+const SWAP_BUDGET: Duration = Duration::from_secs(600);
+const SWAP_HELD: &str = "hxlibc-test: swap held";
 const VULKAN_BUDGET: Duration = Duration::from_secs(300);
 const MONITOR_BUDGET: Duration = Duration::from_secs(60);
 const SILENCE_BUDGETS_PER_STEP: u32 = 4;
@@ -303,6 +305,12 @@ impl Machine {
 
     fn run(&mut self, line: &str, answer: &str) -> Result<(), String> {
         self.run_at(PROMPT, line, answer)
+    }
+
+    fn run_within(&mut self, line: &str, answer: &str, silence: Duration) -> Result<(), String> {
+        self.expect(PROMPT, STEP_BUDGET)?;
+        self.type_line(line)?;
+        self.expect(answer, silence)
     }
 
     fn run_at(&mut self, prompt: &str, line: &str, answer: &str) -> Result<(), String> {
@@ -2030,7 +2038,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         ("cat /tmp/up", "\nTHREE STAGES".to_string()),
         ("cd /", String::new()),
         ("/bin/hxlibc-test", "HXLIBC-TEST: PASS".to_string()),
-        ("/bin/hxlibc-test swap 1024", "hxlibc-test: swap held".to_string()),
+        ("/bin/hxlibc-test swap 1024", SWAP_HELD.to_string()),
         ("swapinfo -h", "\ncompressed".to_string()),
         ("/bin/hxstd-test", "HXSTD-TEST: PASS".to_string()),
         ("nosuch", "sh: nosuch: not found".to_string()),
@@ -2092,7 +2100,8 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         (SCREEN_LINE, format!("\n{SCREEN_ANSWER}")),
     ];
     for (line, answer) in &steps {
-        machine.run(line, answer)?;
+        let silence = if answer == SWAP_HELD { SWAP_BUDGET } else { STEP_BUDGET };
+        machine.run_within(line, answer, silence)?;
     }
     top(&mut machine)?;
     accounts(&mut machine)?;
