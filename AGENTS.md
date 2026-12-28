@@ -113,7 +113,8 @@ cargo xtask test --arch riscv64
 
 Плюс варіанти, яких стосується зміна: `--release`, `--config compact|coverage|production`,
 `--boot hxboot`, `--boot bios`, `--acpi`, `--smp 1`, KVM (`-- -accel kvm -cpu host` для PCID, TSC-deadline,
-spectre/KPTI). Повний набір — у `.github/workflows/ci.yml`. Запускай послідовно.
+spectre/KPTI). Повний набір — у `.github/workflows/full.yml` (запускається вручну:
+`gh workflow run full.yml`); на кожен push `ci.yml` виконує лише швидку частину. Запускай послідовно.
 
 Нова функціональність отримує власний тест у self-test (або в тестах сервера, коли з'явиться user space).
 Налагодження: `--gdb` і `hbreak` для адрес higher-half; `--gdbstub` для GDB-stub ядра.
