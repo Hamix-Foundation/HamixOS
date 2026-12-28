@@ -965,3 +965,24 @@ fn an_element_may_be_named_with_a_leading_underscore() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_closed_disclosure_shows_only_its_summary_beside_a_triangle() {
+    let work = || {
+        let html = "<details id=shut><summary>Head</summary>loose words<p>more</p></details>\
+            <details id=bare><summary>Head</summary></details>\
+            <ol reversed><li>ten</li></ol>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        let page = tab.page().expect("a page");
+        assert_eq!(by_id(page, "shut").height, by_id(page, "bare").height);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

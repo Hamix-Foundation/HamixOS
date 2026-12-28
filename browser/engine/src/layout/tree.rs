@@ -348,6 +348,8 @@ impl Builder<'_, '_> {
             ListStyle::Disc => Marker::Disc,
             ListStyle::Circle => Marker::Circle,
             ListStyle::Square => Marker::Square,
+            ListStyle::DisclosureOpen => Marker::Disclosure { is_open: true },
+            ListStyle::DisclosureClosed => Marker::Disclosure { is_open: false },
             kind => Marker::Text(numbered(kind, self.ordinal(node, element)) + "."),
         })
     }
@@ -364,10 +366,41 @@ impl Builder<'_, '_> {
             .document
             .attribute(parent, "start")
             .and_then(|v| v.trim().parse().ok());
+        if self.document.attribute(parent, "reversed").is_some() {
+            return self.counted_down(node, parent, start);
+        }
         match known {
             Some((_, value, _)) => *value,
             None => start.unwrap_or(1),
         }
+    }
+
+    fn counted_down(&self, node: NodeId, parent: NodeId, start: Option<i32>) -> i32 {
+        let items = || {
+            let children = self.document.child_elements(parent);
+            children.filter(|c| self.document.is(*c, "li"))
+        };
+        let mut next = start.unwrap_or_else(|| i32::try_from(items().count()).unwrap_or(i32::MAX));
+        for item in items() {
+            let given = self
+                .document
+                .attribute(item, "value")
+                .and_then(|v| v.trim().parse().ok());
+            let here = given.unwrap_or(next);
+            if item == node {
+                return here;
+            }
+            next = here.saturating_sub(1);
+        }
+        next
+    }
+
+    fn summaries(&mut self, node: NodeId, heir: &Rc<Style>) -> Vec<FrameId> {
+        let summary = self
+            .document
+            .child_elements(node)
+            .find(|c| self.document.is(*c, "summary"));
+        summary.map_or_else(Vec::new, |summary| self.element(summary, heir))
     }
 
     fn element(&mut self, node: NodeId, parent: &Rc<Style>) -> Vec<FrameId> {
@@ -461,6 +494,7 @@ impl Builder<'_, '_> {
                     false => vec![self.text_frame(None, alt, &style)],
                 }
             }
+            None if element.tag == "details" && !element.has("open") => self.summaries(node, heir),
             None => self.children(node, heir),
         };
         let is_inline = style.display == Display::Inline;
@@ -485,7 +519,21 @@ impl Builder<'_, '_> {
         let id = self.add(frame);
         self.adopt(id, children);
         self.normalize(id);
+        self.lower_inside_marker(id);
         vec![id]
+    }
+
+    fn lower_inside_marker(&mut self, id: FrameId) {
+        let frame = self.frame(id);
+        let Some(first) = frame.children.first().copied().filter(|_| frame.style.list_inside) else {
+            return;
+        };
+        let child = self.frame(first);
+        if child.node.is_some() || !matches!(child.kind, Kind::Block) {
+            return;
+        }
+        let marker = self.frame_mut(id).marker.take();
+        self.frame_mut(first).marker = marker;
     }
 
     fn part(&self, id: FrameId) -> Part {

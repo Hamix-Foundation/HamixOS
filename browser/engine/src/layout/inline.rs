@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
-use super::frame::{Frame, FrameId, Kind};
+use super::frame::{Frame, FrameId, Kind, Marker};
 use super::{Layouter, font_style};
 use crate::css::{Position, Style, TextAlign, VerticalAlign};
 
+pub const MARKER_GAP: f32 = 7.0;
 const CLAMP_REACH: usize = 3;
 const TAB_SPACES: f32 = 8.0;
 const SLACK: f32 = 0.02;
@@ -383,7 +384,7 @@ impl Layouter<'_> {
         basis: Option<f32>,
     ) -> f32 {
         let pieces = self.pieces(id);
-        let indent = self.frame(id).style.text_indent.of(width);
+        let indent = self.frame(id).style.text_indent.of(width) + marker_room(self.fonts, self.frame(id));
         for piece in &pieces.list {
             if let Piece::Atomic(child) = piece {
                 self.size_atomic(*child, width, basis);
@@ -975,5 +976,16 @@ impl Layouter<'_> {
                 last: false,
             },
         }
+    }
+}
+
+pub fn marker_room(fonts: &super::Fonts, frame: &Frame) -> f32 {
+    let style = &frame.style;
+    match &frame.marker {
+        Some(Marker::Text(text)) if style.list_inside => {
+            fonts.width(font_style(style), style.font_size, 0.0, text) + MARKER_GAP
+        }
+        Some(_) if style.list_inside => style.font_size.max(MARKER_GAP * 2.0),
+        _ => 0.0,
     }
 }

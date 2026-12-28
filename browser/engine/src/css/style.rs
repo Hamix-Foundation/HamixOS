@@ -109,7 +109,8 @@ keywords!(WhiteSpace, Normal; Normal "normal", NoWrap "nowrap", Pre "pre", PreWr
     BreakSpaces "break-spaces");
 keywords!(ListStyle, Disc; Disc "disc", Circle "circle", Square "square", Decimal "decimal", None "none",
     LeadingZero "decimal-leading-zero", LowerAlpha "lower-alpha", UpperAlpha "upper-alpha", LowerRoman "lower-roman",
-    UpperRoman "upper-roman", LowerLatin "lower-latin", UpperLatin "upper-latin");
+    UpperRoman "upper-roman", LowerLatin "lower-latin", UpperLatin "upper-latin",
+    DisclosureOpen "disclosure-open", DisclosureClosed "disclosure-closed");
 keywords!(FlexDirection, Row; Row "row", RowReverse "row-reverse", Column "column", ColumnReverse "column-reverse");
 keywords!(FlexWrap, NoWrap; NoWrap "nowrap", Wrap "wrap", Reverse "wrap-reverse");
 keywords!(Align, Auto; Auto "auto", Normal "normal", Stretch "stretch", Start "start", End "end", FlexStart "flex-start",

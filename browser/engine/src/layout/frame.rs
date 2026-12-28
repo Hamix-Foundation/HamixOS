@@ -77,6 +77,7 @@ pub enum Marker {
     Disc,
     Circle,
     Square,
+    Disclosure { is_open: bool },
     Text(String),
     Image(Rc<str>),
 }

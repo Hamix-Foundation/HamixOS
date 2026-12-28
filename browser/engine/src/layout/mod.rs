@@ -15,7 +15,7 @@ mod tree;
 use hxweb_scene::FontStyle;
 
 pub use frame::{Bounds, Frame, FrameId, Kind, Marker, Point, Replaced, Source};
-pub use inline::{Line, Part, PartKind, Pieces};
+pub use inline::{Line, MARKER_GAP, Part, PartKind, Pieces, marker_room};
 pub use reuse::repaint_only;
 pub use tree::{Styles, Tree, build};
 

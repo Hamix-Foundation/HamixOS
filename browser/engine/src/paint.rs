@@ -9,7 +9,9 @@ use crate::css::{
     Repeat, Rgba, Shadow, Size, Style, Visibility, transform_matrix,
 };
 use crate::dom::{Document, NodeId};
-use crate::layout::{Bounds, Fonts, Frame, FrameId, Kind, Line, Marker, PartKind, Replaced, Source, font_style};
+use crate::layout::{
+    Bounds, Fonts, Frame, FrameId, Kind, Line, MARKER_GAP, Marker, PartKind, Replaced, Source, font_style, marker_room,
+};
 use crate::pictures::{PictureKey, PictureSource, Pictures};
 use crate::reels::{BAR_EDGE, Reel, bar_of};
 use crate::resources::Resources;
@@ -18,7 +20,6 @@ use crate::svg::Looks;
 
 const PAPER: Color = Color(0xffff_ffff);
 const MAX_TILES: i32 = 2000;
-const MARKER_GAP: f32 = 7.0;
 const CHECK_SIZE: f32 = 13.0;
 const POPUP_ROW: f32 = 22.0;
 const ACCENT: Rgba = Rgba::new(0x2f, 0x6f, 0xd0, 255);
@@ -1235,8 +1236,9 @@ impl<'a> Canvas<'a> {
                 + self.fonts.ascent(font_style(style), style.font_size),
         );
         let size = style.font_size;
+        let inset = style.border_widths()[3] + style.padding_left.px;
         let edge = match style.list_inside {
-            true => frame.place.x + size,
+            true => frame.place.x + inset + marker_room(self.fonts, frame),
             false => frame.place.x + style.padding_left.px,
         };
         let dot = (size * 0.35).round().max(3.0);
@@ -1265,6 +1267,26 @@ impl<'a> Canvas<'a> {
                 widths: [1; 4],
                 colors: [tint; 4],
             }),
+            Marker::Disclosure { is_open } => {
+                let side = (size * 0.5).round().max(6.0) as u32;
+                let left = snapped(&Bounds {
+                    x: edge - MARKER_GAP - side as f32,
+                    y: middle - side as f32 / 2.0,
+                    width: side as f32,
+                    height: side as f32,
+                });
+                for row in 0..side {
+                    let shape = match is_open {
+                        true => Rect::new(left.x + (row / 2) as i32, left.y + row as i32, side - row / 2 * 2, 1),
+                        false => Rect::new(left.x, left.y + row as i32, (row.min(side - 1 - row) + 1) * 2 - 1, 1),
+                    };
+                    self.push(Item::Box {
+                        area: shape,
+                        corners: Radii::default(),
+                        fill: Fill::Solid(tint),
+                    });
+                }
+            }
             Marker::Text(text) => {
                 let width = self.fonts.width(font_style(style), size, 0.0, text);
                 self.text(style, edge - MARKER_GAP + 2.0 - width, first, width, text, style.color);

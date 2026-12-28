@@ -14,7 +14,8 @@ ol { list-style-type: decimal }
 :is(ul, ol) :is(ul, ol) ul { list-style-type: square }
 :is(ul, ol, menu, dl) :is(ul, ol, menu, dl) { margin-block: 0 }
 li { display: list-item }
-summary { display: list-item; list-style-type: none }
+summary { display: list-item; list-style: inside disclosure-closed }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 details:not([open]) > *:not(summary) { display: none }
 h1 { font-size: 2em; margin-block: 0.67em }
 h2 { font-size: 1.5em; margin-block: 0.83em }
