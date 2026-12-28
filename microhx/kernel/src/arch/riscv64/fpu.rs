@@ -27,6 +27,10 @@ unsafe extern "C" {
 
 static VLENB: Global<usize> = Global::new(0);
 
+pub const fn traps_every_access() -> bool {
+    true
+}
+
 pub fn init() {}
 
 pub fn enable_vector() {

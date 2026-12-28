@@ -12,6 +12,13 @@ const CR4_OSFXSR: usize = 1 << 9;
 const CR4_OSXMMEXCPT: usize = 1 << 10;
 const CR4_OSXSAVE: usize = 1 << 18;
 const XCR0_WANTED: u64 = 0b111;
+const CPUID_HYPERVISOR: u32 = 1 << 31;
+const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+const TCG_SIGNATURE: [u32; 3] = [
+    u32::from_le_bytes(*b"TCGT"),
+    u32::from_le_bytes(*b"CGTC"),
+    u32::from_le_bytes(*b"GTCG"),
+];
 const FCW_DEFAULT: u16 = 0x037f;
 const MXCSR_DEFAULT: u32 = 0x1f80;
 
@@ -48,6 +55,12 @@ fn cr4() -> usize {
 
 fn set_cr4(v: usize) {
     unsafe { asm!("mov cr4, {}", in(reg) v, options(nostack)) };
+}
+
+pub fn traps_every_access() -> bool {
+    let hypervisor = cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0;
+    let signature = cpu::cpuid(HYPERVISOR_LEAF, 0);
+    !(hypervisor && [signature.ebx, signature.ecx, signature.edx] == TCG_SIGNATURE)
 }
 
 pub fn init() {

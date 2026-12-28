@@ -48,6 +48,9 @@ fn local() -> &'static mut Local {
 }
 
 pub fn configure(cmdline: &str) {
+    if !hw::traps_every_access() {
+        *MODE.get() = Mode::Eager;
+    }
     for arg in cmdline.split_ascii_whitespace() {
         match arg.split_once('=') {
             Some(("fpu", "adaptive")) => *MODE.get() = Mode::Adaptive,

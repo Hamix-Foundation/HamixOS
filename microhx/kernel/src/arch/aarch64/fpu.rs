@@ -43,6 +43,10 @@ fn cpacr(set: usize, clear: usize) {
     }
 }
 
+pub const fn traps_every_access() -> bool {
+    true
+}
+
 pub fn init() {
     OPEN.get()[crate::smp::cpu_id()] = true;
     VOPEN.get()[crate::smp::cpu_id()] = false;
