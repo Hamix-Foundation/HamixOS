@@ -160,7 +160,10 @@ impl Builder<'_, '_> {
     }
 
     fn text_frame(&mut self, node: Option<NodeId>, text: &str, style: &Rc<Style>) -> FrameId {
-        let text = transformed(text, style.text_transform);
+        let mut text = transformed(text, style.text_transform);
+        if let Some(joined) = self.matcher.fonts.ligated(style.face, &text) {
+            text = joined.into();
+        }
         self.add(Frame::new(node, style.clone(), Kind::Text(text)))
     }
 

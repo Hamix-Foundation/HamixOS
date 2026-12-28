@@ -1,8 +1,11 @@
+use std::cell::OnceCell;
+
 use hxweb_scene::{Glyph, Stroke};
 
 use super::bytes::Bytes;
 use super::cff::Cff;
 use super::container::Tables;
+use super::ligature::Ligatures;
 use super::shape::{Placed, Shape};
 use super::variation::{Axis, Shifts, axes};
 
@@ -27,6 +30,7 @@ pub struct Font {
     pub ascent: f32,
     pub descent: f32,
     axes: Vec<Axis>,
+    ligatures: OnceCell<Ligatures>,
 }
 
 fn character_map(cmap: &[u8]) -> Option<Map> {
@@ -78,6 +82,7 @@ impl Font {
             ascent: (f32::from(ascent) + half) / units,
             descent: (half - f32::from(descent)) / units,
             axes,
+            ligatures: OnceCell::new(),
             tables,
         })
     }
@@ -92,6 +97,13 @@ impl Font {
             true => Vec::new(),
             false => place,
         }
+    }
+
+    pub fn ligature(&self, glyphs: &[u16]) -> Option<u16> {
+        let ligatures = self
+            .ligatures
+            .get_or_init(|| Ligatures::parse(self.tables.get(b"GSUB")));
+        ligatures.join(glyphs).filter(|g| *g < self.glyphs)
     }
 
     pub fn index(&self, c: char) -> Option<u16> {

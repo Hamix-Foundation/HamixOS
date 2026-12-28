@@ -144,7 +144,7 @@ pub struct Matcher<'a> {
     root_font_size: f32,
     ancestors: Ancestors,
     containers: Vec<(f32, f32)>,
-    fonts: &'a Fonts,
+    pub fonts: &'a Fonts,
 }
 
 fn bucket(simples: &[Simple]) -> (Option<Atom>, Option<Atom>, Option<Atom>) {

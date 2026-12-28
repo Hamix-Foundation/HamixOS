@@ -1,6 +1,7 @@
 mod bytes;
 mod cff;
 mod container;
+mod ligature;
 mod sfnt;
 mod shape;
 mod synthesis;
@@ -60,6 +61,24 @@ struct Face {
     synthesis: Synthesis,
     ascii: [f32; ASCII],
     others: QuickMap<char, f32>,
+    joined: Vec<Glyph>,
+    words: QuickMap<Box<str>, char>,
+}
+
+type Glyph = (Rc<Font>, u16, Vec<f32>);
+
+const FIRST_JOINED: u32 = 0x10_0000;
+const MOST_JOINED: usize = 4096;
+const SHORTEST_JOINED_WORD: usize = 3;
+const LONGEST_JOINED_WORD: usize = 64;
+
+pub fn is_joined(c: char) -> bool {
+    u32::from(c) >= FIRST_JOINED
+}
+
+fn may_be_joined(word: &str) -> bool {
+    (SHORTEST_JOINED_WORD..=LONGEST_JOINED_WORD).contains(&word.len())
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -136,6 +155,8 @@ impl Web {
             synthesis: Synthesis::new(style, first.weight.1, first.italic),
             ascii: [UNKNOWN; ASCII],
             others: QuickMap::default(),
+            joined: Vec::new(),
+            words: QuickMap::default(),
         };
         let id = LAST_FACE.fetch_add(1, Ordering::Relaxed) + 1;
         self.faces.insert(id, face);
@@ -160,7 +181,29 @@ impl Web {
         None
     }
 
-    fn find(&mut self, face: u32, c: char) -> Option<(Rc<Font>, u16, Vec<f32>)> {
+    fn join(&mut self, face: u32, word: &str) -> Option<char> {
+        if let Some(known) = self.faces.get(&face)?.words.get(word) {
+            return Some(*known);
+        }
+        let mut letters = word.chars();
+        let (font, first, place) = self.find(face, letters.next()?)?;
+        let glyphs = std::iter::once(Some(first)).chain(letters.map(|c| font.index(c)));
+        let glyph = font.ligature(&glyphs.collect::<Option<Vec<_>>>()?)?;
+        let face = self.faces.get_mut(&face)?;
+        if face.joined.len() >= MOST_JOINED {
+            return None;
+        }
+        let joined = char::from_u32(FIRST_JOINED + face.joined.len() as u32)?;
+        face.joined.push((font, glyph, place));
+        face.words.insert(word.into(), joined);
+        Some(joined)
+    }
+
+    fn find(&mut self, face: u32, c: char) -> Option<Glyph> {
+        if is_joined(c) {
+            let at = (u32::from(c) - FIRST_JOINED) as usize;
+            return self.faces.get(&face)?.joined.get(at).cloned();
+        }
         let count = self.faces.get(&face)?.parts.len();
         for i in 0..count {
             let rule = self.faces.get(&face)?.parts[i].rule;
@@ -272,6 +315,27 @@ impl Fonts {
             }
         }
         0
+    }
+
+    pub fn ligated(&self, face: u32, text: &str) -> Option<String> {
+        if face == 0 || !text.split_ascii_whitespace().any(may_be_joined) {
+            return None;
+        }
+        let mut web = self.web.borrow_mut();
+        let mut out = String::with_capacity(text.len());
+        let mut is_changed = false;
+        for piece in text.split_inclusive(|c: char| c.is_ascii_whitespace()) {
+            let word = piece.trim_end_matches(|c: char| c.is_ascii_whitespace());
+            match Some(word).filter(|w| may_be_joined(w)).and_then(|w| web.join(face, w)) {
+                Some(joined) => {
+                    out.push(joined);
+                    out.push_str(&piece[word.len()..]);
+                    is_changed = true;
+                }
+                None => out.push_str(piece),
+            }
+        }
+        is_changed.then_some(out)
     }
 
     pub fn take_asked(&self) -> Vec<Rc<str>> {

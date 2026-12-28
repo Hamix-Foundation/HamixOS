@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::dom::NodeId;
+use crate::fonts::is_joined;
 use crate::layout::{Bounds, Frame, FrameId};
 
 const AGAIN: Duration = Duration::from_millis(450);
@@ -137,6 +138,7 @@ pub fn text_of(range: (Caret, Caret), frames: &[Frame], spots: &[Spot]) -> Strin
         out.push_str(text.get(low..high).unwrap_or(""));
         last = Some((spot, high));
     }
+    out.retain(|c| !is_joined(c));
     out
 }
 
