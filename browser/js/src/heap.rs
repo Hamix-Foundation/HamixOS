@@ -535,6 +535,10 @@ impl Heap {
         &self.get(obj).slots[slot as usize]
     }
 
+    pub fn never_cache(&mut self, obj: Obj) {
+        self.detach(obj);
+    }
+
     pub fn set_slot(&mut self, obj: Obj, slot: u32, value: Value) {
         self.get_mut(obj).slots[slot as usize] = value;
     }

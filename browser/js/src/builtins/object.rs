@@ -687,5 +687,7 @@ fn make_proxy<H: Host>(vm: &mut Vm<H>, _: &mut H, call: Call) -> Outcome {
     }
     let is_callable = vm.is_callable(&target);
     let proto = target.object().and_then(|t| vm.heap.get(t).proto);
-    Ok(vm.heap.alloc(proto, Kind::Proxy(target, handler, is_callable)).into())
+    let proxy = vm.heap.alloc(proto, Kind::Proxy(target, handler, is_callable));
+    vm.heap.never_cache(proxy);
+    Ok(proxy.into())
 }

@@ -707,3 +707,19 @@ fn properties_added_by_the_same_code() {
         ),
     ]);
 }
+
+#[test]
+fn a_proxy_is_asked_even_where_a_plain_object_was_read_before() {
+    check(&[
+        (
+            "const read = (o) => o && o.flag; const plain = [], asked = new Proxy([], { get: () => 'trap' });\
+             [read(asked), read(plain), read(asked), read(plain), read(asked)].join()",
+            "trap,,trap,,trap",
+        ),
+        (
+            "const call = (o) => o.forEach; const plain = [], asked = new Proxy([], { get: () => 'trap' });\
+             [call(plain) === Array.prototype.forEach, call(asked), call(plain) === Array.prototype.forEach].join()",
+            "true,trap,true",
+        ),
+    ]);
+}
