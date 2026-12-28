@@ -1052,3 +1052,13 @@ fn a_length_divided_by_a_length_is_a_number() {
     );
     assert_eq!((by_id(&page, "a").width, by_id(&page, "a").height), (700.0, 50.0));
 }
+
+#[test]
+fn a_float_and_the_words_after_it_add_their_widths() {
+    let page = page(
+        "<style>body{margin:0}div div{float:left;width:300px;height:10px}span{display:inline-block;width:70px}\
+         .c::after{content:'';display:block;clear:both}#a{display:inline-block}</style>\
+         <div id=a class=c><div></div>\n<span></span></div>",
+    );
+    assert_eq!(by_id(&page, "a").width, 370.0);
+}

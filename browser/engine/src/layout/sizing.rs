@@ -1,7 +1,7 @@
 use super::frame::{FrameId, Kind};
 use super::{Layouter, font_style};
 use crate::controls;
-use crate::css::{BoxSizing, Size, Style};
+use crate::css::{BoxSizing, Clear, Size, Style};
 use crate::dom::NodeId;
 
 pub const HUGE: f32 = 1e7;
@@ -248,10 +248,15 @@ impl Layouter<'_> {
                 continue;
             }
             let floating = child_frame.is_floating();
+            let flows_beside = child_frame.node.is_none() && child_frame.holds_inline;
+            if child_frame.style.clear != Clear::None {
+                max = max.max(std::mem::take(&mut floats));
+            }
             let (low, high) = self.outer_intrinsic(child);
             min = min.max(low);
             match floating {
                 true => floats += high,
+                false if flows_beside => max = max.max(floats + high),
                 false => max = max.max(high),
             }
         }
