@@ -1,5 +1,8 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZero;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use hxweb_image::Bitmap;
 
@@ -11,6 +14,8 @@ use crate::page::next_number;
 use crate::resources::{Artwork, Resources};
 use crate::svg::is_drawable;
 use crate::svg::{self, Looks};
+
+const MAX_DECODERS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PictureSource {
@@ -143,29 +148,109 @@ pub fn drawn(document: &Document, size: (u32, u32), fonts: &Fonts) -> Option<Bit
     svg::render(document, root, size, (&looks.styles, &looks.clones), fonts)
 }
 
-pub fn render(
-    key: &PictureKey,
+struct Encoded<'a> {
+    id: u32,
+    bytes: &'a [u8],
+    size: (u32, u32),
+    tint: Option<Rgba>,
+}
+
+impl Encoded<'_> {
+    fn decode(&self) -> Option<(u32, Bitmap)> {
+        let full = hxweb_image::decode(self.bytes).ok()?;
+        let bitmap = match (full.width, full.height) == self.size {
+            true => full,
+            false => full.resized(self.size.0, self.size.1).ok()?,
+        };
+        Some((self.id, painted(bitmap, self.tint)))
+    }
+}
+
+fn painted(bitmap: Bitmap, tint: Option<Rgba>) -> Bitmap {
+    match tint {
+        Some(tint) => tinted(bitmap, tint),
+        None => bitmap,
+    }
+}
+
+fn decode_together(jobs: &[Encoded]) -> Vec<(u32, Bitmap)> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            done.extend(job.decode());
+        }
+        done
+    };
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let helpers = cores.min(MAX_DECODERS).min(jobs.len()).saturating_sub(1);
+    thread::scope(|scope| {
+        let started: Vec<_> = (0..helpers)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = work();
+        done.extend(started.into_iter().filter_map(|t| t.join().ok()).flatten());
+        done
+    })
+}
+
+pub fn render_all(
+    keys: &[(u32, PictureKey)],
     document: &Document,
     resources: &Resources,
     looks: &Looks,
     fonts: &Fonts,
-) -> Option<Bitmap> {
-    let size = (key.width, key.height);
-    let bitmap = match &key.source {
-        PictureSource::Inline { node, .. } => svg::render(document, *node, size, (&looks.styles, &looks.clones), fonts),
-        PictureSource::Url(url) => match &resources.get(url)?.artwork {
-            Artwork::Encoded(bytes) => {
-                let full = hxweb_image::decode(bytes).ok()?;
-                match (full.width, full.height) == size {
-                    true => Some(full),
-                    false => full.resized(key.width, key.height).ok(),
-                }
+) -> Vec<(u32, Bitmap)> {
+    let mut encoded = Vec::new();
+    let mut bitmaps = Vec::new();
+    for (id, key) in keys {
+        let size = (key.width, key.height);
+        let bitmap = match &key.source {
+            PictureSource::Inline { node, .. } => {
+                svg::render(document, *node, size, (&looks.styles, &looks.clones), fonts)
             }
-            Artwork::Vector(document) => drawn(document, size, fonts),
-        },
-    }?;
-    Some(match key.tint {
-        Some(tint) => tinted(bitmap, tint),
-        None => bitmap,
-    })
+            PictureSource::Url(url) => match resources.get(url).map(|resource| &resource.artwork) {
+                Some(Artwork::Encoded(bytes)) => {
+                    encoded.push(Encoded {
+                        id: *id,
+                        bytes,
+                        size,
+                        tint: key.tint,
+                    });
+                    continue;
+                }
+                Some(Artwork::Vector(vector)) => drawn(vector, size, fonts),
+                None => None,
+            },
+        };
+        bitmaps.extend(bitmap.map(|bitmap| (*id, painted(bitmap, key.tint))));
+    }
+    bitmaps.extend(decode_together(&encoded));
+    bitmaps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOT: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+
+    #[test]
+    fn every_picture_decoded_on_the_side_comes_back() {
+        let jobs: Vec<_> = (1..=9)
+            .map(|id| Encoded {
+                id,
+                bytes: if id == 5 { &DOT[..4] } else { DOT },
+                size: (id, 2),
+                tint: None,
+            })
+            .collect();
+        let mut done: Vec<_> = decode_together(&jobs)
+            .into_iter()
+            .map(|(id, bitmap)| (id, bitmap.width))
+            .collect();
+        done.sort_unstable();
+        let expected: Vec<_> = (1..=9).filter(|id| *id != 5).map(|id| (id, id)).collect();
+        assert_eq!(done, expected);
+    }
 }

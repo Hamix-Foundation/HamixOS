@@ -1218,12 +1218,8 @@ impl Page {
     }
 
     pub fn show(&mut self) -> Frameful {
-        let mut bitmaps = Vec::new();
-        for (id, key) in self.pictures.take_fresh() {
-            if let Some(bitmap) = pictures::render(&key, &self.document, &self.resources, &self.looks, &self.fonts) {
-                bitmaps.push((id, bitmap));
-            }
-        }
+        let fresh = self.pictures.take_fresh();
+        let bitmaps = pictures::render_all(&fresh, &self.document, &self.resources, &self.looks, &self.fonts);
         Frameful {
             scene: std::mem::take(&mut self.painted.scene),
             bitmaps,
