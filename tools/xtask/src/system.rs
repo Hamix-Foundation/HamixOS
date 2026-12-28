@@ -700,6 +700,7 @@ const TITLE_BAR_MIDDLE: usize = 14;
 const DRAG_STEPS: usize = 40;
 const DRAG_BY: (usize, usize) = (60, 40);
 const DRAG_PATCH: (usize, usize) = (90, 30);
+const DRAG_SEARCH: usize = 12;
 
 fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Result<(), String> {
     let title = (
@@ -735,23 +736,32 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
         pointer_at(machine, at, screen)?;
     }
     send_input(machine, &[button("left", false)])?;
-    let mut differing = 0;
+    let differs = |image: &Image, left: usize, top: usize| {
+        let there = patch(image, left, top);
+        before.iter().zip(&there).filter(|(was, is)| was != is).count()
+    };
+    let mut after = dump_screen(machine, dump, None)?;
     for _ in 0..PICTURE_STEPS {
-        std::thread::sleep(HOVER_SETTLE);
-        let after = dump_screen(machine, dump, None)?;
-        let moved = patch(&after, x + DRAG_BY.0, y + DRAG_BY.1);
-        differing = before.iter().zip(&moved).filter(|(was, is)| was != is).count();
-        if differing == 0 {
+        if differs(&after, x + DRAG_BY.0, y + DRAG_BY.1) == 0 {
             break;
         }
+        std::thread::sleep(HOVER_SETTLE);
+        after = dump_screen(machine, dump, None)?;
     }
     machine.snapshot("settings-dragged")?;
-    if differing > 0 {
-        return Err(format!(
-            "the dragged window is not where the pointer left it ({differing} pixels differ)"
-        ));
+    let differing = differs(&after, x + DRAG_BY.0, y + DRAG_BY.1);
+    if differing == 0 {
+        return Ok(());
     }
-    Ok(())
+    let (closest, left, top) = (x - DRAG_SEARCH..=x + DRAG_BY.0 + DRAG_SEARCH)
+        .flat_map(|left| (y - DRAG_SEARCH..=y + DRAG_BY.1 + DRAG_SEARCH).map(move |top| (left, top)))
+        .map(|(left, top)| (differs(&after, left, top), left, top))
+        .min()
+        .unwrap_or((differing, x, y));
+    Err(format!(
+        "the dragged window is not where the pointer left it ({differing} pixels differ; \
+         closest to the old picture at {left},{top} with {closest}, it was at {x},{y})"
+    ))
 }
 
 fn settings_page(machine: &mut Machine, page: &str, screen: (usize, usize)) -> Result<(), String> {
