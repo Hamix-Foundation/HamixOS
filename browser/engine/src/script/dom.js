@@ -3685,6 +3685,24 @@
   const CompositionEvent = class CompositionEvent extends eventType(UIEvent, { data: "" }) {};
   const BeforeUnloadEvent = class BeforeUnloadEvent extends Event {};
   const ToggleEvent = class ToggleEvent extends eventType(Event, { oldState: "", newState: "" }) {};
+  class Notification extends EventTarget {
+    static get permission() { return "denied"; }
+    static get maxActions() { return 0; }
+    static requestPermission(done) {
+      if (typeof done === "function") done("denied");
+      return Promise.resolve("denied");
+    }
+    constructor(title, options = {}) {
+      super();
+      this.title = String(title);
+      this.body = String(options.body ?? "");
+      this.tag = String(options.tag ?? "");
+      this.data = options.data ?? null;
+      native.job(() => this.dispatchEvent(new Event("error")));
+    }
+    close() {}
+  }
+  handled(Notification.prototype, ["click", "close", "error", "show"]);
   const setPopover = (element, open) => {
     if (!element.hasAttribute("popover")) throw new DOMException("The element is not a popover", "NotSupportedError");
     if (native.popover(element) === open) return open;
@@ -5048,7 +5066,7 @@
     HTMLOptionsCollection: NodeList, HTMLFormControlsCollection: NodeList, RadioNodeList: NodeList, StyleSheetList: NodeList, XMLDocument: Document, NodeIterator: TreeWalker,
     SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGPathElement, SVGGElement, SVGUseElement, SVGTextElement, ReadableStream, WritableStream, TransformStream,
     TextDecoderStream, TextEncoderStream, FileReader, WebSocket, EventSource, CloseEvent, AnimationEvent, TransitionEvent, TouchEvent, DragEvent, ClipboardEvent,
-    CompositionEvent, BeforeUnloadEvent, ToggleEvent, SecurityPolicyViolationEvent, DataTransfer, DOMPoint, DOMPointReadOnly, VisualViewport,
+    CompositionEvent, BeforeUnloadEvent, ToggleEvent, Notification, SecurityPolicyViolationEvent, DataTransfer, DOMPoint, DOMPointReadOnly, VisualViewport,
     AbortController, AbortSignal, CryptoKey, MediaError, MediaSource, NamedNodeMap, SourceBuffer, SourceBufferList, TimeRanges, SubtleCrypto, Worker, CSSRule, CSSStyleRule, Attr, Audio, Blob, BroadcastChannel, CSSStyleDeclaration, CSSStyleSheet: ConstructedSheet, CharacterData, Comment, CustomEvent,
     DOMException, DOMParser, DOMRect, DOMRectReadOnly, DOMTokenList, Document, HTMLDocument: Document, DocumentFragment, DocumentType, Element, ElementInternals, ErrorEvent, Event,
     EventTarget, File, FocusEvent, FormData, HTMLAnchorElement, HTMLAudioElement, HTMLBRElement, HTMLBaseElement, HTMLBodyElement,
