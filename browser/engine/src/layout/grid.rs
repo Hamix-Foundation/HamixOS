@@ -7,6 +7,7 @@ use crate::css::{Align, Breadth, Extent, GridFlow, GridLine, Size, Style, Track,
 
 const MAX_TRACKS: usize = 1000;
 
+#[derive(Clone, Debug)]
 struct Names {
     lines: Vec<(Atom, i32)>,
     count: i32,
@@ -25,6 +26,58 @@ struct Item {
 pub(super) struct Shared {
     columns: Vec<f32>,
     gap: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Placing {
+    names: Names,
+    tracks: Vec<(f32, f32)>,
+}
+
+impl Placing {
+    fn new(names: Names, offset: f32, starts: &[f32], sizes: &[f32]) -> Self {
+        let tracks = starts
+            .iter()
+            .zip(sizes)
+            .map(|(at, size)| (offset + at, offset + at + size));
+        Self {
+            names,
+            tracks: tracks.collect(),
+        }
+    }
+
+    fn narrow(&self, start: GridLine, end: GridLine, edges: (f32, f32)) -> (f32, f32) {
+        let at = |line: i32| usize::try_from(line - 1).unwrap_or(0);
+        let from = self.names.line(start, false).and_then(|line| {
+            let track = self.tracks.get(at(line)).map(|t| t.0);
+            track.or_else(|| self.tracks.last().map(|t| t.1))
+        });
+        let to = self.names.line(end, true).and_then(|line| {
+            let track = at(line).checked_sub(1).and_then(|before| self.tracks.get(before));
+            track.map(|t| t.1).or_else(|| self.tracks.first().map(|t| t.0))
+        });
+        let from = from.unwrap_or(edges.0);
+        (from, (to.unwrap_or(edges.1) - from).max(0.0))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Lines {
+    columns: Placing,
+    rows: Placing,
+}
+
+impl Lines {
+    pub(super) fn area(&self, style: &Style, padded: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        let (left, top, width, height) = padded;
+        let (x, width) = self
+            .columns
+            .narrow(style.grid_column_start, style.grid_column_end, (left, left + width));
+        let (y, height) = self
+            .rows
+            .narrow(style.grid_row_start, style.grid_row_end, (top, top + height));
+        (x, y, width, height)
+    }
 }
 
 struct Axis {
@@ -277,7 +330,7 @@ fn offsets(sizes: &[f32], gap: f32, room: Option<f32>, align: Align) -> Vec<f32>
 }
 
 impl Layouter<'_> {
-    fn grid_items(&self, id: FrameId, room: Option<f32>, inner: Option<f32>) -> (Vec<Item>, Axis, Axis) {
+    fn grid_items(&self, id: FrameId, room: Option<f32>, inner: Option<f32>) -> (Vec<Item>, Axis, Axis, [Names; 2]) {
         let style = &self.frame(id).style;
         let gap = self.column_gap(id, room.unwrap_or(0.0));
         let row_gap = style.row_gap.of(inner.unwrap_or(0.0));
@@ -413,7 +466,7 @@ impl Layouter<'_> {
                 };
             }
         }
-        (items, columns, rows)
+        (items, columns, rows, [column_names, row_names])
     }
 
     fn shared_with(&self, id: FrameId) -> Option<&Shared> {
@@ -462,7 +515,7 @@ impl Layouter<'_> {
     fn subgrid_wishes(&mut self, item: &Item, gap: f32, wishes: &mut Vec<Wish>) {
         let columns = vec![0.0; item.columns];
         self.subgrids.insert(item.id, Shared { columns, gap });
-        let (items, _, _) = self.grid_items(item.id, None, None);
+        let (items, ..) = self.grid_items(item.id, None, None);
         let gap = self.column_gap(item.id, 0.0);
         let space = insets(&self.frame(item.id).style, 0.0);
         for mut wish in self.width_wishes(&items, gap) {
@@ -480,7 +533,7 @@ impl Layouter<'_> {
     }
 
     pub(super) fn grid_intrinsic(&mut self, id: FrameId) -> (f32, f32) {
-        let (items, columns, _) = self.grid_items(id, None, None);
+        let (items, columns, ..) = self.grid_items(id, None, None);
         let gap = self.column_gap(id, 0.0);
         let gaps = gap * columns.tracks.len().saturating_sub(1) as f32;
         let mut wishes = self.width_wishes(&items, gap);
@@ -500,7 +553,7 @@ impl Layouter<'_> {
                 (frame.x, frame.y) = (space.left, space.top);
             }
         }
-        let (items, columns, rows) = self.grid_items(id, Some(room), inner);
+        let (items, columns, rows, [column_names, row_names]) = self.grid_items(id, Some(room), inner);
         let gap = self.column_gap(id, room);
         let row_gap = style.row_gap.of(inner.unwrap_or(0.0));
         let fills = |a: Align| matches!(a, Align::Normal | Align::Stretch);
@@ -592,6 +645,10 @@ impl Layouter<'_> {
             let frame = self.frame_mut(item.id);
             (frame.x, frame.y) = (space.left + left, space.top + y);
         }
+        self.frame_mut(id).grid = Some(Box::new(Lines {
+            columns: Placing::new(column_names, space.left, &lefts, &widths),
+            rows: Placing::new(row_names, space.top, &tops, &heights),
+        }));
         heights.iter().sum::<f32>() + row_gap * heights.len().saturating_sub(1) as f32
     }
 }

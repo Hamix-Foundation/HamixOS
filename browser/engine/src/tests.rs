@@ -1110,3 +1110,14 @@ fn a_float_that_fits_exactly_stays_beside_the_words_before_it() {
     );
     assert_eq!(by_id(&page, "float").y, 0.0);
 }
+
+#[test]
+fn an_absolute_box_with_a_grid_area_fills_that_area() {
+    let page = page(
+        "<style>body{margin:0}#g{display:grid;position:relative;grid-template-columns:100px 60px;\
+         grid-template-areas:'lead feed';width:160px;height:50px}#f{grid-area:feed}\
+         #a{position:absolute;inset:0;grid-area:feed}</style><div id=g><div id=f><div id=a></div></div></div>",
+    );
+    let placed = by_id(&page, "a");
+    assert_eq!((placed.x, placed.width, placed.height), (100.0, 60.0, 50.0));
+}

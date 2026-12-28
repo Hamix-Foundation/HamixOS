@@ -28,6 +28,25 @@ impl Layouter<'_> {
         let style = self.frame(id).style.clone();
         let fixed = style.position == Position::Fixed;
         let area = self.containing(holder, root, fixed);
+        let area = match &self.frame(holder).grid {
+            Some(lines) if !fixed && holder != root => {
+                let holder = self.frame(holder);
+                let padded = (
+                    area.x - holder.place.x,
+                    area.y - holder.place.y,
+                    area.width,
+                    area.height,
+                );
+                let (x, y, width, height) = lines.area(&style, padded);
+                Bounds {
+                    x: holder.place.x + x,
+                    y: holder.place.y + y,
+                    width,
+                    height,
+                }
+            }
+            _ => area,
+        };
         let (w, h) = (area.width, area.height);
         let (left, right) = (style.left.of(w), style.right.of(w));
         let (top, bottom) = (style.top.of(h), style.bottom.of(h));
