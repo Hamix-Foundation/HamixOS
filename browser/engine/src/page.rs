@@ -33,6 +33,10 @@ use crate::svg::Looks;
 use crate::tab::Work;
 
 const DEFAULT_SHEET: &str = include_str!("data/default.css");
+const SCRIPTED_SHEET: &str = concat!(
+    include_str!("data/default.css"),
+    "noscript { display: none !important }"
+);
 const MAX_IMPORTS: usize = 64;
 const MAX_PARSED: usize = 1000;
 const MAX_IMAGES: usize = 3000;
@@ -246,7 +250,10 @@ impl Page {
             looks: Looks::default(),
             is_unpainted: false,
             sheets: Vec::new(),
-            default: Rc::new(parse_stylesheet(DEFAULT_SHEET, &|_| None)),
+            default: Rc::new(parse_stylesheet(
+                if scripting { SCRIPTED_SHEET } else { DEFAULT_SHEET },
+                &|_| None,
+            )),
             cascade: None,
             laid_for: None,
             #[cfg(test)]

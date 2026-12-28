@@ -862,3 +862,28 @@ fn a_percentage_height_fills_the_area_of_a_grid_item() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_noscript_block_is_shown_only_without_scripts() {
+    let work = || {
+        let html = "<style>noscript { display: block !important }</style>\
+            <noscript><div id=probe style=width:5px>x</div></noscript><p>y</p>";
+        for scripting in [true, false] {
+            let url = Url::parse("https://example.com/").expect("a url");
+            let medium = Medium {
+                width: 800.0,
+                height: 600.0,
+                dark: false,
+            };
+            let mut page = Page::new(url, html, medium, fonts(), scripting);
+            page.update();
+            let shown = page
+                .frames
+                .iter()
+                .any(|f| matches!(&f.kind, Kind::Text(t) if t.contains('x') || t.contains("probe")));
+            assert_eq!(shown, !scripting);
+        }
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}
