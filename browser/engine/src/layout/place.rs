@@ -1,7 +1,8 @@
 use super::Layouter;
+use super::flex::distribute;
 use super::frame::{Bounds, FrameId, Point};
 use super::inline::PartKind;
-use crate::css::{Display, Position, Size};
+use crate::css::{Align, Display, FlexDirection, Position, Size};
 
 impl Layouter<'_> {
     fn containing(&self, holder: FrameId, root: FrameId, fixed: bool) -> Bounds {
@@ -20,6 +21,37 @@ impl Layouter<'_> {
             y: frame.place.y + top,
             width: (frame.width - left - right).max(0.0),
             height: (frame.height - top - bottom).max(0.0),
+        }
+    }
+
+    fn flex_offset(&self, id: FrameId) -> (f32, f32) {
+        let frame = self.frame(id);
+        let Some(parent) = frame.parent.filter(|p| self.frame(*p).is_flex()) else {
+            return (0.0, 0.0);
+        };
+        let holder = &self.frame(parent).style;
+        let insets = self.own_insets(parent, self.frame(parent).width);
+        let room = (
+            self.frame(parent).width - insets.across() - frame.width,
+            self.frame(parent).height - insets.along() - frame.height,
+        );
+        let align = match frame.style.align_self {
+            Align::Auto => holder.align_items,
+            own => own,
+        };
+        let column = matches!(
+            holder.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        );
+        let along = |free: f32| distribute(holder.justify_content, free, 1).0;
+        let across = |free: f32| match align {
+            Align::Center => free / 2.0,
+            Align::End | Align::FlexEnd | Align::SelfEnd => free,
+            _ => 0.0,
+        };
+        match column {
+            true => (across(room.0), along(room.1)),
+            false => (along(room.0), across(room.1)),
         }
     }
 
@@ -84,13 +116,14 @@ impl Layouter<'_> {
         let tall = self.frame(id).height;
         let (margin_left, margin_top) = (self.margin(style.margin_left, w), self.margin(style.margin_top, w));
         let centers = |a: Size, b: Size| a == Size::Auto && b == Size::Auto;
+        let aligned = self.flex_offset(id);
         let x = match (left, right) {
             (Some(left), Some(right)) if centers(style.margin_left, style.margin_right) => {
                 area.x + left + ((w - left - right - width) / 2.0).max(0.0)
             }
             (Some(left), _) => area.x + left + margin_left,
             (None, Some(right)) => area.right() - right - width - self.margin(style.margin_right, w),
-            _ => still.x + margin_left,
+            _ => still.x + aligned.0 + margin_left,
         };
         let y = match (top, bottom) {
             (Some(top), Some(bottom)) if centers(style.margin_top, style.margin_bottom) => {
@@ -98,7 +131,7 @@ impl Layouter<'_> {
             }
             (Some(top), _) => area.y + top + margin_top,
             (None, Some(bottom)) => area.bottom() - bottom - tall - self.margin(style.margin_bottom, w),
-            _ => still.y + margin_top,
+            _ => still.y + aligned.1 + margin_top,
         };
         let frame = self.frame_mut(id);
         (frame.x, frame.y) = (x - origin.x, y - origin.y);

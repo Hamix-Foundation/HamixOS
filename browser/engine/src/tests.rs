@@ -1248,3 +1248,13 @@ fn a_growing_item_of_a_column_without_a_height_keeps_its_content() {
     );
     assert_eq!(by_id(&shown, "grows").height, 240.0);
 }
+
+#[test]
+fn an_absolute_child_of_a_flex_container_takes_its_aligned_place() {
+    let shown = page(
+        "<div style=\"position: relative; display: flex; align-items: center; justify-content: flex-end; width: 200px; \
+         height: 40px; margin: 0\"><div id=\"icon\" style=\"position: absolute; width: 10px; height: 10px\"></div></div>",
+    );
+    let icon = by_id(&shown, "icon");
+    assert_eq!((icon.x, icon.y), (8.0 + 190.0, 8.0 + 15.0));
+}
