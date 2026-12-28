@@ -941,7 +941,7 @@ HamixOS — Unix-подібна операційна система на Rust, �
   Reddit, BBC, Steam, The Guardian, GitHub і fsf.org
 - [x] Нестача пам'яті: фонові вкладки засинають, вкладка після збою запускається сама; `hxswap` більше не падає, коли
   не може виділити пам'ять для свого обліку
-- [x] `cargo xtask browser`: браузер у вікні Wayland на Linux (`browser/linux`)
+- [x] `cargo xtask nook-browser-linux`: браузер у вікні Wayland на Linux (`browser/linux`)
 - [ ] Перевірити в HamixOS у QEMU: brotli, попередній запит CORS, вебшрифти, `transform`, плавні анімації, `@container`, Worker, WebGL
   на процесорі (`hxweb-gl`); код є, перевірено на Linux
 - [ ] WebGL: framebuffer'и, `readPixels`, текстури з `<video>`, WebGL 2 (кубічні текстури, mip-рівні й текстури з `<img>` є,

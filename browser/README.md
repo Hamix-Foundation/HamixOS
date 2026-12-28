@@ -8,7 +8,7 @@ Names: `nook-browser*` is the application a person sees, `hxweb*` is the engine 
 | Directory | Crate | Contents |
 |---|---|---|
 | `app`, `app/core` | `nook-browser`, `nook-browser-core` | the window on HamixOS: tabs, address bar, history |
-| `linux` | `nook-browser-linux` | the same browser in a Wayland window on Linux (`cargo xtask browser`) |
+| `linux` | `nook-browser-linux` | the same browser in a Wayland window on Linux (`cargo xtask nook-browser-linux`) |
 | `processes` | `hxweb-processes` | `hxweb-page` (one per tab) and `hxweb-fetch` (network) |
 | `engine` | `hxweb` | HTML, CSS, layout, SVG, forms, DOM bindings |
 | `js` | `hxweb-js` | JavaScript |

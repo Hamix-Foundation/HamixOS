@@ -1770,7 +1770,7 @@ fn usage() -> ExitCode {
          proto    compare the hxproto protocols with userland/proto/proto.snapshot (same rules as abi)\n  \
          symbols  compare functions declared by hxlibc headers with userland/libc/functions.snapshot\n  \
          system   boot the system through hxboot, type shell commands with sendkey and check the log and the screen\n  \
-         browser  open the browser of HamixOS in a Wayland window of this computer (browser [address])\n  \
+         nook-browser-linux  open Nook Browser in a Wayland window of this computer (nook-browser-linux [address])\n  \
          builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
          (asks questions; cargo xtask builder --help lists the options)\n  \
          installed  build an installed system, log in, write files, start it again and read them back\n  \
@@ -1836,7 +1836,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return usage() };
     let own_args: Vec<String> = match command.as_str() {
-        "builder" | "browser" => args.by_ref().collect(),
+        "builder" | "nook-browser-linux" => args.by_ref().collect(),
         _ => Vec::new(),
     };
     let mut config_arg = String::from("default");
@@ -2177,7 +2177,7 @@ fn main() -> ExitCode {
             Some(name) => ports::build(opts.arch, name),
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
-        "browser" => open_browser(&own_args),
+        "nook-browser-linux" => open_browser(&own_args),
         "check" if only_changed => check_changed((!all).then_some(opts.arch), &opts.profile),
         "check" => check(&arches, &opts.profile, &Affected::Everything),
         "test" => {

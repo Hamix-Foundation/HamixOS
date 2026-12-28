@@ -7,7 +7,7 @@ The Guardian, fsf.org, MDN.
 ```sh
 nook-browser                               # або меню Nook → Browser
 nook-browser https://uk.wikipedia.org/
-cargo xtask browser https://uk.wikipedia.org/   # той самий браузер у вікні Wayland на Linux
+cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий браузер у вікні Wayland на Linux
 ```
 
 | Клавіші | Дія |
@@ -30,7 +30,7 @@ cargo xtask browser https://uk.wikipedia.org/   # той самий браузе
 | `hxweb-media` | відео й звук через FFmpeg (LGPL); на Linux з VA-API, у HamixOS процесором і через `/dev/dsp` | Linux: seccomp і Landlock; HamixOS: `pledge("stdio audio")` |
 | `hxweb-gpu` (лише Linux) | WebGL через `wgpu` (Vulkan або OpenGL) | seccomp і Landlock: без мережі й запису файлів |
 
-На Linux (`cargo xtask browser`) поділ такий самий: вікно запускає себе ще раз у ролі сторінки або мережі, а `hxweb-sandbox`
+На Linux (`cargo xtask nook-browser-linux`) поділ такий самий: вікно запускає себе ще раз у ролі сторінки або мережі, а `hxweb-sandbox`
 (`browser/sandbox`) обмежує пам'ять процесу, ховає файли через Landlock і дозволяє лише потрібні системні виклики через seccomp.
 
 Рушій не малює, доки попередній кадр не показано: `hxweb-gpu`, `hxweb-media` і вікно відповідають `Painted`. Прихована вкладка
