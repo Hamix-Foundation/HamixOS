@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hxdraw::{ImageMut, Rect};
-use hxweb::{Medium, Page};
+use hxweb::{Medium, Page, Tab};
 use hxweb_scene::{Offsets, Painter, Picture, Scene, Sketches, Typefaces, View};
 use hxweb_tls::{Certificate, TrustStore};
-use hxweb_wire::{Command, Reply, Report, Request, Url};
+use hxweb_wire::{Command, Reply, Report, Request, Response, Url};
 
 use crate::survive;
 
@@ -172,4 +172,41 @@ fn paint(scene: &Scene, pixels: &mut [u32], faces: &Typefaces) {
         scroll: 0,
     };
     painter.paint(&mut target, scene, view);
+}
+
+const FONT: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSansMono-Regular.ttf");
+const USING_A_FONT: &str = "<style>@font-face { font-family: f; src: url(font) } body { font-family: f }</style>\
+    <p>Home menu_open search office AVATAR 0123456789 !?&amp;</p>";
+
+fn show_with_font(faces: &'static Typefaces<'static>, font: &[u8]) {
+    let mut tab = Tab::new(faces, Instant::now());
+    tab.command(Command::Open {
+        url: "https://example.com/".into(),
+        fresh: false,
+    });
+    for body in [USING_A_FONT.as_bytes(), font] {
+        for request in tab.take_requests() {
+            let response = Response {
+                status: 200,
+                url: request.url,
+                headers: vec![("Content-Type".into(), "text/html".into())],
+                cookies: None,
+                body: body.to_vec(),
+            };
+            tab.reply(Reply {
+                id: request.id,
+                outcome: Ok(response),
+            });
+        }
+        tab.advance(Instant::now() + Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn damaged_web_fonts_are_refused_without_a_crash() {
+    let work = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        let faces = faces();
+        survive("fonts", &[FONT], 300, |data| show_with_font(faces, data));
+    });
+    work.expect("a thread").join().expect("every font is taken or refused");
 }
