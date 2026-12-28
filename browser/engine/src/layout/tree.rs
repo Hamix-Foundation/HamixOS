@@ -520,6 +520,9 @@ impl Builder<'_, '_> {
         self.adopt(id, children);
         self.normalize(id);
         self.lower_inside_marker(id);
+        if element.tag == "fieldset" {
+            self.raise_legend(id);
+        }
         vec![id]
     }
 
@@ -534,6 +537,18 @@ impl Builder<'_, '_> {
         }
         let marker = self.frame_mut(id).marker.take();
         self.frame_mut(first).marker = marker;
+    }
+
+    fn raise_legend(&mut self, id: FrameId) {
+        let frame = self.frame(id);
+        if frame.is_flex() || frame.is_grid() || frame.holds_inline {
+            return;
+        }
+        let legend = frame.children.first().copied().filter(|c| {
+            let child = self.frame(*c);
+            !child.is_out() && child.node.is_some_and(|n| self.document.is(n, "legend"))
+        });
+        self.frame_mut(id).legend = legend;
     }
 
     fn part(&self, id: FrameId) -> Part {

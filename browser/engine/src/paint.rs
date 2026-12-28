@@ -680,7 +680,10 @@ impl<'a> Canvas<'a> {
             return;
         }
         if area.width > 0.0 && area.height > 0.0 {
-            self.surface(id, &area, (true, true));
+            match frame.legend {
+                Some(legend) => self.surface_around(id, &area, legend),
+                None => self.surface(id, &area, (true, true)),
+            }
         }
         if let Kind::Replaced(replaced) = &frame.kind {
             self.replaced(frame, replaced);
@@ -713,6 +716,45 @@ impl<'a> Canvas<'a> {
             hole: snapped(&hole),
             hole_corners,
         });
+    }
+
+    fn surface_around(&mut self, id: FrameId, area: &Bounds, legend: FrameId) {
+        let title = self.frame(legend).bounds();
+        let border = self.frame(id).style.border_widths()[0];
+        let drop = ((title.height - border) / 2.0).max(0.0).round();
+        let below = Bounds {
+            y: area.y + drop,
+            height: (area.height - drop).max(0.0),
+            ..*area
+        };
+        let first_item = self.out.scene.items.len();
+        self.surface(id, &below, (true, true));
+        let gap = snapped(&title);
+        self.open_around(first_item, gap);
+    }
+
+    fn open_around(&mut self, first_item: usize, gap: Rect) {
+        let mut sides = Vec::new();
+        for item in self.out.scene.items.iter_mut().skip(first_item) {
+            if let Item::Ring {
+                area, widths, colors, ..
+            } = item
+            {
+                let thickness = std::mem::take(&mut widths[0]);
+                let spans = [(i64::from(area.x), i64::from(gap.x)), (gap.right(), area.right())];
+                sides.extend(spans.into_iter().filter(|(from, to)| to > from).map(|(from, to)| {
+                    let line = Rect::new(from as i32, area.y, (to - from) as u32, thickness);
+                    (line, colors[0])
+                }));
+            }
+        }
+        for (area, color) in sides {
+            self.push(Item::Box {
+                area,
+                corners: Radii::default(),
+                fill: Fill::Solid(color),
+            });
+        }
     }
 
     fn surface(&mut self, id: FrameId, area: &Bounds, (first, last): (bool, bool)) {

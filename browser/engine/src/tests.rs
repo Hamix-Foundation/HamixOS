@@ -986,3 +986,26 @@ fn a_closed_disclosure_shows_only_its_summary_beside_a_triangle() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_legend_sits_on_the_top_edge_of_its_fieldset() {
+    let work = || {
+        let html = "<style>body{margin:0}fieldset{margin:0;border:2px solid;padding:10px}</style>\
+            <fieldset id=set><legend id=title>Title</legend><div id=inner style=height:20px></div></fieldset>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        let page = tab.page().expect("a page");
+        let (set, title, inner) = (by_id(page, "set"), by_id(page, "title"), by_id(page, "inner"));
+        assert_eq!(title.y, set.y);
+        assert_eq!(inner.y, title.y + title.height + 10.0);
+        assert!(title.width < set.width / 2.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

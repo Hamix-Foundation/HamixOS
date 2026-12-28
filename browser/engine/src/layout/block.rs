@@ -304,9 +304,14 @@ impl Layouter<'_> {
         }
         let centered = style.text_align == TextAlign::LegacyCenter;
         let mut leading = !independent && space.top == 0.0;
+        let (legend, children) = (frame.legend, frame.children.clone());
         let mut cursor = space.top;
         let mut pending = Margin::default();
-        for child in frame.children.clone() {
+        if let Some(legend) = legend {
+            leading = false;
+            cursor = self.place_legend(legend, &style, space.left, room, inner);
+        }
+        for child in children.into_iter().filter(|c| Some(*c) != legend) {
             let child_frame = self.frame(child);
             let child_style = child_frame.style.clone();
             if child_style.is_out_of_flow() {
@@ -402,6 +407,23 @@ impl Layouter<'_> {
             height = style.line_height_px();
         }
         (height, after)
+    }
+
+    fn place_legend(
+        &mut self,
+        legend: FrameId,
+        around: &crate::css::Style,
+        left: f32,
+        room: f32,
+        inner: Option<f32>,
+    ) -> f32 {
+        let width = self.fit_width(legend, room, room);
+        let height = self.own_height(legend, width, inner);
+        self.independent(legend, width, height, inner);
+        let frame = self.frame_mut(legend);
+        (frame.x, frame.y) = (left, 0.0);
+        let border = around.border_widths()[0];
+        frame.height.max(border) + around.padding_top.of(room)
     }
 
     pub(super) fn fresh_flow(&mut self, id: FrameId, width: f32) -> f32 {
