@@ -10,6 +10,7 @@ pub struct Control {
     pub value: Option<String>,
     pub checked: Option<bool>,
     pub caret: usize,
+    pub shown: bool,
 }
 
 #[derive(Clone, Debug)]

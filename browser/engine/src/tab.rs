@@ -1180,7 +1180,10 @@ impl Tab {
                     page.set_checked(node, was_checked);
                 }
             }
-            _ if is_allowed => self.perform(node, modifiers),
+            _ if is_allowed => {
+                self.dismiss_popovers(Some(node));
+                self.perform(node, modifiers);
+            }
             _ => {}
         }
         if choice.is_some() {
@@ -1197,6 +1200,16 @@ impl Tab {
             let Some(element) = document.element(at) else {
                 continue;
             };
+            if let Some(id) = element.get("popovertarget").filter(|_| is_invoker(document, at)) {
+                let action = element
+                    .get("popovertargetaction")
+                    .unwrap_or("toggle")
+                    .to_ascii_lowercase();
+                if let Some(target) = document.by_id_within(document.tree_root(at), id) {
+                    self.invoke_popover(target, &action);
+                }
+                return;
+            }
             if let Some(kind) = controls::kind_of(element) {
                 return if element.has("disabled") {
                 } else {
@@ -1258,6 +1271,61 @@ impl Tab {
                 _ => {}
             }
         }
+    }
+
+    fn invoke_popover(&mut self, target: NodeId, action: &str) {
+        let Some(element) = self.page.as_ref().and_then(|p| p.document.element(target)) else {
+            return;
+        };
+        let wanted = match action {
+            "show" => true,
+            "hide" => false,
+            _ => !element.control.shown,
+        };
+        if element.has("popover") {
+            self.show_popover(target, wanted);
+        }
+    }
+
+    fn show_popover(&mut self, popover: NodeId, shown: bool) {
+        let Some(element) = self.page.as_mut().and_then(|p| p.document.element_mut(popover)) else {
+            return;
+        };
+        if element.control.shown == shown {
+            return;
+        }
+        element.control.shown = shown;
+        let (old, new) = if shown { ("closed", "open") } else { ("open", "closed") };
+        let states = [("oldState", Value::from(old)), ("newState", Value::from(new))];
+        self.need(Work::Layout, Instant::now());
+        self.fire(Some(popover), "toggle", &states);
+    }
+
+    fn dismiss_popovers(&mut self, clicked: Option<NodeId>) -> bool {
+        let Some(page) = &self.page else {
+            return false;
+        };
+        let document = &page.document;
+        let keeps = |popover: NodeId| {
+            clicked.is_some_and(|node| {
+                let invokes = |at: NodeId| {
+                    let named = document.attribute(at, "popovertarget");
+                    named.is_some() && named == document.attribute(popover, "id")
+                };
+                document.contains(popover, node) || document.flat_ancestors(node).any(invokes)
+            })
+        };
+        let dismissed: Vec<NodeId> = document
+            .descendants(crate::dom::ROOT)
+            .filter(|n| {
+                document.element(*n).is_some_and(|e| {
+                    e.control.shown && !e.get("popover").is_some_and(|p| p.eq_ignore_ascii_case("manual"))
+                })
+            })
+            .filter(|n| !keeps(*n))
+            .collect();
+        dismissed.iter().for_each(|popover| self.show_popover(*popover, false));
+        !dismissed.is_empty()
     }
 
     fn toggle_details(&mut self, details: NodeId) {
@@ -1371,7 +1439,7 @@ impl Tab {
             .as_ref()
             .and_then(|p| p.focus.map(|f| f.node).or(p.document.body()));
         let details = key_details(key, modifiers);
-        if self.fire(target, "keydown", &details) {
+        if self.fire(target, "keydown", &details) && !(key == Key::Escape && self.dismiss_popovers(None)) {
             self.press_key(key, modifiers);
         }
         self.fire_heard(target, "keyup", &details);
@@ -1503,6 +1571,17 @@ fn referrer_of(document: &Document, anchor: NodeId) -> Option<Referrer> {
     document
         .attribute(anchor, "referrerpolicy")
         .and_then(Referrer::last_named)
+}
+
+fn is_invoker(document: &Document, node: NodeId) -> bool {
+    let Some(element) = document.element(node) else {
+        return false;
+    };
+    match controls::kind_of(element) {
+        Some(ControlKind::Submit) => element.tag == "button" && controls::form_of(document, node).is_none(),
+        Some(ControlKind::Button) => true,
+        _ => false,
+    }
 }
 
 fn key_details(key: Key, modifiers: Modifiers) -> [(&'static str, Value); 7] {

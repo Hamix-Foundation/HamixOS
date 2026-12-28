@@ -979,6 +979,17 @@ const NATIVES: &[Method] = &[
         page.set_checked(node, checked);
         Ok(Value::Undefined)
     }),
+    ("popover", 2, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        if call.count < 2 {
+            return Ok(page.document.element(node).is_some_and(|e| e.control.shown).into());
+        }
+        let shown = vm.arg(&call, 1).truthy();
+        if let Some(element) = page.document.element_mut(node) {
+            element.control.shown = shown;
+        }
+        Ok(Value::Undefined)
+    }),
     ("option", 2, |vm, page, call| {
         let node = node_arg(vm, &call, 0)?;
         if call.count > 1 {

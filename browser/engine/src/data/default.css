@@ -104,3 +104,6 @@ mtable { display: inline-table; vertical-align: middle; border-spacing: 0 }
 mtr { display: table-row; vertical-align: baseline }
 mtd { display: table-cell; padding: 0.25em 0.4em; text-align: center }
 slot { display: contents }
+[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; margin: auto; width: fit-content; height: fit-content;
+  border: 2px solid; padding: 0.25em; overflow: auto; color: black; background-color: white; z-index: 2147483647 }
+[popover]:not(:popover-open) { display: none }

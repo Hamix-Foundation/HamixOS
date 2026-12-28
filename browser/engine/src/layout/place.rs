@@ -55,7 +55,7 @@ impl Layouter<'_> {
         let height = match (self.own_height(id, width, Some(h)), top, bottom) {
             _ if is_replaced => Some(self.replaced_size(id, w, Some(h)).1),
             (Some(height), ..) => Some(height),
-            (None, Some(top), Some(bottom)) => {
+            (None, Some(top), Some(bottom)) if style.height == Size::Auto => {
                 let height = (h - top - bottom - ends).max(0.0);
                 Some(self.clamp_height(id, height, width, Some(h)))
             }

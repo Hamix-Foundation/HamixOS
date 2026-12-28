@@ -61,6 +61,7 @@ pub enum Simple {
     Enabled,
     Required,
     PlaceholderShown,
+    PopoverOpen,
     Target,
     Defined,
     Always,
@@ -476,6 +477,7 @@ impl<'a> Parser<'a> {
             "required" => Simple::Required,
             "placeholder-shown" => Simple::PlaceholderShown,
             "target" => Simple::Target,
+            "popover-open" => Simple::PopoverOpen,
             "defined" => Simple::Defined,
             "read-write" | "valid" | "optional" => Simple::Always,
             "lang" => match arguments.first() {
@@ -487,9 +489,9 @@ impl<'a> Parser<'a> {
                 Some(Token::Ident(_)) => Simple::Never,
                 _ => return None,
             },
-            "indeterminate" | "invalid" | "user-invalid" | "fullscreen" | "modal" | "popover-open" | "open"
-            | "autofill" | "-webkit-autofill" | "default" | "read-only" | "out-of-range" | "in-range" | "current"
-            | "past" | "future" | "playing" | "paused" | "state" | "picture-in-picture" => Simple::Never,
+            "indeterminate" | "invalid" | "user-invalid" | "fullscreen" | "modal" | "open" | "autofill"
+            | "-webkit-autofill" | "default" | "read-only" | "out-of-range" | "in-range" | "current" | "past"
+            | "future" | "playing" | "paused" | "state" | "picture-in-picture" => Simple::Never,
             _ => return None,
         };
         Some((Some(simple), CLASS))
@@ -638,6 +640,7 @@ fn simple_matches(document: &Document, id: NodeId, element: &Element, simple: &S
             element.has("placeholder") && value.unwrap_or("").is_empty()
         }
         Simple::Target => state.target == Some(id),
+        Simple::PopoverOpen => element.control.shown,
         Simple::Defined => document.is_defined(element),
         Simple::Always => true,
         Simple::Host(_) | Simple::HostContext(_) => false,

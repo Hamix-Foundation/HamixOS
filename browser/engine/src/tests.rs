@@ -1071,3 +1071,27 @@ fn a_percentage_height_passes_through_an_anonymous_block() {
     );
     assert_eq!(by_id(&page, "a").height, 40.0);
 }
+
+#[test]
+fn a_popover_is_hidden_until_it_is_shown() {
+    let work = || {
+        let html = "<style>body{margin:0}</style><div popover id=a style=width:40px>a</div>\
+            <div popover id=b style=width:50px>b</div><p id=out></p><script>\
+            const [a, b, out] = ['a', 'b', 'out'].map((n) => document.getElementById(n));\
+            const seen = [a.offsetWidth];\
+            a.showPopover(); seen.push(a.offsetWidth > 0, a.matches(':popover-open'));\
+            b.togglePopover(); seen.push(a.matches(':popover-open'), b.matches(':popover-open'));\
+            out.style.width = seen.join() === '0,true,true,false,true' ? '7px' : '3px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "out").width, 7.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

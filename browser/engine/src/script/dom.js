@@ -3685,6 +3685,28 @@
   const CompositionEvent = class CompositionEvent extends eventType(UIEvent, { data: "" }) {};
   const BeforeUnloadEvent = class BeforeUnloadEvent extends Event {};
   const ToggleEvent = class ToggleEvent extends eventType(Event, { oldState: "", newState: "" }) {};
+  const setPopover = (element, open) => {
+    if (!element.hasAttribute("popover")) throw new DOMException("The element is not a popover", "NotSupportedError");
+    if (native.popover(element) === open) return open;
+    const states = { oldState: open ? "closed" : "open", newState: open ? "open" : "closed" };
+    if (!element.dispatchEvent(new ToggleEvent("beforetoggle", { ...states, cancelable: open }))) return !open;
+    if (open && element.getAttribute("popover") !== "manual") {
+      for (const other of document.querySelectorAll("[popover]:popover-open")) {
+        if (other.getAttribute("popover") !== "manual" && !other.contains(element)) setPopover(other, false);
+      }
+    }
+    native.popover(element, open);
+    queueMicrotask(() => element.dispatchEvent(new ToggleEvent("toggle", states)));
+    return open;
+  };
+  for (const [name, value] of Object.entries({
+    showPopover() { setPopover(this, true); },
+    hidePopover() { setPopover(this, false); },
+    togglePopover(force) {
+      const wanted = typeof force === "object" ? force?.force : force;
+      return setPopover(this, wanted === undefined ? !native.popover(this) : !!wanted);
+    },
+  })) Object.defineProperty(HTMLElement.prototype, name, { value, writable: true, configurable: true });
   const SecurityPolicyViolationEvent = class SecurityPolicyViolationEvent extends eventType(Event, { blockedURI: "", violatedDirective: "" }) {};
   class DataTransfer {
     constructor() {
