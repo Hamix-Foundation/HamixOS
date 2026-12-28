@@ -716,10 +716,13 @@ fn drag_window(machine: &mut Machine, screen: (usize, usize), dump: &Path) -> Re
             .collect()
     };
     let mut before = patch(&dump_screen(machine, dump, None)?, x, y);
+    let mut unchanged = 0;
     for _ in 0..PICTURE_STEPS {
         std::thread::sleep(HOVER_SETTLE);
         let again = patch(&dump_screen(machine, dump, None)?, x, y);
-        if std::mem::replace(&mut before, again) == before {
+        unchanged = if again == before { unchanged + 1 } else { 0 };
+        before = again;
+        if unchanged == UNCHANGED_PICTURES {
             break;
         }
     }
@@ -948,6 +951,7 @@ fn text_is_selected_and_copied(machine: &mut Machine, dump: &Path) -> Result<(),
 
 const PICTURE_STEP: Duration = Duration::from_millis(500);
 const PICTURE_STEPS: usize = 120;
+const UNCHANGED_PICTURES: u32 = 3;
 
 fn appears(machine: &mut Machine, dump: &Path, colour: Colour, least: usize, what: &str) -> Result<(), String> {
     let mut shown = 0;
