@@ -603,6 +603,13 @@ impl Builder<'_, '_> {
             Display::TableRow => {
                 Some(self.wrap_runs(children.clone(), &style, Display::TableCell, |p| p == Part::Cell))
             }
+            Display::ColumnGroup => Some(
+                children
+                    .iter()
+                    .copied()
+                    .filter(|c| self.part(*c) == Part::Column)
+                    .collect(),
+            ),
             _ => None,
         };
         if let Some(fixed) = fixed {

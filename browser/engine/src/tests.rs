@@ -1031,3 +1031,14 @@ fn all_takes_back_what_came_before_it() {
     assert_eq!((a.width, a.height), (p.width, 10.0));
     assert_eq!((b.height, b.width), (0.0, 0.0));
 }
+
+#[test]
+fn a_column_group_gives_a_table_its_widths() {
+    let page = page(
+        "<style>body{margin:0}.t{display:table;width:900px;table-layout:fixed;border-spacing:0}\
+         .g{display:table-column-group}.g div{display:table-column}.r{display:table-row}.r div{display:table-cell}</style>\
+         <div class=t><div class=g>\n <div style=width:430px></div>\n <div></div> </div>\
+         <div class=r><div id=a>a</div><div id=b>b</div></div></div>",
+    );
+    assert_eq!((by_id(&page, "a").width, by_id(&page, "b").width), (430.0, 470.0));
+}
