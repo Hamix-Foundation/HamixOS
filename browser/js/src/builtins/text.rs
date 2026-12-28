@@ -300,7 +300,7 @@ fn install_string<H: Host>(vm: &mut Vm<H>) {
                 this_text(vm, host, &call)?.to_string(),
                 vm.text_arg(host, &call, 0)?.to_string(),
             );
-            let order = a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(&a));
+            let order = collation_order(&a, &b);
             Ok(f64::from(order as i8).into())
         }),
         ("\0split", 2, |vm, host, call| {
@@ -719,4 +719,17 @@ fn wrap_big<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, is_signed: bool)
         Some(big) => Ok(big.into()),
         None => vm.range_error("Maximum BigInt size exceeded"),
     }
+}
+
+const CYRILLIC_ORDER: &str = "абвгґдђѓеёєжзѕиіїйјклљмнњопрстћќуўфхцчџшщъыьэюя";
+
+fn collation_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let rank = |c: char| {
+        CYRILLIC_ORDER
+            .chars()
+            .position(|known| known == c)
+            .map_or(u32::from(c), |at| u32::from('а') + at as u32)
+    };
+    let key = |text: &str| text.to_lowercase().chars().map(rank).collect::<Vec<_>>();
+    key(a).cmp(&key(b)).then_with(|| b.cmp(a))
 }

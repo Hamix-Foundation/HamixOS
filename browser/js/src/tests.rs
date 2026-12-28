@@ -756,3 +756,49 @@ fn names_inside_with_come_from_the_object_first() {
         ),
     ]);
 }
+
+#[test]
+fn ukrainian_is_formatted_as_ukrainians_write_it() {
+    check(&[
+        (
+            "new Date(2026, 11, 28, 14, 5, 9).toLocaleDateString('uk-UA')",
+            "28.12.2026",
+        ),
+        (
+            "new Date(2026, 11, 28).toLocaleDateString('uk', {day: 'numeric', month: 'long', year: 'numeric'})",
+            "28 грудня 2026 р.",
+        ),
+        (
+            "new Date(2026, 11, 28).toLocaleDateString(['uk-UA'], {month: 'long'})",
+            "грудень",
+        ),
+        (
+            "new Date(2026, 11, 28, 14, 5).toLocaleTimeString('uk', {hour: '2-digit', minute: '2-digit'})",
+            "14:05",
+        ),
+        (
+            "new Intl.DateTimeFormat('uk', {weekday: 'long'}).format(new Date(2026, 11, 28))",
+            "понеділок",
+        ),
+        ("(1234567.5).toLocaleString('uk-UA')", "1\u{a0}234\u{a0}567,5"),
+        (
+            "new Intl.NumberFormat('uk-UA', {style: 'currency', currency: 'UAH'}).format(99)",
+            "99,00\u{a0}₴",
+        ),
+        (
+            "[1, 3, 5, 11, 21, 22, 1.5].map((n) => new Intl.PluralRules('uk').select(n)).join()",
+            "one,few,many,many,one,few,other",
+        ),
+        ("new Intl.RelativeTimeFormat('uk').format(-2, 'days')", "2 дні тому"),
+        (
+            "new Intl.RelativeTimeFormat('uk', {numeric: 'auto'}).format(1, 'day')",
+            "завтра",
+        ),
+        ("new Intl.ListFormat('uk').format(['а', 'б', 'в'])", "а, б і в"),
+        (
+            "['яр', 'ґава', 'іній', 'гай', 'їжак', 'жук', 'єнот', 'ехо'].sort((a, b) => a.localeCompare(b, 'uk')).join()",
+            "гай,ґава,ехо,єнот,жук,іній,їжак,яр",
+        ),
+        ("new Date(2026, 11, 28).toLocaleDateString('en-US')", "12/28/2026"),
+    ]);
+}

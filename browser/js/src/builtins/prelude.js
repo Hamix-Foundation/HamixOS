@@ -596,6 +596,45 @@
   const months = "January,February,March,April,May,June,July,August,September,October,November,December".split(",");
   const days = "Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday".split(",");
   const pad = (n) => String(n).padStart(2, "0");
+  const tag = (locale) => String([].concat(locale ?? [])[0] ?? "en-US");
+  const isUkrainian = (locale) => /^uk\b/i.test(tag(locale));
+  const localized = (options, locale) => (locale === undefined ? options || {} : { ...options, locale: tag(locale) });
+  const ukMonths = "січень,лютий,березень,квітень,травень,червень,липень,серпень,вересень,жовтень,листопад,грудень".split(",");
+  const ukOfMonths = "січня,лютого,березня,квітня,травня,червня,липня,серпня,вересня,жовтня,листопада,грудня".split(",");
+  const ukShortMonths = "січ.,лют.,бер.,квіт.,трав.,черв.,лип.,серп.,вер.,жовт.,лист.,груд.".split(",");
+  const ukDays = "неділя,понеділок,вівторок,середа,четвер,пʼятниця,субота".split(",");
+  const ukShortDays = "нд,пн,вт,ср,чт,пт,сб".split(",");
+  const showUkrainianDate = (date, o, wantsDate, wantsTime) => {
+    const timed = o.hour || o.minute || o.second;
+    let day = "";
+    if (wantsDate) {
+      const style = o.dateStyle;
+      const all = !(o.weekday || o.year || o.month || o.day) && !style;
+      const month = style ? { full: "long", long: "long", medium: "short", short: "2-digit" }[style] : o.month;
+      const hasDay = all || style || o.day;
+      const hasYear = all || style || o.year;
+      const year = o.year === "2-digit" || style === "short" ? pad(date.getFullYear() % 100) : date.getFullYear();
+      const at = date.getMonth();
+      if (month === "long" || month === "short") {
+        const name = month === "short" ? ukShortMonths[at] : hasDay ? ukOfMonths[at] : ukMonths[at];
+        day = [hasDay ? date.getDate() : "", name, hasYear ? year + " р." : ""].filter((p) => p !== "").join(" ");
+      } else {
+        const parts = [hasDay ? pad(date.getDate()) : "", all || style || o.month ? pad(at + 1) : "", hasYear ? year : ""];
+        day = parts.filter((p) => p !== "").join(".");
+      }
+      const weekday = o.weekday || (style === "full" ? "long" : "");
+      if (weekday) {
+        const name = (weekday === "long" ? ukDays : ukShortDays)[date.getDay()];
+        day = day ? name + ", " + day : name;
+      }
+    }
+    if (!wantsTime) return day;
+    let time = String(o.hour === "2-digit" || !timed ? pad(date.getHours()) : date.getHours());
+    if (!timed || o.minute) time += ":" + pad(date.getMinutes());
+    if ((!timed && o.timeStyle !== "short") || o.second) time += ":" + pad(date.getSeconds());
+    if (!day) return time;
+    return day + (day.endsWith(" р.") ? " о " : ", ") + time;
+  };
   const showDate = (date, options, parts) => {
     if (isNaN(date)) return "Invalid Date";
     const o = options || {};
@@ -603,6 +642,7 @@
     const timed = o.hour || o.minute || o.second;
     let wantsDate = named || o.dateStyle || (!timed && !o.timeStyle && parts !== "time");
     let wantsTime = timed || o.timeStyle || (!named && !o.dateStyle && parts !== "date");
+    if (isUkrainian(o.locale)) return showUkrainianDate(date, o, wantsDate, wantsTime);
     const out = [];
     if (wantsDate) {
       const style = o.dateStyle;
@@ -641,13 +681,13 @@
       return this.getFullYear() - 1900;
     },
     toLocaleDateString(locale, options) {
-      return showDate(this, options, "date");
+      return showDate(this, localized(options, locale), "date");
     },
     toLocaleTimeString(locale, options) {
-      return showDate(this, options, "time");
+      return showDate(this, localized(options, locale), "time");
     },
     toLocaleString(locale, options) {
-      return showDate(this, options, "both");
+      return showDate(this, localized(options, locale), "both");
     },
     toGMTString: Date.prototype.toUTCString,
   });
@@ -659,11 +699,14 @@
       value *= 100;
       suffix = "%";
     }
+    const ukrainian = isUkrainian(o.locale);
     if (o.notation === "compact") {
-      for (const [size, name] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) {
+      const sizes = ukrainian ? ["\u00a0трлн", "\u00a0млрд", "\u00a0млн", "\u00a0тис."] : ["T", "B", "M", "K"];
+      for (const [size, name] of [1e12, 1e9, 1e6, 1e3].map((size, i) => [size, sizes[i]])) {
         if (Math.abs(value) >= size) {
           const short = value / size;
-          return String(Math.abs(short) < 100 ? Math.round(short * 10) / 10 : Math.round(short)) + name;
+          const rounded = String(Math.abs(short) < 100 ? Math.round(short * 10) / 10 : Math.round(short));
+          return (ukrainian ? rounded.replace(".", ",") : rounded) + name;
         }
       }
     }
@@ -671,13 +714,18 @@
     const most = o.maximumFractionDigits ?? Math.max(least, o.style === "currency" ? 2 : o.style === "percent" ? 0 : 3);
     let [whole, part = ""] = Math.abs(value).toFixed(most).split(".");
     while (part.length > least && part.endsWith("0")) part = part.slice(0, -1);
-    if (o.useGrouping !== false) whole = whole.replace(/\B(?=(\d{3})+$)/g, ",");
+    if (o.useGrouping !== false) whole = whole.replace(/\B(?=(\d{3})+$)/g, ukrainian ? "\u00a0" : ",");
+    if (ukrainian) {
+      const sign = { UAH: "₴", EUR: "€", USD: "USD", GBP: "GBP" }[o.currency] || o.currency;
+      const unit = o.style === "currency" ? "\u00a0" + sign : suffix && "\u00a0" + suffix;
+      return (value < 0 ? "-" : "") + whole + (part ? "," + part : "") + unit;
+    }
     const symbol = o.style === "currency" ? { USD: "$", EUR: "€", GBP: "£", UAH: "₴", JPY: "¥" }[o.currency] || o.currency + " " : "";
     return (value < 0 ? "-" : "") + symbol + whole + (part ? "." + part : "") + suffix;
   };
   hide(Number.prototype, {
     toLocaleString(locale, options) {
-      return showNumber(+this, options);
+      return showNumber(+this, localized(options, locale));
     },
   });
   const resolved = (options) => ({ locale: "en-US", timeZone: "UTC", numberingSystem: "latn", calendar: "gregory", ...options });
@@ -685,13 +733,39 @@
     const type = {
       [name]: function (locale, options) {
         if (!(this instanceof type)) return new type(locale, options);
-        const own = options || {};
+        const own = localized(options, locale);
         for (const key in methods) hide(this, { [key]: (...rest) => methods[key](own, ...rest) });
         hide(this, { resolvedOptions: () => resolved(own) });
       },
     }[name];
     hide(type, { supportedLocalesOf: (list) => [].concat(list || []) });
     return type;
+  };
+  const plural = (n) => {
+    const whole = Math.abs(n);
+    if (!Number.isInteger(whole)) return "other";
+    if (whole % 10 === 1 && whole % 100 !== 11) return "one";
+    if (whole % 10 >= 2 && whole % 10 <= 4 && (whole % 100 < 12 || whole % 100 > 14)) return "few";
+    return "many";
+  };
+  const ukUnits = {
+    second: "секунду,секунди,секунд,секунди", minute: "хвилину,хвилини,хвилин,хвилини",
+    hour: "годину,години,годин,години", day: "день,дні,днів,дня", week: "тиждень,тижні,тижнів,тижня",
+    month: "місяць,місяці,місяців,місяця", quarter: "квартал,квартали,кварталів,кварталу", year: "рік,роки,років,року",
+  };
+  const ukNear = {
+    day: ["учора", "сьогодні", "завтра"], week: ["минулого тижня", "цього тижня", "наступного тижня"],
+    month: ["минулого місяця", "цього місяця", "наступного місяця"], year: ["торік", "цього року", "наступного року"],
+  };
+  const showUkrainianRelative = (o, value, unit) => {
+    if (o.numeric === "auto" && Math.abs(value) <= 1 && Number.isInteger(value)) {
+      if (ukNear[unit]) return ukNear[unit][value + 1];
+      if (value === 0) return unit === "second" ? "зараз" : "цієї " + ukUnits[unit].split(",")[1];
+    }
+    const n = Math.abs(value);
+    const name = ukUnits[unit].split(",")[{ one: 0, few: 1, many: 2, other: 3 }[plural(n)]];
+    const text = showNumber(n, o) + " " + name;
+    return value < 0 || Object.is(value, -0) ? text + " тому" : "через " + text;
   };
   const likely = {
     ar: "Arab-EG", be: "Cyrl-BY", bg: "Cyrl-BG", bn: "Beng-BD", cs: "Latn-CZ", da: "Latn-DK", el: "Grek-GR", en: "Latn-US", et: "Latn-EE",
@@ -716,18 +790,23 @@
         return String(a).localeCompare(String(b));
       },
     }),
-    PluralRules: service("PluralRules", { select: (o, n) => (+n === 1 ? "one" : "other") }),
+    PluralRules: service("PluralRules", {
+      select: (o, n) => (isUkrainian(o.locale) && o.type !== "ordinal" ? plural(+n) : +n === 1 ? "one" : "other"),
+    }),
     ListFormat: service("ListFormat", {
       format: (o, list) => {
         const items = [...list];
         if (items.length < 2) return items.join("");
-        const word = o.type === "disjunction" ? "or" : "and";
-        return items.length === 2 ? items.join(` ${word} `) : items.slice(0, -1).join(", ") + `, ${word} ` + items.at(-1);
+        const words = isUkrainian(o.locale) ? ["або", "і"] : ["or", "and"];
+        const word = words[o.type === "disjunction" ? 0 : 1];
+        if (items.length === 2 || isUkrainian(o.locale)) return items.slice(0, -1).join(", ") + ` ${word} ` + items.at(-1);
+        return items.slice(0, -1).join(", ") + `, ${word} ` + items.at(-1);
       },
     }),
     RelativeTimeFormat: service("RelativeTimeFormat", {
       format: (o, value, unit) => {
         unit = String(unit).replace(/s$/, "");
+        if (isUkrainian(o.locale)) return showUkrainianRelative(o, +value, unit);
         const n = Math.abs(value);
         if (o.numeric === "auto" && value === 0) return unit === "day" ? "today" : `this ${unit}`;
         if (o.numeric === "auto" && n === 1) return unit === "day" ? (value < 0 ? "yesterday" : "tomorrow") : (value < 0 ? "last " : "next ") + unit;
