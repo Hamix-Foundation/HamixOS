@@ -843,3 +843,22 @@ fn a_video_lists_the_tracks_written_in_it() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_percentage_height_fills_the_area_of_a_grid_item() {
+    let work = || {
+        let html = "<div style='display:grid;grid-template-columns:auto 1fr;height:60px'>\
+            <a id=probe style='display:block;width:50px;height:50%'></a><b></b></div>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").height, 30.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}

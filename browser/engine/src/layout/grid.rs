@@ -506,9 +506,17 @@ impl Layouter<'_> {
                 own => own,
             };
             let margins = self.end_margins(item.id, cell);
-            if fills(align) && s.height == Size::Auto && !self.frame(item.id).is_replaced() {
-                let height = self.clamp_height(item.id, tall - margins, item_width, Some(tall));
-                self.lay(item.id, item_width, Some(height), Some(tall));
+            if !self.frame(item.id).is_replaced() {
+                let height = if fills(align) && s.height == Size::Auto {
+                    Some(self.clamp_height(item.id, tall - margins, item_width, Some(tall)))
+                } else if self.own_height(item.id, item_width, None).is_none() {
+                    self.own_height(item.id, item_width, Some(tall))
+                } else {
+                    None
+                };
+                if height.is_some() {
+                    self.lay(item.id, item_width, height, Some(tall));
+                }
             }
             let free = tall - margins - self.frame(item.id).height;
             let dy = match (s.margin_top == Size::Auto, s.margin_bottom == Size::Auto) {
