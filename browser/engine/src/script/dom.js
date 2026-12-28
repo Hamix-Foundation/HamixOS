@@ -2782,7 +2782,7 @@
     getElementsByTagNameNS(space, name) { return this.getElementsByTagName(name); }
     createElement(tag) {
       tag = String(tag).toLowerCase();
-      if (!/^[a-z][^\s\/>\0]*$/.test(tag)) throw new DOMException("The tag name is not valid", "InvalidCharacterError");
+      if (!/^(?:[a-z][^\s\/>\0]*|[:_\u0080-\uffff][a-z0-9.:_\u0080-\uffff-]*)$/.test(tag)) throw new DOMException("The tag name is not valid", "InvalidCharacterError");
       const type = tag.includes("-") && registry.get(tag);
       return type ? new type() : native.create("element", tag);
     }

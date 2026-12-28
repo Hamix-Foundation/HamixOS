@@ -944,3 +944,24 @@ fn a_number_after_a_closed_path_ends_the_path() {
     let mut shown = page(html);
     assert_eq!(shown.show().bitmaps.len(), 1);
 }
+
+#[test]
+fn an_element_may_be_named_with_a_leading_underscore() {
+    let work = || {
+        let html = "<div id=probe></div><script>\
+            const made = (name) => { try { document.createElement(name); return 1; } catch (e) { return 0; } };\
+            const count = made('_') + made(':a') + made('a-b') + made('é') + made('1a') * 100 + made('a b') * 100;\
+            document.getElementById('probe').style.width = count + 'px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").width, 4.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}
