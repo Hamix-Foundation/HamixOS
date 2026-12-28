@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -37,6 +38,18 @@ impl Gathered {
         });
         Some(())
     }
+}
+
+pub fn free_name(folder: &str, wanted: &str) -> String {
+    let taken = list_dir(folder);
+    let (stem, ending) = match wanted.rfind('.') {
+        Some(at) if at > 0 => wanted.split_at(at),
+        _ => (wanted, ""),
+    };
+    let numbered = (2..=taken.len() + 2).map(|number| format!("{stem} ({number}){ending}"));
+    let mut names = core::iter::once(String::from(wanted)).chain(numbered);
+    let free = names.find(|name| !taken.contains(name));
+    free.unwrap_or_else(|| String::from(wanted))
 }
 
 pub fn gather(path: &str) -> Option<Vec<PickedFile>> {

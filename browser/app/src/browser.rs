@@ -678,9 +678,10 @@ impl<'a> Browser<'a> {
         let home = home_directory().unwrap_or_default();
         let downloads = join(&home, "Downloads");
         let start = if is_directory(&downloads) { downloads } else { home };
+        let name = transfer::free_name(&start, &save.name);
         let shown = self
             .window
-            .choose_file(SAVE_DIALOG, FileMode::Save, "Save File", &start, &save.name);
+            .choose_file(SAVE_DIALOG, FileMode::Save, "Save File", &start, &name);
         self.saving = Some(save);
         if let Err(e) = shown {
             println!("nook-browser: cannot show the file dialog: {e:?}");
