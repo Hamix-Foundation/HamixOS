@@ -258,3 +258,16 @@ fn drawing_beside_the_clip_changes_nothing() {
     assert!(pixels.iter().all(|&p| p == 0));
     assert!(Rect::new(0, 0, 5, 5).intersect(&Rect::new(9, 0, 5, 5)) == Rect::new(9, 0, 0, 0));
 }
+
+#[test]
+fn a_path_wider_than_the_largest_mask_fills_the_part_in_view() {
+    let mut band = hxdraw::Path::default();
+    band.rect(-20000.0, 2.0, 40000.0, 4.0);
+    assert!(band.rasterize().is_none());
+    let mut pixels = [0u32; 64];
+    let mut image = ImageMut::new(&mut pixels, 8, 8, 8).unwrap();
+    image.fill_path(&band, Color::WHITE).unwrap();
+    assert_eq!(Color(pixels[3 * 8]), Color::WHITE);
+    assert_eq!(Color(pixels[3 * 8 + 7]), Color::WHITE);
+    assert_eq!(pixels[7 * 8], 0);
+}

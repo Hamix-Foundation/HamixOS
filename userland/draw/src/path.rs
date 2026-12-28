@@ -5,7 +5,8 @@ use hxfont::Outline;
 use crate::math::{ceil, cos, floor, sin};
 use crate::{Color, ImageMut, Rect};
 
-const MAX_MASK_EDGE: f32 = 4096.0;
+const MAX_MASK_EDGE: f32 = 16384.0;
+const MAX_MASK_PIXELS: f32 = 16_777_216.0;
 const FLATNESS: f32 = 0.25;
 const MAX_SEGMENTS: usize = 64;
 const CIRCLE_STEP_PIXELS: f32 = 2.0;
@@ -438,7 +439,8 @@ impl Path {
         let (x0, y0) = (floor(left.max(least_x)), floor(top.max(least_y)));
         let width = ceil(right.min(most_x)) - x0 + 1.0;
         let height = ceil(bottom.min(most_y)) - y0 + 1.0;
-        if width > MAX_MASK_EDGE || height > MAX_MASK_EDGE || width < 1.0 || height < 1.0 {
+        let is_too_large = width > MAX_MASK_EDGE || height > MAX_MASK_EDGE || width * height > MAX_MASK_PIXELS;
+        if is_too_large || width < 1.0 || height < 1.0 {
             return None;
         }
         let (w, h) = (width as usize, height as usize);
@@ -575,6 +577,7 @@ impl ImageMut<'_> {
     }
 
     pub fn fill_path(&mut self, path: &Path, color: Color) -> Option<Rect> {
-        path.rasterize().map(|mask| self.draw_mask(&mask, 0, 0, color))
+        path.rasterize_within(self.clip(), false)
+            .map(|mask| self.draw_mask(&mask, 0, 0, color))
     }
 }

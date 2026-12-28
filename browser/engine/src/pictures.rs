@@ -9,9 +9,8 @@ use crate::dom::{Document, NodeId, ROOT};
 use crate::layout::Fonts;
 use crate::page::next_number;
 use crate::resources::{Artwork, Resources};
+use crate::svg::is_drawable;
 use crate::svg::{self, Looks};
-
-const MAX_EDGE: u32 = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PictureSource {
@@ -97,7 +96,7 @@ impl Pictures {
     }
 
     pub fn request(&mut self, key: PictureKey) -> Option<u32> {
-        if key.width == 0 || key.height == 0 || key.width > MAX_EDGE || key.height > MAX_EDGE {
+        if !is_drawable(key.width, key.height) {
             return None;
         }
         let id = match self.known.get(&key) {

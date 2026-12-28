@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use hxdraw::{Cap, Color, ImageMut, Join, Nib, Path};
+use hxdraw::{Cap, Color, ImageMut, Join, Nib, Path, Rect};
 use hxweb_scene::{Matrix, TextRun};
 
 use crate::atom::{QuickMap, QuickSet};
@@ -17,7 +17,14 @@ use crate::motion::Shown;
 
 const MAX_DEPTH: usize = 40;
 const MAX_NODES: usize = 60_000;
-const MAX_EDGE: u32 = 4096;
+const MAX_EDGE: u32 = 1 << 14;
+const MAX_PIXELS: u64 = 1 << 24;
+const BLUR_REACH: f32 = 3.0;
+
+pub fn is_drawable(width: u32, height: u32) -> bool {
+    let edges = 1..=MAX_EDGE;
+    edges.contains(&width) && edges.contains(&height) && u64::from(width) * u64::from(height) <= MAX_PIXELS
+}
 const ARC_STEP: f32 = std::f32::consts::FRAC_PI_2;
 
 pub type Clones = QuickMap<NodeId, Styles>;
@@ -488,12 +495,15 @@ impl<'a> Renderer<'a, '_> {
     }
 
     fn fill(&mut self, path: &Path, even_odd: bool, tint: &Tint, matrix: Matrix, bounds: [f32; 4]) {
-        let mask = if even_odd {
-            path.rasterize_even_odd()
-        } else {
-            path.rasterize()
-        };
-        let Some(mut mask) = mask else {
+        let spill = (self.blur * scale_of(matrix) * BLUR_REACH).ceil().min(MAX_EDGE as f32) as u32;
+        let shown = self.target.clip();
+        let window = Rect::new(
+            shown.x - spill as i32,
+            shown.y - spill as i32,
+            shown.width + 2 * spill,
+            shown.height + 2 * spill,
+        );
+        let Some(mut mask) = path.rasterize_within(window, even_odd) else {
             return;
         };
         if self.blur > 0.0 {
@@ -927,7 +937,9 @@ pub fn render(
     (styles, clones): (&Styles, &Clones),
     fonts: &Fonts,
 ) -> Option<hxweb_image::Bitmap> {
-    let (width, height) = (width.min(MAX_EDGE), height.min(MAX_EDGE));
+    if !is_drawable(width, height) {
+        return None;
+    }
     let element = document.element(root)?;
     let mut pixels = vec![0u32; width as usize * height as usize];
     let target = ImageMut::new(&mut pixels, width, height, width as usize).ok()?;
