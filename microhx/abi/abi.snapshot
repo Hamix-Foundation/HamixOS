@@ -1,4 +1,4 @@
-version 2.22
+version 3.0
 syscall 1 Call
 syscall 2 Send
 syscall 3 NbSend
@@ -211,7 +211,7 @@ const IO_PAGE_BITS 12
 const IO_SPACE_BITS 14
 const IO_LEVELS 3
 const IOVA_BITS 39
-const MAX_IO_DEVICES 256
+const MAX_IO_DEVICES 4096
 const VCPU_BITS 14
 const GUEST_SPACE_BITS 14
 const GUEST_ADDRESS_BITS 39
