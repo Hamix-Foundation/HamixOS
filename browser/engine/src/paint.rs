@@ -18,6 +18,7 @@ use crate::resources::Resources;
 use crate::selection::{Caret, Selection, Spot, covered};
 use crate::svg::Looks;
 
+const MAX_DASHES: u32 = 2000;
 const PAPER: Color = Color(0xffff_ffff);
 const MAX_TILES: i32 = 2000;
 const CHECK_SIZE: f32 = 13.0;
@@ -828,6 +829,15 @@ impl<'a> Canvas<'a> {
                 shade(style.border_bottom_color, style.border_bottom_style, false),
                 shade(style.border_left_color, style.border_left_style, true),
             ];
+            let kinds = [
+                style.border_top_style,
+                style.border_right_style,
+                style.border_bottom_style,
+                style.border_left_style,
+            ];
+            if round == Radii::default() {
+                self.broken_sides(rect, &mut widths, colors, kinds);
+            }
             self.ring(rect, round, widths, colors);
         }
         let outline = style.outline;
@@ -839,7 +849,50 @@ impl<'a> Canvas<'a> {
                 false => rect,
             };
             let tint = outline.color.unwrap_or(style.color);
-            self.ring(around, round.grow(reach.max(0) as u32), [outline.width; 4], [tint; 4]);
+            let round = round.grow(reach.max(0) as u32);
+            let mut widths = [outline.width; 4];
+            if round == Radii::default() {
+                self.broken_sides(around, &mut widths, [tint; 4], [outline.style; 4]);
+            }
+            self.ring(around, round, widths, [tint; 4]);
+        }
+    }
+
+    fn broken_sides(&mut self, area: Rect, widths: &mut [f32; 4], colors: [Rgba; 4], kinds: [LineStyle; 4]) {
+        for (side, (width, (tint, kind))) in widths.iter_mut().zip(colors.into_iter().zip(kinds)).enumerate() {
+            let dashes = match kind {
+                LineStyle::Dashed => 3.0,
+                LineStyle::Dotted => 1.0,
+                _ => continue,
+            };
+            let thick = width.round() as u32;
+            let length = if side % 2 == 0 { area.width } else { area.height };
+            let dash = (thick as f32 * dashes) as u32;
+            let count = (length + dash) / (2 * dash).max(1);
+            if thick == 0 || tint.is_clear() || !(2..=MAX_DASHES).contains(&count) {
+                continue;
+            }
+            *width = 0.0;
+            let round = match kind == LineStyle::Dotted && thick >= 3 {
+                true => Radii::all(thick / 2),
+                false => Radii::default(),
+            };
+            let pitch = (length - dash) as f32 / (count - 1) as f32;
+            for index in 0..count {
+                let along = (index as f32 * pitch).round() as i32;
+                let (right, bottom) = (area.right() as i32 - thick as i32, area.bottom() as i32 - thick as i32);
+                let shape = match side {
+                    0 => Rect::new(area.x + along, area.y, dash, thick),
+                    1 => Rect::new(right, area.y + along, thick, dash),
+                    2 => Rect::new(area.x + along, bottom, dash, thick),
+                    _ => Rect::new(area.x, area.y + along, thick, dash),
+                };
+                self.push(Item::Box {
+                    area: shape,
+                    corners: round,
+                    fill: Fill::Solid(color(tint)),
+                });
+            }
         }
     }
 

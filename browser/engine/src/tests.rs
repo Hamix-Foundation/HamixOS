@@ -1009,3 +1009,14 @@ fn a_legend_sits_on_the_top_edge_of_its_fieldset() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_dashed_border_is_drawn_as_separate_strokes() {
+    let painted = |kind: &str| {
+        let html = format!("<div style='width:200px;height:40px;border:2px {kind} black'></div>");
+        page(&html).painted.scene.items.len()
+    };
+    let solid = painted("solid");
+    assert!(painted("dashed") > solid + 20);
+    assert!(painted("dotted") > painted("dashed"));
+}
