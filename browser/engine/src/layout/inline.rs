@@ -105,6 +105,21 @@ struct Flow {
     indent: f32,
 }
 
+impl Flow {
+    fn hanging_space(&self) -> f32 {
+        self.placed
+            .iter()
+            .rev()
+            .filter_map(|placed| match self.pieces.list[placed.piece] {
+                Piece::Close(_) | Piece::Open(_) | Piece::Out(_) => None,
+                Piece::Space { kept: false, width, .. } => Some(Some(width)),
+                _ => Some(None),
+            })
+            .map_while(|space| space)
+            .sum()
+    }
+}
+
 fn is_wide(c: char) -> bool {
     matches!(c as u32, 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x1f300..=0x1faff | 0x20000..=0x3ffff)
 }
@@ -667,7 +682,7 @@ impl Layouter<'_> {
         self.size_float(child, flow.width, flow.basis);
         let (l, r) = self.limits(flow, flow.y);
         let width = self.frame(child).width + self.side_margins(child, flow.width);
-        match flow.solid && flow.cursor + width > r - l {
+        match flow.solid && flow.cursor - flow.hanging_space() + width > r - l + SLACK {
             true => flow.waiting.push(child),
             false => self.put_float(flow, child),
         }

@@ -1101,3 +1101,12 @@ fn an_enormous_dashed_border_does_not_break_painting() {
     let page = page("<div style='width:99999999999px;height:99999999999px;border:99999999999px dashed black'></div>");
     assert!(!page.painted.scene.items.is_empty());
 }
+
+#[test]
+fn a_float_that_fits_exactly_stays_beside_the_words_before_it() {
+    let page = page(
+        "<style>body{margin:0}b{float:right;width:60px;height:5px}i{display:inline-block;width:40px}</style>\
+         <div style=width:100px><i></i> <b id=float></b></div>",
+    );
+    assert_eq!(by_id(&page, "float").y, 0.0);
+}
