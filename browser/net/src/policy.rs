@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use hxweb_wire::{Destination, Origin, Request, Response, Url};
 
@@ -37,11 +37,23 @@ const SHARED_SUFFIXES: &[&str] = &[
     "workers.dev",
 ];
 
+fn translated(address: Ipv6Addr) -> Option<Ipv4Addr> {
+    let [first, second, third, .., high, low] = address.segments();
+    let carried = |high: u16, low: u16| Ipv4Addr::from(u32::from(high) << 16 | u32::from(low));
+    match (first, second) {
+        (0x64, 0xff9b) => Some(carried(high, low)),
+        (0x2002, _) => Some(carried(second, third)),
+        _ => None,
+    }
+}
+
 pub fn is_private(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            v4.is_loopback()
+            a == 0
+                || a >= 224
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
@@ -54,6 +66,8 @@ pub fn is_private(address: IpAddr) -> bool {
                     || v6.is_unspecified()
                     || v6.segments()[0] & 0xfe00 == 0xfc00
                     || v6.segments()[0] & 0xffc0 == 0xfe80
+                    || v6.is_multicast()
+                    || translated(v6).is_some_and(|v4| is_private(IpAddr::V4(v4)))
             }
         },
     }
@@ -141,5 +155,20 @@ mod tests {
         assert_eq!(site_of("github.io"), "github.io");
         assert_eq!(site_of("files.bob.s3.amazonaws.com"), "bob.s3.amazonaws.com");
         assert_eq!(site_of("localhost"), "localhost");
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::is_private;
+
+    #[test]
+    fn addresses_that_lead_inside_are_private() {
+        for inside in ["0.1.2.3", "224.0.0.1", "64:ff9b::7f00:1", "2002:c0a8:101::1", "ff02::1"] {
+            assert!(is_private(inside.parse().unwrap()), "{inside}");
+        }
+        for outside in ["93.184.215.14", "64:ff9b::5db8:d70e", "2606:4700::1111"] {
+            assert!(!is_private(outside.parse().unwrap()), "{outside}");
+        }
     }
 }

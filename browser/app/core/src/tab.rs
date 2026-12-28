@@ -1,8 +1,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use core::cell::Cell;
 use hxweb_scene::{Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, whole};
-use hxweb_wire::{Allowed, Command, Notice, Order, Report};
+use hxweb_wire::{Allowed, Command, Key, Notice, Order, Pointer, Report};
 
 use crate::address::START;
 use crate::files::safe_name;
@@ -39,6 +40,7 @@ pub struct Tab<L> {
     pub scene: Scene,
     pub pictures: Picture,
     pub pictured: u64,
+    may_ask: Cell<bool>,
     pub offsets: Offsets,
     pub sketches: Sketches,
     marks: Option<Vec<Rect>>,
@@ -97,6 +99,7 @@ impl<L: Link> Tab<L> {
             scene: Scene::default(),
             pictures: Picture::new(),
             pictured: 0,
+            may_ask: Cell::new(false),
             offsets: Offsets::new(),
             sketches: Sketches::new(),
             marks: None,
@@ -158,6 +161,19 @@ impl<L: Link> Tab<L> {
     }
 
     pub fn send(&self, command: Command) {
+        let is_gesture = matches!(
+            command,
+            Command::Pointer {
+                action: Pointer::Press,
+                ..
+            } | Command::Key {
+                key: Key::Enter | Key::Char(' '),
+                ..
+            }
+        );
+        if is_gesture {
+            self.may_ask.set(true);
+        }
         if let Some(engine) = &self.engine {
             engine.send(command);
         }
@@ -186,6 +202,7 @@ impl<L: Link> Tab<L> {
         self.failures = 0;
         self.travelling = None;
         self.reloading = false;
+        self.may_ask.set(true);
         self.send_open(String::from(url), false);
     }
 
@@ -381,12 +398,19 @@ impl<L: Link> Tab<L> {
                     news.hint = true;
                 }
                 Report::Menu => news.menu = true,
-                Report::Pick { multiple, folder } => news.pick = Some(Pick { multiple, folder }),
-                Report::Save { name, bytes } => {
+                Report::Pick { multiple, folder } => {
+                    if self.may_ask.take() {
+                        news.pick = Some(Pick { multiple, folder });
+                    }
+                }
+                Report::Save { name, bytes } if self.may_ask.take() => {
                     news.save = Some(Save {
                         name: safe_name(&name),
                         bytes,
                     });
+                }
+                Report::Save { .. } => {
+                    news.log.push(String::from("a download without a click was dropped"));
                 }
                 Report::Progress { done, total } => {
                     self.progress = (done, total);

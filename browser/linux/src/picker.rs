@@ -20,6 +20,7 @@ const FOOTER: u32 = 50;
 const PLACES: u32 = 150;
 const BUTTON: (u32, u32) = (96, 30);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const SETTLE: Duration = Duration::from_millis(500);
 const DIM: Color = Color(0x9900_0000);
 const MAX_ENTRIES: usize = 20_000;
 const MAX_FILES: usize = 4096;
@@ -66,6 +67,7 @@ pub struct Picker {
     shows_hidden: bool,
     is_confirming: bool,
     last_click: Option<(Instant, usize)>,
+    opened: Instant,
 }
 
 fn home() -> PathBuf {
@@ -166,6 +168,7 @@ impl Picker {
             shows_hidden: false,
             is_confirming: false,
             last_click: None,
+            opened: Instant::now(),
         };
         picker.enter(start);
         picker
@@ -273,6 +276,9 @@ impl Picker {
     }
 
     pub fn click(&mut self, (x, y): (i32, i32), size: (u32, u32), adds: bool) -> Choice {
+        if self.opened.elapsed() < SETTLE {
+            return Choice::Stay;
+        }
         match self.part_at(x, y, size) {
             Part::Up => self.up(),
             Part::Place(index) => {
@@ -331,6 +337,7 @@ impl Picker {
     pub fn key(&mut self, key: Key, size: (u32, u32)) -> Choice {
         match key {
             Key::Escape => return Choice::Cancel,
+            _ if self.opened.elapsed() < SETTLE => {}
             Key::Enter if self.mode == Mode::Save => return self.save(),
             Key::Enter => return self.open_selected(),
             Key::Up => self.step(false, size),

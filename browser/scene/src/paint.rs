@@ -544,6 +544,9 @@ fn picture(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, corners: Radii, a
         }
         return;
     }
+    if corners.is_square() {
+        return scaled(target, bitmap, area, alpha);
+    }
     let sample = |x: i32, y: i32| {
         let column = u64::from((x - area.x).max(0) as u32) * u64::from(bitmap.width) / u64::from(area.width);
         let row = u64::from((y - area.y).max(0) as u32) * u64::from(bitmap.height) / u64::from(area.height);
@@ -552,6 +555,43 @@ fn picture(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, corners: Radii, a
         if alpha == FULL_COVER { color } else { color.fade(alpha) }
     };
     target.fill_shape(rounded(area, corners), None, sample);
+}
+
+fn nearest(at: i32, from: u32, to: u32) -> usize {
+    (u64::from(at.max(0) as u32) * u64::from(from) / u64::from(to)) as usize
+}
+
+fn scaled(target: &mut ImageMut, bitmap: &Bitmap, area: Rect, alpha: u32) {
+    let clip = area.intersect(&target.clip());
+    if clip.is_empty() {
+        return;
+    }
+    let (left, width) = (clip.x as usize, clip.width as usize);
+    let columns: Vec<usize> = (clip.x..clip.x + clip.width as i32)
+        .map(|x| nearest(x - area.x, bitmap.width, area.width))
+        .collect();
+    let covers = bitmap.opaque && alpha == FULL_COVER;
+    let mut drawn: Option<(usize, u32)> = None;
+    for line in clip.y..clip.y + clip.height as i32 {
+        let row = nearest(line - area.y, bitmap.height, area.height);
+        let start = row * bitmap.width as usize;
+        let Some(source) = bitmap.pixels.get(start..start + bitmap.width as usize) else {
+            continue;
+        };
+        if let Some((_, above)) = drawn.filter(|(same, _)| covers && *same == row) {
+            target.repeat_row(above, line as u32, left, width);
+            continue;
+        }
+        let out = &mut target.row_mut(line as u32)[left..][..width];
+        for (pixel, column) in out.iter_mut().zip(&columns) {
+            let color = Color(source[*column]);
+            *pixel = match covers {
+                true => color.0,
+                false => color.fade(alpha).over(Color(*pixel)).0,
+            };
+        }
+        drawn = Some((row, line as u32));
+    }
 }
 
 pub(crate) fn grown(area: Rect, by: u32) -> Rect {

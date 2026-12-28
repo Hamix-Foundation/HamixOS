@@ -6,7 +6,7 @@ use alloc::vec;
 use hxdraw::{Color, ImageMut, Radii, Rect};
 
 use crate::codec::{Reader, Writer};
-use crate::{Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Painter, Scene, TextRun, Typefaces, View};
+use crate::{Bitmap, Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Painter, Scene, TextRun, Typefaces, View};
 
 const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
@@ -149,5 +149,41 @@ fn a_kept_layer_paints_the_same_and_is_not_reused_after_a_change() {
     for (scale, color) in [(1.2, RED), (0.8, RED), (0.8, Color::BLACK)] {
         let drawn = grouped(scale, color);
         assert_eq!(kept(&drawn), painted(&drawn, 0), "scale {scale}");
+    }
+}
+
+#[test]
+fn an_enlarged_picture_repeats_its_pixels() {
+    let faces = Typefaces::parse(SANS, BOLD, MONO).unwrap();
+    let bitmap = Bitmap {
+        width: 2,
+        height: 2,
+        opaque: true,
+        pixels: vec![RED.0, Color::BLACK.0, Color::BLACK.0, RED.0],
+    };
+    let pictures = BTreeMap::from([(1, bitmap)]);
+    let painter = Painter {
+        faces: &faces,
+        pictures: &pictures,
+        offsets: &BTreeMap::new(),
+        sketches: &BTreeMap::new(),
+    };
+    let shown = scene(vec![Item::Picture {
+        area: Rect::new(0, 0, 8, 8),
+        corners: Radii::default(),
+        image: 1,
+    }]);
+    let mut pixels = vec![0u32; 400];
+    let mut image = ImageMut::new(&mut pixels, 20, 20, 20).unwrap();
+    let area = Rect::sized(20, 20);
+    painter.paint(&mut image, &shown, View { area, scroll: 0 });
+    for (at, pixel) in pixels.iter().enumerate() {
+        let (x, y) = (at % 20, at / 20);
+        let wanted = match (x < 8 && y < 8, (x < 4) == (y < 4)) {
+            (false, _) => Color::WHITE,
+            (true, true) => RED,
+            (true, false) => Color::BLACK,
+        };
+        assert_eq!(*pixel, wanted.0, "{x} {y}");
     }
 }

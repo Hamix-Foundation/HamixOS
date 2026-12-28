@@ -248,6 +248,10 @@ impl Tab {
                 Report::Hover { .. } if self.within != Some(window) => {}
                 Report::Editing(_) if self.typing_in != Some(window) => {}
                 Report::Finished => is_finished = true,
+                Report::Pick { .. } => {
+                    self.forget_choices_except(index);
+                    self.reports.push(report);
+                }
                 Report::Started(_)
                 | Report::Committed { .. }
                 | Report::Title(_)
@@ -361,6 +365,15 @@ impl Tab {
         self.typing_in = window;
         if window.is_some() {
             self.blur();
+        }
+    }
+
+    pub fn forget_choices_except(&mut self, kept: usize) {
+        self.choosing = None;
+        for (index, embed) in self.embeds.iter_mut().enumerate() {
+            if index != kept {
+                embed.tab.forget_choices();
+            }
         }
     }
 

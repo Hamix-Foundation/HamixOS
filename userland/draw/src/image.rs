@@ -143,6 +143,14 @@ impl<'a> ImageMut<'a> {
         &mut self.pixels[start..start + len]
     }
 
+    pub fn repeat_row(&mut self, from: u32, to: u32, x: usize, width: usize) {
+        let start = |line: u32| line as usize * self.stride + x;
+        let (source, target) = (start(from), start(to));
+        if from < self.height && to < self.height && x + width <= self.width as usize {
+            self.pixels.copy_within(source..source + width, target);
+        }
+    }
+
     pub fn set(&mut self, x: i32, y: i32, color: Color) {
         if self.clip.contains(x, y) {
             let target = &mut self.span(x as u32, y as u32, 1)[0];

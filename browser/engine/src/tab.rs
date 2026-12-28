@@ -87,7 +87,7 @@ pub struct Tab {
     committed: Instant,
     loading: bool,
     shown: bool,
-    choosing: Option<NodeId>,
+    pub(crate) choosing: Option<NodeId>,
     downloads: Vec<Download>,
     link: Option<String>,
     over_text: bool,
@@ -1441,11 +1441,17 @@ impl Tab {
         self.choosing.is_some() || self.embeds.iter().any(|e| e.tab.is_choosing())
     }
 
+    pub(crate) fn forget_choices(&mut self) {
+        self.choosing = None;
+        self.embeds.iter_mut().for_each(|e| e.tab.forget_choices());
+    }
+
     fn ask_files(&mut self, input: NodeId) {
         let Some(element) = self.page.as_ref().and_then(|p| p.document.element(input)) else {
             return;
         };
         let (multiple, folder) = (element.has("multiple"), element.has("webkitdirectory"));
+        self.forget_choices();
         self.choosing = Some(input);
         self.reports.push(Report::Pick { multiple, folder });
     }
