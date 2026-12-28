@@ -1084,6 +1084,14 @@
   reflect(HTMLObjectElement, "data type name width height", asText);
   reflect(HTMLEmbedElement, "src", asUrl);
   reflect(HTMLEmbedElement, "type width height", asText);
+  const textTrack = (kind, label, language, mode, cues) => Object.assign(new EventTarget(), { kind, label, language, mode, cues, activeCues: cues && [], addCue() {}, removeCue() {} });
+  Object.defineProperty(HTMLTrackElement.prototype, "track", {
+    configurable: true,
+    get() {
+      const read = (name) => this.getAttribute(name) || "";
+      return cached(this, "track", () => textTrack(read("kind") || "subtitles", read("label"), read("srclang"), this.hasAttribute("default") ? "showing" : "disabled", null));
+    },
+  });
   reflect(HTMLTrackElement, "src", asUrl);
   reflect(HTMLTrackElement, "kind label srclang", asText);
   reflect(HTMLDataElement, "value", asText);
@@ -2360,8 +2368,19 @@
     set defaultPlaybackRate(value) { reelOf(this).defaultRate = Number(value); },
     get preload() { return this.getAttribute("preload") || "auto"; },
     set preload(value) { this.setAttribute("preload", value); },
-    get textTracks() { return cached(this, "textTracks", () => Object.assign(new EventTarget(), { length: 0, [Symbol.iterator]: () => [][Symbol.iterator]() })); },
-    addTextTrack(kind, label = "", language = "") { return Object.assign(new EventTarget(), { kind, label, language, mode: "disabled", cues: [], activeCues: [], addCue() {}, removeCue() {} }); },
+    get textTracks() {
+      const list = cached(this, "textTracks", () => Object.assign(new EventTarget(), { added: [], length: 0, [Symbol.iterator]: Array.prototype[Symbol.iterator] }));
+      const tracks = [...this.querySelectorAll(":scope > track")].map((element) => element.track).concat(list.added);
+      for (let at = tracks.length; at < list.length; at++) delete list[at];
+      tracks.forEach((track, at) => { list[at] = track; });
+      list.length = tracks.length;
+      return list;
+    },
+    addTextTrack(kind, label = "", language = "") {
+      const track = textTrack(String(kind), String(label), String(language), "hidden", []);
+      this.textTracks.added.push(track);
+      return track;
+    },
     get mediaKeys() { return null; },
     setMediaKeys(keys) { return keys ? refused("Protected media is not supported", "NotSupportedError") : Promise.resolve(); },
     preservesPitch: false,

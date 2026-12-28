@@ -818,3 +818,28 @@ fn code_shrinks_only_in_the_plain_monospace_family() {
     assert_eq!(by_id(&page, "a").height, 26.0);
     assert_eq!(by_id(&page, "b").height, 32.0);
 }
+
+#[test]
+fn a_video_lists_the_tracks_written_in_it() {
+    let work = || {
+        let html = "<div id=probe></div><video><track kind=captions srclang=en default><track label=b></video><script>\
+            const video = document.querySelector('video'), [first, second] = video.querySelectorAll('track');\
+            const tracks = video.textTracks;\
+            const passed = [tracks.length === 2, tracks[0] === first.track, first.track.mode === 'showing',\
+              first.track.cues === null, second.track.kind === 'subtitles', [...tracks][1].label === 'b'];\
+            tracks[0].mode = 'hidden'; video.addTextTrack('metadata');\
+            passed.push(video.textTracks.length === 3, video.textTracks[0].mode === 'hidden');\
+            document.getElementById('probe').style.width = passed.filter(Boolean).length + 'px';</script>";
+        let mut tab = Tab::new(fonts(), Instant::now());
+        tab.command(Command::Open {
+            url: "https://example.com/".into(),
+            fresh: false,
+        });
+        let request = tab.take_requests().remove(0);
+        answer(&mut tab, &request, html);
+        settle(&mut tab);
+        assert_eq!(by_id(tab.page().expect("a page"), "probe").width, 8.0);
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page is shown");
+}
