@@ -937,3 +937,10 @@ fn a_subgrid_takes_the_columns_of_its_parent() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_number_after_a_closed_path_ends_the_path() {
+    let html = "<svg width=10 height=10><path d='M0 0h5v5z 4 4'/><path d='M0 0Z1'/></svg>";
+    let mut shown = page(html);
+    assert_eq!(shown.show().bitmaps.len(), 1);
+}

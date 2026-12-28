@@ -377,7 +377,10 @@ impl Pen {
                     let end = (n.next()? + ox, n.next()? + oy);
                     self.arc_to(radii, angle, large, sweep, end);
                 }
-                'Z' => self.close(),
+                'Z' => {
+                    self.close();
+                    command = ' ';
+                }
                 _ => return None,
             }
             before = kind;
