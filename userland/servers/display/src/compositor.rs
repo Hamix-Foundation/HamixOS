@@ -162,7 +162,8 @@ pub struct Display {
 
 fn scale(value: i32, extent: u32) -> i32 {
     let span = i64::from(extent.saturating_sub(1));
-    (i64::from(value.clamp(0, ABSOLUTE_MAX)) * span / i64::from(ABSOLUTE_MAX)) as i32
+    let whole = i64::from(ABSOLUTE_MAX);
+    ((i64::from(value.clamp(0, ABSOLUTE_MAX)) * span + whole / 2) / whole) as i32
 }
 
 impl Display {
