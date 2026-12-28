@@ -6,6 +6,7 @@ use crate::lexer::{Lexer, SyntaxError, Token};
 pub type Result<T> = std::result::Result<T, SyntaxError>;
 
 const MAX_DEPTH: u32 = 1200;
+const MAX_WITH_DEPTH: usize = 8;
 const RESERVED: [&str; 33] = [
     "break",
     "case",
@@ -295,7 +296,7 @@ impl<'a> Parser<'a> {
                 binding.captured |= crossed;
                 return;
             }
-            if let Some(object) = scope.object.clone().filter(|object| **object != **name) {
+            if let Some(object) = scope.object.clone().filter(|_| !name.starts_with('%')) {
                 self.bind(from, &object);
             }
             let scope = &mut self.scopes[index];
@@ -623,6 +624,9 @@ impl<'a> Parser<'a> {
     fn with_statement(&mut self) -> Result<Statement> {
         self.advance()?;
         let object = self.parenthesized()?;
+        if self.objects_around() >= MAX_WITH_DEPTH {
+            return self.error("Too many nested with statements");
+        }
         let scope = self.open(false, false);
         let name: Name = format!("%with{scope}").into();
         self.declare(&name, BindingKind::Const)?;
@@ -631,6 +635,12 @@ impl<'a> Parser<'a> {
         let body = self.statement();
         self.close();
         Ok(Statement::With(scope, object, Box::new(body?)))
+    }
+
+    fn objects_around(&self) -> usize {
+        std::iter::successors(Some(self.scope), |id| self.scopes[*id as usize].parent)
+            .filter(|id| self.scopes[*id as usize].object.is_some())
+            .count()
     }
 
     fn parenthesized(&mut self) -> Result<Expr> {

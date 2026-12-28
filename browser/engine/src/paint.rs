@@ -868,7 +868,7 @@ impl<'a> Canvas<'a> {
             let thick = width.round() as u32;
             let length = if side % 2 == 0 { area.width } else { area.height };
             let dash = (thick as f32 * dashes) as u32;
-            let count = (length + dash) / (2 * dash).max(1);
+            let count = length.saturating_add(dash) / dash.saturating_mul(2).max(1);
             if thick == 0 || tint.is_clear() || !(2..=MAX_DASHES).contains(&count) {
                 continue;
             }

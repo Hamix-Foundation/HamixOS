@@ -1095,3 +1095,9 @@ fn a_popover_is_hidden_until_it_is_shown() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn an_enormous_dashed_border_does_not_break_painting() {
+    let page = page("<div style='width:99999999999px;height:99999999999px;border:99999999999px dashed black'></div>");
+    assert!(!page.painted.scene.items.is_empty());
+}

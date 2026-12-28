@@ -747,6 +747,10 @@ fn names_inside_with_come_from_the_object_first() {
         ),
         ("var o = {v: 1}; with (o) { let v = 2; v = 3 } o.v", "1"),
         (
+            "try { eval('with({})'.repeat(40) + 'x') } catch (e) { var out = e.name }",
+            "SyntaxError",
+        ),
+        (
             "var p = {a: 'outer'}, q = {b: 'inner'}; with (p) { with (q) { var out = a + b } }",
             "outerinner",
         ),
