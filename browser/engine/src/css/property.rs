@@ -213,7 +213,7 @@ fn split_important(tokens: &[Token]) -> (&[Token], bool) {
 fn has_variables(tokens: &[Token]) -> bool {
     tokens
         .iter()
-        .any(|t| matches!(t, Token::Function(name) if &**name == "var"))
+        .any(|t| matches!(t, Token::Function(name) if matches!(&**name, "var" | "env")))
 }
 
 fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
@@ -801,7 +801,8 @@ fn substitute(tokens: &[Token], variables: &Variables, out: &mut Vec<Token>, dep
             i += 1;
             continue;
         };
-        if &**name != "var" {
+        let is_environment = &**name == "env";
+        if &**name != "var" && !is_environment {
             out.push(tokens[i].clone());
             i += 1;
             continue;
@@ -823,9 +824,15 @@ fn substitute(tokens: &[Token], variables: &Variables, out: &mut Vec<Token>, dep
             _ => None,
         })?;
         let before = out.len();
-        let found = variables
-            .get(&name)
-            .and_then(|value| substitute(value, variables, out, depth + 1));
+        let found = if is_environment {
+            name.as_str()
+                .starts_with("safe-area-inset-")
+                .then(|| out.push(Token::Dimension(0.0, "px".into())))
+        } else {
+            variables
+                .get(&name)
+                .and_then(|value| substitute(value, variables, out, depth + 1))
+        };
         if found.is_none() {
             out.truncate(before);
             substitute(&arguments[comma? + 1..], variables, out, depth + 1)?;

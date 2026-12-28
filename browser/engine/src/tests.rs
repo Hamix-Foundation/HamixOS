@@ -1121,3 +1121,12 @@ fn an_absolute_box_with_a_grid_area_fills_that_area() {
     let placed = by_id(&page, "a");
     assert_eq!((placed.x, placed.width, placed.height), (100.0, 60.0, 50.0));
 }
+
+#[test]
+fn environment_insets_are_zero_and_unknown_names_take_the_fallback() {
+    let page = page(
+        "<style>body{margin:0}#a{padding-left:max(16px,env(safe-area-inset-left));width:10px;height:1px}\
+         #b{width:env(titlebar-area-width,30px);height:1px}</style><div id=a></div><div id=b></div>",
+    );
+    assert_eq!((by_id(&page, "a").width, by_id(&page, "b").width), (26.0, 30.0));
+}
