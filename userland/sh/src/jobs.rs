@@ -120,7 +120,7 @@ pub struct Job {
 
 pub enum Outcome {
     Finished { status: i32, interrupted: bool },
-    Stopped,
+    Stopped(i32),
 }
 
 impl Job {
@@ -147,9 +147,9 @@ impl Job {
             let Some(pid) = member.pid() else { continue };
             let how = if stops { Wait::JOB } else { Wait::BLOCK };
             match process::wait(pid, how) {
-                Ok(Some((_, Status::Stopped(_)))) => {
+                Ok(Some((_, Status::Stopped(signal)))) => {
                     self.stopped = true;
-                    return Outcome::Stopped;
+                    return Outcome::Stopped(signal);
                 }
                 Ok(Some((_, status))) => member.settle(status),
                 Ok(None) => {}

@@ -764,7 +764,7 @@ fn wait(sh: &mut Shell, args: &[String]) -> Ran {
         status = match found {
             Some(mut job) => match job.wait(false) {
                 crate::jobs::Outcome::Finished { status, .. } => status,
-                crate::jobs::Outcome::Stopped => 128 + signal::SIGTSTP,
+                crate::jobs::Outcome::Stopped(_) => 128 + signal::SIGTSTP,
             },
             None => match spec.parse::<i32>() {
                 Ok(pid) => match process::wait(pid, process::Wait::BLOCK) {

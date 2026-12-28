@@ -4,7 +4,7 @@ use std::thread;
 
 use hxposix::fd::{self, Fd};
 use hxposix::process::{self, Pid, Spawn};
-use hxposix::signal::{self, SIGINT, SIGPIPE, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU};
+use hxposix::signal::{self, SIGCONT, SIGINT, SIGPIPE, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU};
 use hxposix::terminal::{self, Termios};
 use hxposix::{EACCES, ENOENT, ENOEXEC, Errno};
 
@@ -17,6 +17,7 @@ use crate::syntax::{Command, Item, Redir, RedirOp, Simple, literal_text};
 pub const NAME: &str = "sh";
 const SCRIPT_SHELL: &str = "/bin/sh";
 const DEFAULT_SIGNALS: [i32; 6] = [SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE];
+const EARLY_STOPS: usize = 4;
 const NOT_FOUND: i32 = 127;
 const NOT_EXECUTABLE: i32 = 126;
 const STOPPED_STATUS: i32 = 128 + SIGTSTP;
@@ -418,11 +419,26 @@ impl Shell {
         }
     }
 
+    fn resume_early_reader(&self, job: &Job) -> bool {
+        let (Some(group), Some(t)) = (job.group, &self.terminal) else {
+            return false;
+        };
+        terminal::set_foreground(t.fd, group).is_ok() && process::signal_group(group, SIGCONT).is_ok()
+    }
+
     pub fn wait_foreground(&mut self, mut job: Job) -> Flow {
-        let outcome = job.wait(self.main && self.job_control);
+        let mut early_stops = EARLY_STOPS;
+        let outcome = loop {
+            let outcome = job.wait(self.main && self.job_control);
+            let early = matches!(outcome, Outcome::Stopped(SIGTTIN | SIGTTOU));
+            if !early || early_stops == 0 || !self.resume_early_reader(&job) {
+                break outcome;
+            }
+            early_stops -= 1;
+        };
         self.reclaim_terminal();
         match outcome {
-            Outcome::Stopped => {
+            Outcome::Stopped(_) => {
                 let text = job.text.clone();
                 let id = self.jobs.add(job);
                 self.say(2, &format!("\n[{id}]{} Stopped\t\t{text}\n", self.jobs.marker(id)));
