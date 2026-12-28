@@ -1062,3 +1062,12 @@ fn a_float_and_the_words_after_it_add_their_widths() {
     );
     assert_eq!(by_id(&page, "a").width, 370.0);
 }
+
+#[test]
+fn a_percentage_height_passes_through_an_anonymous_block() {
+    let page = page(
+        "<style>body{margin:0}div{height:40px}span{display:inline-block;width:20px;height:100%}p{margin:0;height:3px}</style>\
+         <div><span id=a></span><p></p></div>",
+    );
+    assert_eq!(by_id(&page, "a").height, 40.0);
+}

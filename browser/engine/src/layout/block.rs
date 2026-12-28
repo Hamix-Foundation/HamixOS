@@ -167,6 +167,7 @@ impl Layouter<'_> {
         }
         let (table, flex, grid, columns) = (frame.is_table(), frame.is_flex(), frame.is_grid(), frame.has_columns());
         let inner = height.map(|h| (h - space.along()).max(0.0));
+        let passed_on = basis.filter(|_| frame.node.is_none() && frame.holds_inline);
         let mut after = Margin::default();
         self.frame_mut(id).width = width;
         let content = if table {
@@ -178,7 +179,8 @@ impl Layouter<'_> {
         } else if columns {
             self.columns_flow(id, width)
         } else {
-            let (content, margin) = self.flow(id, width, inner, origin, in_flow && height.is_none());
+            let flows_in = in_flow && height.is_none();
+            let (content, margin) = self.flow(id, width, (inner, inner.or(passed_on)), origin, flows_in);
             after = margin;
             content
         };
@@ -285,7 +287,7 @@ impl Layouter<'_> {
         &mut self,
         id: FrameId,
         width: f32,
-        inner: Option<f32>,
+        (inner, percent_of): (Option<f32>, Option<f32>),
         origin: (f32, f32),
         in_flow: bool,
     ) -> (f32, Margin) {
@@ -296,7 +298,7 @@ impl Layouter<'_> {
         let space = insets(&style, width);
         let room = (width - space.across()).max(0.0);
         if frame.holds_inline {
-            let mut height = self.inline_flow(id, (space.left, space.top), room, origin, inner);
+            let mut height = self.inline_flow(id, (space.left, space.top), room, origin, percent_of);
             if own_floats {
                 height = height.max(self.floats().bottom() - origin.1 - space.top);
             }
@@ -428,7 +430,7 @@ impl Layouter<'_> {
 
     pub(super) fn fresh_flow(&mut self, id: FrameId, width: f32) -> f32 {
         self.floats.push(Floats::default());
-        let (height, _) = self.flow(id, width, None, (0.0, 0.0), false);
+        let (height, _) = self.flow(id, width, (None, None), (0.0, 0.0), false);
         self.floats.pop();
         height
     }
