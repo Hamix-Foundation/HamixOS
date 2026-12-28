@@ -585,6 +585,10 @@ impl<'a> Matcher<'a> {
             font_size: parent.font_size,
             ..self.context(&style, parent.line_height_px())
         };
+        let is_family = |d: &&&Declaration| matches!(d.target, Target::Longhand(Property::FontFamily));
+        for declaration in all.iter().filter(is_family) {
+            declaration.apply(&mut style, parent, &context);
+        }
         for declaration in all.iter().filter(|d| d.is_font()) {
             declaration.apply(&mut style, parent, &context);
         }

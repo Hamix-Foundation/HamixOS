@@ -214,6 +214,42 @@ fn has_variables(tokens: &[Token]) -> bool {
         .any(|t| matches!(t, Token::Function(name) if &**name == "var"))
 }
 
+fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
+    let [Token::Ident(word)] = tokens else {
+        return None;
+    };
+    match word.to_ascii_lowercase().as_str() {
+        "inherit" => Some(Wide::Inherit),
+        "initial" => Some(Wide::Initial),
+        "unset" | "revert" | "revert-layer" => Some(Wide::Unset),
+        _ => None,
+    }
+}
+
+fn longhands(shorthand: &str) -> Vec<Property> {
+    match shorthand {
+        "font" => vec![
+            Property::FontStyle,
+            Property::FontWeight,
+            Property::LineHeight,
+            Property::FontSize,
+            Property::FontFamily,
+        ],
+        "flex-flow" => ["flex-direction", "flex-wrap"]
+            .into_iter()
+            .filter_map(Property::named)
+            .collect(),
+        "columns" => ["column-width", "column-count"]
+            .into_iter()
+            .filter_map(Property::named)
+            .collect(),
+        name => {
+            let expanded = expand(name, &[word("none")]).unwrap_or_default();
+            expanded.into_iter().map(|(property, _)| property).collect()
+        }
+    }
+}
+
 pub fn parse_declaration(name: &str, tokens: &[Token], out: &mut Vec<Declaration>) {
     let Some(target) = target_of(name) else {
         return;
@@ -226,16 +262,8 @@ pub fn parse_declaration(name: &str, tokens: &[Token], out: &mut Vec<Declaration
             important,
         });
     };
-    if let [Token::Ident(word)] = tokens {
-        let wide = match word.to_ascii_lowercase().as_str() {
-            "inherit" => Some(Wide::Inherit),
-            "initial" => Some(Wide::Initial),
-            "unset" | "revert" | "revert-layer" => Some(Wide::Unset),
-            _ => None,
-        };
-        if let Some(wide) = wide {
-            return push(target, Given::Wide(wide));
-        }
+    if let Some(wide) = wide_keyword(tokens) {
+        return push(target, Given::Wide(wide));
     }
     if matches!(target, Target::Custom(_)) || has_variables(tokens) {
         return push(target, Given::Tokens(tokens.into()));
@@ -829,10 +857,7 @@ impl Declaration {
                 }
                 parsed.iter().for_each(|d| d.touch(style, out));
             }
-            (Target::Shorthand(name), _) => {
-                let parts = expand(name, &[word("none")]).unwrap_or_default();
-                parts.into_iter().for_each(|(p, _)| add(p));
-            }
+            (Target::Shorthand(name), _) => longhands(name).into_iter().for_each(add),
             (Target::Custom(_), _) => {}
         }
     }
@@ -852,8 +877,7 @@ impl Declaration {
             }
             (Target::Longhand(property), Given::Wide(wide)) => apply_wide(*property, *wide, style, parent),
             (Target::Shorthand(name), Given::Wide(wide)) => {
-                let blank = [word("none")];
-                for (property, _) in expand(name, &blank).unwrap_or_default() {
+                for property in longhands(name) {
                     apply_wide(property, *wide, style, parent);
                 }
             }
@@ -864,14 +888,7 @@ impl Declaration {
                 let mut parsed = Vec::new();
                 match target {
                     Target::Longhand(property) => {
-                        if let [Token::Ident(word)] = trimmed(&tokens)
-                            && matches!(&**word, "inherit" | "initial" | "unset")
-                        {
-                            let wide = if &**word == "initial" {
-                                Wide::Initial
-                            } else {
-                                Wide::Unset
-                            };
+                        if let Some(wide) = wide_keyword(trimmed(&tokens)) {
                             return apply_wide(*property, wide, style, parent);
                         }
                         if let Some(values) = parse_values(&tokens) {
@@ -1482,6 +1499,9 @@ fn families(values: &[CssValue]) -> Rc<[Atom]> {
     names.collect()
 }
 
+const MONOSPACE_SIZE: &str = "-hx-monospace";
+const MONOSPACE_SCALE: f32 = 13.0 / 16.0;
+
 fn is_mono(values: &[CssValue]) -> bool {
     let first = values.iter().find_map(|v| {
         let name = match v {
@@ -1673,6 +1693,10 @@ pub fn apply_values(
         Property::MaskPositionX => edit(&mut style.mask).x = each(values, |v| background_offset(v, c))?,
         Property::MaskPositionY => edit(&mut style.mask).y = each(values, |v| background_offset(v, c))?,
         Property::MaskRepeat => edit(&mut style.mask).repeat = each(values, background_repeat)?,
+        Property::FontSize if keyword == MONOSPACE_SIZE => {
+            let shrinks = style.only_monospace && !parent.only_monospace;
+            style.font_size = parent.font_size * if shrinks { MONOSPACE_SCALE } else { 1.0 };
+        }
         Property::FontSize => style.font_size = font_size(first, parent.font_size, c)?,
         Property::FontWeight => {
             style.font_weight = match keyword {
@@ -1692,6 +1716,7 @@ pub fn apply_values(
         }
         Property::FontFamily => {
             style.mono = is_mono(values);
+            style.only_monospace = matches!(values, [CssValue::Keyword(k)] if k.eq_ignore_ascii_case("monospace"));
             style.families = families(values);
         }
         Property::FontStretch => {

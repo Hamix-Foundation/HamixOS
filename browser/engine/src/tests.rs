@@ -798,3 +798,23 @@ fn the_features_sites_probe_for_answer() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page is shown");
 }
+
+#[test]
+fn a_shorthand_can_take_its_value_from_the_parent() {
+    let html = "<style>body{margin:0}div{font-size:40px}#a{font:inherit}#b{font:var(--none,inherit)}#c{width:var(--none,inherit)}\
+        #outer{width:300px}button{padding:0;border:0;display:block;height:1em}</style>\
+        <div><button id=a></button><button id=b></button></div><div id=outer><div id=c></div></div>";
+    let page = page(html);
+    assert_eq!(by_id(&page, "a").height, 40.0);
+    assert_eq!(by_id(&page, "b").height, 40.0);
+    assert_eq!(by_id(&page, "c").width, 300.0);
+}
+
+#[test]
+fn code_shrinks_only_in_the_plain_monospace_family() {
+    let html = "<style>body{margin:0;font-size:32px}code{display:block;height:1em}#b{font-family:'Some Mono',monospace}</style>\
+        <code id=a></code><code id=b></code>";
+    let page = page(html);
+    assert_eq!(by_id(&page, "a").height, 26.0);
+    assert_eq!(by_id(&page, "b").height, 32.0);
+}

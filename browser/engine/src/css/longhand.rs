@@ -582,6 +582,7 @@ impl Property {
             Self::FontStyle => to.italic = from.italic,
             Self::FontFamily => {
                 to.mono = from.mono;
+                to.only_monospace = from.only_monospace;
                 to.families.clone_from(&from.families);
             }
             Self::LineHeight => to.line_height = from.line_height,

@@ -25,7 +25,7 @@ h6 { font-size: 0.67em; margin-block: 2.33em }
 h1, h2, h3, h4, h5, h6, b, strong, th, dt b { font-weight: bold }
 i, em, cite, var, dfn, address { font-style: italic }
 code, kbd, samp, tt, pre, listing, xmp { font-family: monospace }
-code, kbd, samp, tt, pre { font-size: 0.8125em }
+code, kbd, samp, tt, pre { font-size: -hx-monospace }
 pre, listing, xmp { white-space: pre }
 pre code, pre samp, pre kbd { font-size: 1em }
 small { font-size: smaller }
