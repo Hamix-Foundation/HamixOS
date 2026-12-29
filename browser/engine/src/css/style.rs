@@ -760,9 +760,14 @@ impl Style {
             accent: other.accent,
             blur: other.blur,
             pointer: other.pointer,
+            inert: other.inert,
+            z_index: other.z_index,
+            transform: other.transform.clone(),
+            motion: other.motion.clone(),
+            drawing: other.drawing.clone(),
             ..self.clone()
         };
-        repainted == *other
+        self.is_transformed() == other.is_transformed() && repainted == *other
     }
 
     pub fn initial() -> Self {
