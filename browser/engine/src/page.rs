@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use hxweb_image::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
-use hxweb_wire::{Allowed, Destination, Drawn, Failure, Hardware, PickedFile, Referrer, Reply, Request, Response, Url};
+use hxweb_wire::{
+    Allowed, Destination, Drawn, Failure, Hardware, OPAQUE_PAGE, PickedFile, Referrer, Reply, Request, Response, Url,
+};
 
 use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls::{self, ControlKind};
@@ -335,6 +337,13 @@ impl Page {
         Some(page)
     }
 
+    fn asker(&self) -> String {
+        match self.home.is_opaque {
+            true => OPAQUE_PAGE.into(),
+            false => self.url.to_string(),
+        }
+    }
+
     fn ask(&mut self, destination: Destination, url: &str, wanted: Wanted) {
         let id = next_number();
         self.total += 1;
@@ -357,7 +366,10 @@ impl Page {
 
     pub fn ask_data(&mut self, url: &str, asked: Asked) -> u32 {
         let id = next_number();
-        let mut request = Request::get(id, Destination::Data, url.into(), Some(self.url.to_string()));
+        let mut request = Request::get(id, Destination::Data, url.into(), Some(self.asker()));
+        if self.home.is_opaque {
+            request.referrer = Referrer::NoReferrer;
+        }
         request.method = asked.method;
         request.headers = asked.headers;
         request.body = asked.body;
@@ -371,12 +383,8 @@ impl Page {
     pub fn ask_module(&mut self, url: &str) -> u32 {
         let id = next_number();
         self.wanted.insert(id, Wanted::Data);
-        self.queue.push(Request::get(
-            id,
-            Destination::Script,
-            url.into(),
-            Some(self.url.to_string()),
-        ));
+        self.queue
+            .push(Request::get(id, Destination::Script, url.into(), Some(self.asker())));
         id
     }
 

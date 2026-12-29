@@ -1552,3 +1552,20 @@ fn an_svg_tells_where_its_points_are_on_the_screen() {
     );
     assert_eq!(log, ["2 20 10", "10 10"]);
 }
+
+#[test]
+fn a_sandboxed_document_asks_as_no_one() {
+    let mut tab = opened(
+        "<iframe sandbox='allow-scripts' srcdoc=\"<script>fetch('https://example.com/secret')</script>\"></iframe>",
+    );
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        tab.advance(Instant::now() + Duration::from_millis(100));
+        asked.extend(tab.take_requests());
+    }
+    let request = asked
+        .iter()
+        .find(|r| r.url.ends_with("/secret"))
+        .expect("the fetch of the frame");
+    assert_eq!(request.page.as_deref(), Some(hxweb_wire::OPAQUE_PAGE));
+}

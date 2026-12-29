@@ -22,6 +22,9 @@ pub struct Origin {
     pub port: u16,
 }
 
+pub const OPAQUE_PAGE: &str = "https://null.invalid/";
+const OPAQUE_HOST: &str = "null.invalid";
+
 fn default_port(scheme: &str) -> Option<u16> {
     match scheme {
         "http" => Some(80),
@@ -374,6 +377,9 @@ impl fmt::Display for Url {
 
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host == OPAQUE_HOST {
+            return f.write_str("null");
+        }
         write!(f, "{}://{}", self.scheme, self.host)?;
         match default_port(&self.scheme) == Some(self.port) {
             true => Ok(()),
