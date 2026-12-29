@@ -6,6 +6,8 @@ mod pipes;
 mod player;
 #[path = "../src/roles.rs"]
 mod roles;
+#[path = "../src/training.rs"]
+mod training;
 
 use std::fs::File;
 use std::io::Write;
