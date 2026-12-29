@@ -5,8 +5,8 @@ use hxweb_scene::{Blend, Fill, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shad
 
 use crate::controls::{self, ControlKind};
 use crate::css::{
-    BackgroundSize, Backing, Extent, Gradient, GradientForm, Image, LineStyle, ObjectFit, Overflow, Position, Reach,
-    Repeat, Rgba, Shadow, Size, Style, Visibility, transform_matrix,
+    BackgroundSize, Backing, Extent, Gradient, GradientForm, Image, LineStyle, ObjectFit, Overflow, PaintBox, Position,
+    Reach, Repeat, Rgba, Shadow, Size, Style, Visibility, transform_matrix,
 };
 use crate::dom::{Document, NodeId};
 use crate::layout::{
@@ -793,9 +793,10 @@ impl<'a> Canvas<'a> {
         }
         let is_surfaced = picture_mask.is_none() && !style.background.clips_text;
         if is_surfaced && !style.background_color.is_clear() && self.canvas_source != Some(id) {
+            let (painted, corners) = Self::boxed(style, style.background.color_clip(), area, round);
             self.push(Item::Box {
-                area: rect,
-                corners: round,
+                area: snapped(&painted),
+                corners,
                 fill: Fill::Solid(color(style.background_color)),
             });
         }
@@ -935,6 +936,38 @@ impl<'a> Canvas<'a> {
             width: (area.width - left - right).max(0.0),
             height: (area.height - top - bottom).max(0.0),
         }
+    }
+
+    fn boxed(style: &Style, clip: PaintBox, area: &Bounds, round: Radii) -> (Bounds, Radii) {
+        if clip == PaintBox::Border {
+            return (*area, round);
+        }
+        let [top, right, bottom, left] = style.border_widths();
+        let less = |radius: u32, a: f32, b: f32| radius.saturating_sub(a.max(b).round() as u32);
+        let round = Radii {
+            top_left: less(round.top_left, top, left),
+            top_right: less(round.top_right, top, right),
+            bottom_right: less(round.bottom_right, bottom, right),
+            bottom_left: less(round.bottom_left, bottom, left),
+        };
+        let inner = Self::padding_area(style, area);
+        if clip == PaintBox::Padding {
+            return (inner, round);
+        }
+        let padding = [
+            style.padding_top,
+            style.padding_right,
+            style.padding_bottom,
+            style.padding_left,
+        ];
+        let [top, right, bottom, left] = padding.map(|p| p.px);
+        let content = Bounds {
+            x: inner.x + left,
+            y: inner.y + top,
+            width: (inner.width - left - right).max(0.0),
+            height: (inner.height - top - bottom).max(0.0),
+        };
+        (content, Radii::default())
     }
 
     fn mask(&mut self, style: &Style, url: &Rc<str>, area: &Bounds) {
@@ -1131,7 +1164,9 @@ impl<'a> Canvas<'a> {
     }
 
     fn background(&mut self, style: &Style, backing: &Backing, area: &Bounds, round: Radii) {
-        let inner = Self::padding_area(style, area);
+        let (inner, _) = Self::boxed(style, backing.origin, area, round);
+        let (painted, round) = Self::boxed(style, backing.clip, area, round);
+        let area = &painted;
         let url = match backing.image {
             Image::Url(url) => self.resources.resolve(url),
             Image::Gradient(gradient) => {

@@ -139,6 +139,7 @@ pub enum Property {
     OutlineColor,
     OutlineOffset,
     BackgroundClip,
+    BackgroundOrigin,
     MaskRepeat,
     Translate,
     Rotate,
@@ -310,6 +311,7 @@ impl Property {
             "outline-color" => Self::OutlineColor,
             "outline-offset" => Self::OutlineOffset,
             "background-clip" => Self::BackgroundClip,
+            "background-origin" => Self::BackgroundOrigin,
             "mask-repeat" => Self::MaskRepeat,
             "translate" => Self::Translate,
             "rotate" => Self::Rotate,
@@ -482,6 +484,7 @@ impl Property {
             Self::OutlineColor => "outline-color",
             Self::OutlineOffset => "outline-offset",
             Self::BackgroundClip => "background-clip",
+            Self::BackgroundOrigin => "background-origin",
             Self::MaskRepeat => "mask-repeat",
             Self::Translate => "translate",
             Self::Rotate => "rotate",
@@ -664,7 +667,12 @@ impl Property {
             Self::OutlineStyle => to.outline.style = from.outline.style,
             Self::OutlineColor => to.outline.color = from.outline.color,
             Self::OutlineOffset => to.outline.offset = from.outline.offset,
-            Self::BackgroundClip => edit(&mut to.background).clips_text = from.background.clips_text,
+            Self::BackgroundOrigin => edit(&mut to.background).origins.clone_from(&from.background.origins),
+            Self::BackgroundClip => {
+                let background = edit(&mut to.background);
+                background.clips_text = from.background.clips_text;
+                background.clips.clone_from(&from.background.clips);
+            }
             Self::MaskRepeat => edit(&mut to.mask).repeat.clone_from(&from.mask.repeat),
             Self::Translate => edit(&mut to.transform).shift = from.transform.shift,
             Self::Rotate => edit(&mut to.transform).turn = from.transform.turn,

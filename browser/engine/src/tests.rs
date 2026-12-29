@@ -1359,3 +1359,12 @@ fn an_element_that_stops_or_starts_being_empty_is_restyled() {
     let log = scripted(page, &[], Duration::from_millis(300));
     assert!(log.iter().any(|l| l == "3,9 7,0 7,0 3,9"), "{log:#?}");
 }
+
+#[test]
+fn background_layers_keep_their_own_boxes() {
+    let page = "<body><div style='background:linear-gradient(red,red) padding-box, blue border-box'></div><script>\
+        const style = getComputedStyle(document.querySelector('div'));\
+        console.log(CSS.supports('background-origin', 'border-box') + ' ' + style.backgroundColor)</script>";
+    let log = scripted(page, &[], Duration::from_millis(200));
+    assert!(log.iter().any(|l| l == "true rgb(0, 0, 255)"), "{log:#?}");
+}

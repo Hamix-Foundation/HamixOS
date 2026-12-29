@@ -199,7 +199,17 @@ pub struct Backdrop {
     pub y: Vec<Extent>,
     pub size: Vec<BackgroundSize>,
     pub repeat: Vec<Repeat>,
+    pub clips: Vec<PaintBox>,
+    pub origins: Vec<PaintBox>,
     pub clips_text: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintBox {
+    #[default]
+    Border,
+    Padding,
+    Content,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,6 +219,8 @@ pub struct Backing<'a> {
     pub y: Extent,
     pub size: BackgroundSize,
     pub repeat: Repeat,
+    pub clip: PaintBox,
+    pub origin: PaintBox,
 }
 
 impl Backdrop {
@@ -225,7 +237,20 @@ impl Backdrop {
             y: at(&self.y, i),
             size: at(&self.size, i),
             repeat: at(&self.repeat, i),
+            clip: at(&self.clips, i),
+            origin: match self.origins.is_empty() {
+                true => PaintBox::Padding,
+                false => at(&self.origins, i),
+            },
         })
+    }
+
+    pub fn color_clip(&self) -> PaintBox {
+        let lowest = self.images.len().saturating_sub(1);
+        match self.clips.is_empty() {
+            true => PaintBox::default(),
+            false => self.clips[lowest % self.clips.len()],
+        }
     }
 
     pub fn urls(&self) -> impl Iterator<Item = &Rc<str>> {

@@ -396,14 +396,33 @@ fn listed(layers: Vec<Vec<CssValue>>) -> Vec<CssValue> {
     layers.join(&CssValue::Comma)
 }
 
+fn paint_box(keyword: &str) -> Option<PaintBox> {
+    match keyword {
+        "border-box" => Some(PaintBox::Border),
+        "padding-box" => Some(PaintBox::Padding),
+        "content-box" => Some(PaintBox::Content),
+        _ => None,
+    }
+}
+
+fn paint_boxes(values: &[CssValue]) -> Vec<PaintBox> {
+    let layer = |v: &CssValue| match v {
+        CssValue::Keyword(k) => paint_box(k),
+        _ => None,
+    };
+    values.iter().filter_map(layer).collect()
+}
+
 fn background(values: &[CssValue], mask: bool) -> Option<Expanded> {
     let mut color = CssValue::Color(Rgba::CLEAR);
-    let mut clip = word("border-box");
+    let (mut clips, mut origins) = (Vec::new(), Vec::new());
     let mut parts: [Vec<Vec<CssValue>>; 5] = Default::default();
     for layer in values.split(|v| *v == CssValue::Comma) {
         let (mut position, mut size, mut repeat) = (Vec::new(), Vec::new(), Vec::new());
         let mut image = word("none");
         let mut after_slash = false;
+        let mut boxes = Vec::new();
+        let mut clips_text = false;
         for value in layer {
             match value {
                 CssValue::Slash => after_slash = true,
@@ -412,13 +431,20 @@ fn background(values: &[CssValue], mask: bool) -> Option<Expanded> {
                 CssValue::Keyword(k) if after_slash && matches!(k.as_str(), "auto" | "cover" | "contain") => {
                     size.push(value.clone());
                 }
-                CssValue::Keyword(k) if *k == "text" => clip = value.clone(),
+                CssValue::Keyword(k) if *k == "text" => clips_text = true,
+                CssValue::Keyword(k) if paint_box(k).is_some() => boxes.push(value.clone()),
                 value if after_slash && is_position(value) && size.len() < 2 => size.push(value.clone()),
                 value if is_position(value) => position.push(value.clone()),
                 value if !mask && is_color(value) => color = value.clone(),
                 _ => {}
             }
         }
+        let clip = match clips_text {
+            true => word("text"),
+            false => boxes.last().cloned().unwrap_or_else(|| word("border-box")),
+        };
+        clips.push(vec![clip]);
+        origins.push(vec![boxes.first().cloned().unwrap_or_else(|| word("padding-box"))]);
         let [x, y] = position_pair(&position)?;
         let or = |list: Vec<CssValue>, default: &str| if list.is_empty() { vec![word(default)] } else { list };
         let layer = [vec![image], x, y, or(size, "auto"), or(repeat, "repeat")];
@@ -440,7 +466,8 @@ fn background(values: &[CssValue], mask: bool) -> Option<Expanded> {
             (Property::BackgroundPositionY, y),
             (Property::BackgroundSize, size),
             (Property::BackgroundRepeat, repeat),
-            (Property::BackgroundClip, vec![clip]),
+            (Property::BackgroundClip, listed(clips)),
+            (Property::BackgroundOrigin, listed(origins)),
         ],
     })
 }
@@ -1713,9 +1740,18 @@ pub fn apply_values(
         }
         Property::BackgroundSize => edit(&mut style.background).size = each(values, |v| background_size(v, c))?,
         Property::BackgroundRepeat => edit(&mut style.background).repeat = each(values, background_repeat)?,
+        Property::BackgroundOrigin => {
+            let origins = paint_boxes(values);
+            if style.background.origins != origins {
+                edit(&mut style.background).origins = origins;
+            }
+        }
         Property::BackgroundClip => {
-            if style.background.clips_text != (keyword == "text") {
-                edit(&mut style.background).clips_text = keyword == "text";
+            let is_text = values.iter().any(|v| matches!(v, CssValue::Keyword(k) if *k == "text"));
+            let clips = paint_boxes(values);
+            if style.background.clips_text != is_text || style.background.clips != clips {
+                let background = edit(&mut style.background);
+                (background.clips_text, background.clips) = (is_text, clips);
             }
         }
         Property::MaskImage => {
