@@ -11,7 +11,7 @@ const PHASES: f32 = 4.0;
 const SIZE_STEPS: f32 = 8.0;
 const SLANT: f32 = 0.2;
 const MAX_CACHED: usize = 8192;
-const ASCII: usize = 128;
+const TABLED: usize = 0x530;
 
 struct Slanted<'a> {
     path: &'a mut Path,
@@ -47,32 +47,36 @@ type Masks = RefCell<BTreeMap<GlyphKey, Option<Mask>>>;
 
 pub struct Typeface<'a> {
     outlines: TrueType<'a>,
-    ascii: [(u16, u16); ASCII],
+    tabled: [(u16, u16); TABLED],
     masks: Masks,
 }
 
 impl<'a> Typeface<'a> {
     pub fn parse(bytes: &'a [u8]) -> Option<Self> {
         let outlines = TrueType::parse(bytes).ok()?;
-        let ascii = core::array::from_fn(|i| {
-            let glyph = outlines.glyph_index(i as u8 as char).unwrap_or(0);
-            (glyph, outlines.advance(glyph))
+        let tabled = core::array::from_fn(|i| {
+            let c = char::from_u32(i as u32).unwrap_or_default();
+            Self::looked_up(&outlines, c)
         });
         Some(Self {
             outlines,
-            ascii,
+            tabled,
             masks: RefCell::new(BTreeMap::new()),
         })
     }
 
+    fn looked_up(outlines: &TrueType, c: char) -> (u16, u16) {
+        match outlines.glyph_index(c) {
+            Some(glyph) if glyph != 0 => (glyph, outlines.advance(glyph)),
+            _ if is_private(c) => (0, 0),
+            _ => (0, outlines.advance(0)),
+        }
+    }
+
     fn glyph(&self, c: char) -> (u16, u16) {
-        match self.ascii.get(c as usize) {
+        match self.tabled.get(c as usize) {
             Some(known) => *known,
-            None => match self.outlines.glyph_index(c) {
-                Some(glyph) if glyph != 0 => (glyph, self.outlines.advance(glyph)),
-                _ if is_private(c) => (0, 0),
-                _ => (0, self.outlines.advance(0)),
-            },
+            None => Self::looked_up(&self.outlines, c),
         }
     }
 
@@ -81,7 +85,10 @@ impl<'a> Typeface<'a> {
     }
 
     pub fn has(&self, c: char) -> bool {
-        self.outlines.glyph_index(c).is_some_and(|g| g != 0)
+        match self.tabled.get(c as usize) {
+            Some(known) => known.0 != 0,
+            None => self.outlines.glyph_index(c).is_some_and(|g| g != 0),
+        }
     }
 
     pub fn advance(&self, c: char, size: f32) -> f32 {
@@ -295,6 +302,11 @@ impl<'a> Typefaces<'a> {
     }
 
     pub fn width(&self, style: FontStyle, size: f32, spacing: f32, text: &str) -> f32 {
+        if text.is_ascii() {
+            let face = self.face(style);
+            let units: u32 = text.chars().map(|c| u32::from(face.glyph(c).1)).sum();
+            return units as f32 * face.scale(size) + spacing * text.len() as f32;
+        }
         text.chars().map(|c| self.advance(style, c, size) + spacing).sum()
     }
 
