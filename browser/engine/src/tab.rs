@@ -73,6 +73,7 @@ pub struct Tab {
     pub(crate) held: Option<u32>,
     pub(crate) typing_in: Option<u32>,
     used: Option<Instant>,
+    popup_for: Option<Instant>,
     pub(crate) fonts: &'static Typefaces<'static>,
     pub(crate) medium: Medium,
     pub(crate) page: Option<Page>,
@@ -160,6 +161,7 @@ impl Tab {
             held: None,
             typing_in: None,
             used: None,
+            popup_for: None,
             fonts,
             medium: Medium {
                 width: 1024.0,
@@ -394,7 +396,8 @@ impl Tab {
             Effect::Activate(node) => self.perform(node, Modifiers::default()),
             Effect::Work(job) => self.start_worker(job),
             Effect::Unwork(window) => self.stop_worker(window),
-            Effect::OpenTab(url) if self.is_used() && self.role.has_popups => {
+            Effect::OpenTab(url) if self.is_used() && self.role.has_popups && self.popup_for != self.used => {
+                self.popup_for = self.used;
                 self.reports.push(Report::OpenTab(url.to_string()));
             }
             Effect::OpenTab(_) => {}

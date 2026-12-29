@@ -1600,3 +1600,16 @@ fn custom_properties_are_inherited_overridden_and_dropped() {
     assert_eq!(value("c", "--own"), "1px");
     assert_eq!(value("c", "--v2"), "3px");
 }
+
+#[test]
+fn one_click_opens_one_tab_however_often_a_script_asks() {
+    let mut tab = opened("<button id=b onclick=\"open('/a'); open('/b'); setTimeout(() => open('/c'))\">go</button>");
+    click(&mut tab, "b");
+    tab.advance(Instant::now() + Duration::from_millis(100));
+    let opened = tab
+        .take_reports()
+        .into_iter()
+        .filter(|r| matches!(r, Report::OpenTab(_)))
+        .count();
+    assert_eq!(opened, 1);
+}
