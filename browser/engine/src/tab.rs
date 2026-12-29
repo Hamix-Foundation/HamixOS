@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use hxweb_js::Value;
@@ -61,6 +63,7 @@ pub struct Role {
 }
 
 pub struct Tab {
+    is_answering: bool,
     pub(crate) role: Role,
     pub(crate) home: Home,
     pub(crate) embeds: Vec<Embed>,
@@ -142,6 +145,7 @@ fn searchable(mut url: Url) -> Url {
 impl Tab {
     pub fn new(fonts: &'static Typefaces<'static>, now: Instant) -> Self {
         Self {
+            is_answering: false,
             role: Role {
                 has_scripts: true,
                 has_popups: true,
@@ -290,6 +294,9 @@ impl Tab {
     }
 
     fn step(&mut self, now: Instant) {
+        if std::mem::take(&mut self.is_answering) && self.work != Work::Nothing {
+            return self.present(now);
+        }
         if self.refresh.as_ref().is_some_and(|r| r.0 <= now)
             && let Some((_, url)) = self.refresh.take()
         {
@@ -761,9 +768,15 @@ impl Tab {
         }
     }
 
+    pub fn heed(&mut self, urgent: Arc<AtomicBool>) {
+        self.home.urgent = urgent;
+    }
+
     pub fn command(&mut self, command: Command) {
+        let is_input = command.is_input();
         self.act(command);
         self.deliver();
+        self.is_answering |= is_input && self.work != Work::Nothing;
     }
 
     pub(crate) fn act(&mut self, command: Command) {

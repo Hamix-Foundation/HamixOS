@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hxweb_scene::Typefaces;
@@ -1435,4 +1437,34 @@ fn a_snapping_box_rests_on_its_items() {
             seen.push(box.scrollTop) } console.log(seen.join()) }, 50)</script>";
     let log = scripted(page, &[], Duration::from_millis(300));
     assert!(log.iter().any(|l| l == "100,100,200,0"), "{log:#?}");
+}
+
+#[test]
+fn a_click_is_shown_before_the_queued_scripts_run() {
+    let page = "<body><button id=go onclick=\"this.textContent = 'done'\">go</button><p id=count>0</p><script>\
+        for (let i = 0; i < 3; i++) setTimeout(() => document.getElementById('count').textContent++, 20000)</script>";
+    let urgent = Arc::new(AtomicBool::new(false));
+    let mut tab = Tab::new(fonts(), Instant::now());
+    tab.heed(urgent.clone());
+    tab.command(Command::Open {
+        url: "https://example.com/start".into(),
+        fresh: false,
+    });
+    let request = tab.take_requests().remove(0);
+    answer(&mut tab, &request, page);
+    click(&mut tab, "go");
+    urgent.store(true, Ordering::Relaxed);
+    let counted = |tab: &Tab| {
+        let page = tab.page().expect("page");
+        let node = page.document.find(crate::dom::ROOT, "p").expect("p");
+        page.document.text_content(node)
+    };
+    let later = Instant::now() + Duration::from_secs(60);
+    let seen: Vec<String> = (0..3)
+        .map(|_| {
+            tab.advance(later);
+            counted(&tab)
+        })
+        .collect();
+    assert_eq!(seen, ["1", "2", "3"]);
 }

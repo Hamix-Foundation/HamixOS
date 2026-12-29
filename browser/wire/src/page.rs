@@ -277,6 +277,14 @@ fn read_modifiers(r: &mut Reader) -> Option<Modifiers> {
 }
 
 impl Command {
+    pub const fn is_input(&self) -> bool {
+        match self {
+            Self::Key { .. } | Self::Insert(_) | Self::Wheel { .. } => true,
+            Self::Pointer { action, .. } => !matches!(action, Pointer::Move | Pointer::Leave),
+            _ => false,
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {

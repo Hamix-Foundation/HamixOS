@@ -2,6 +2,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -120,6 +122,7 @@ pub struct Home {
     pub paints: Rc<Cell<bool>>,
     pub is_hidden: Rc<Cell<bool>>,
     pub used: Rc<Cell<bool>>,
+    pub urgent: Arc<AtomicBool>,
     pub allowed: Rc<Cell<Allowed>>,
 }
 
@@ -141,6 +144,7 @@ impl Home {
             paints: Rc::default(),
             is_hidden: Rc::default(),
             used: Rc::default(),
+            urgent: Arc::default(),
             allowed: Rc::default(),
         }
     }

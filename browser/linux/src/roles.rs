@@ -1,6 +1,8 @@
 use std::fs::File;
 use std::io;
 use std::process::{ChildStdin, Command as Program, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -60,9 +62,10 @@ fn flush(tab: &mut Tab, fetcher: &mut ChildStdin) -> io::Result<()> {
         .try_for_each(|report| write_frame(&mut output, &report.encode()))
 }
 
-fn serve(events: &Receiver<Event>, fetcher: &mut ChildStdin) -> io::Result<()> {
+fn serve(events: &Receiver<Event>, fetcher: &mut ChildStdin, urgent: Arc<AtomicBool>) -> io::Result<()> {
     let faces = faces().ok_or(io::ErrorKind::InvalidData)?;
     let mut tab = Tab::new(faces, Instant::now());
+    tab.heed(urgent.clone());
     loop {
         let wait = tab
             .deadline()
@@ -72,6 +75,7 @@ fn serve(events: &Receiver<Event>, fetcher: &mut ChildStdin) -> io::Result<()> {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
+        urgent.store(false, Ordering::Relaxed);
         let mut pending = first.into_iter().chain(events.try_iter()).peekable();
         while let Some(event) = pending.next() {
             match event {
@@ -111,9 +115,16 @@ fn page() -> io::Result<()> {
     hxweb_sandbox::confine(Calls::Page)?;
     let (commands, events) = mpsc::channel();
     let answers = commands.clone();
+    let urgent = Arc::new(AtomicBool::new(false));
+    let pressed = urgent.clone();
     std::thread::Builder::new().spawn(move || {
         let command = |bytes: &[u8]| Command::decode(bytes);
-        read_all(io::stdin(), command, |c| commands.send(Event::Command(c)).is_ok());
+        read_all(io::stdin(), command, |c| {
+            let is_input = c.is_input();
+            let is_sent = commands.send(Event::Command(c)).is_ok();
+            pressed.fetch_or(is_input, Ordering::Relaxed);
+            is_sent
+        });
         std::process::exit(0);
     })?;
     std::thread::Builder::new().spawn(move || {
@@ -122,7 +133,7 @@ fn page() -> io::Result<()> {
         let _ = answers.send(Event::Closed);
     })?;
     let engine = std::thread::Builder::new().stack_size(STACK_SIZE);
-    let engine = engine.spawn(move || serve(&events, &mut requests))?;
+    let engine = engine.spawn(move || serve(&events, &mut requests, urgent))?;
     engine.join().map_err(|_| broken())?
 }
 

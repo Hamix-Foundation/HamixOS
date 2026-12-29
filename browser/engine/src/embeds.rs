@@ -145,6 +145,7 @@ impl Tab {
             inherited: None,
             able: self.home.able.clone(),
             is_hidden: self.home.is_hidden.clone(),
+            urgent: self.home.urgent.clone(),
             paints: self.home.paints.clone(),
             used: self.home.used.clone(),
             allowed: self.home.allowed.clone(),

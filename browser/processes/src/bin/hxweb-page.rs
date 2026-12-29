@@ -2,6 +2,8 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::process::{ChildStdin, Command as Program, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -33,7 +35,7 @@ fn font(path: &str) -> io::Result<&'static [u8]> {
 fn listen(
     source: impl Read + Send + 'static,
     events: Sender<Event>,
-    decode: fn(&[u8]) -> Option<Event>,
+    decode: impl Fn(&[u8]) -> Option<Event> + Send + 'static,
     closed: fn(Sender<Event>),
 ) -> io::Result<()> {
     let listener = move || {
@@ -81,8 +83,14 @@ fn flush(tab: &mut Tab, fetcher: &mut ChildStdin) -> io::Result<()> {
     Ok(())
 }
 
-fn serve(events: &Receiver<Event>, fetcher: &mut ChildStdin, fonts: &'static Typefaces<'static>) -> io::Result<()> {
+fn serve(
+    events: &Receiver<Event>,
+    fetcher: &mut ChildStdin,
+    fonts: &'static Typefaces<'static>,
+    urgent: Arc<AtomicBool>,
+) -> io::Result<()> {
     let mut tab = Tab::new(fonts, Instant::now());
+    tab.heed(urgent.clone());
     loop {
         let wait = tab
             .deadline()
@@ -92,6 +100,7 @@ fn serve(events: &Receiver<Event>, fetcher: &mut ChildStdin, fonts: &'static Typ
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
+        urgent.store(false, Ordering::Relaxed);
         let mut pending = first.into_iter().chain(events.try_iter()).peekable();
         while let Some(event) = pending.next() {
             if is_superseded(&event, pending.peek()) {
@@ -127,7 +136,13 @@ fn run() -> io::Result<()> {
     let replies = child.stdout.take().ok_or_else(broken)?;
     pledge(PROMISES).map_err(|e| io::Error::from_raw_os_error(e.0))?;
     let (sender, events) = mpsc::channel();
-    let command = |bytes: &[u8]| Command::decode(bytes).map(Event::Command);
+    let urgent = Arc::new(AtomicBool::new(false));
+    let pressed = urgent.clone();
+    let command = move |bytes: &[u8]| {
+        let command = Command::decode(bytes)?;
+        pressed.fetch_or(command.is_input(), Ordering::Relaxed);
+        Some(Event::Command(command))
+    };
     let reply = |bytes: &[u8]| Reply::decode(bytes).map(Event::Reply);
     listen(io::stdin(), sender.clone(), command, |_| std::process::exit(0))?;
     listen(replies, sender, reply, |events| {
@@ -135,7 +150,7 @@ fn run() -> io::Result<()> {
     })?;
     let work = move || {
         let fonts = Typefaces::parse(sans, bold, mono).ok_or_else(broken)?;
-        serve(&events, &mut requests, Box::leak(Box::new(fonts)))
+        serve(&events, &mut requests, Box::leak(Box::new(fonts)), urgent)
     };
     let engine = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(work)?;
     engine.join().map_err(|_| broken())?

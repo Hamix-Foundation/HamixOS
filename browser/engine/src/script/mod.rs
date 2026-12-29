@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use hxweb_js::{Host, Obj, Outcome, Value, Vm};
@@ -704,7 +705,12 @@ impl Page {
 
     pub fn run_scripts(&mut self, now: Instant) {
         let until = now + SLICE;
+        let mut done = 0;
         while self.machine.is_some() && Instant::now() < until {
+            if done > 0 && self.home.urgent.load(Ordering::Relaxed) {
+                break;
+            }
+            done += 1;
             let Some(web) = &mut self.web else {
                 return;
             };
