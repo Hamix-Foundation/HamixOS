@@ -5,7 +5,7 @@ use super::media::Medium;
 use super::media::matches as fits;
 use super::parser::{Condition, FaceRule, Keyframe, Stylesheet, parse_inline};
 use super::property::{Declaration, Given, Target, Wide, resolve_variables};
-use super::restyle::{StyleStore, Traces};
+use super::restyle::{Derived, StyleStore, Traces};
 use super::selector::{
     Combinator, ElementState, PseudoElement, Reach, Selector, Simple, matches, matches_host, matches_part,
     matches_slotted,
@@ -738,7 +738,21 @@ impl<'a> Matcher<'a> {
     }
 
     pub fn text_style(&mut self, parent: &Rc<Style>, make: fn(&Style) -> Style) -> Rc<Style> {
-        self.store.text(parent, make)
+        self.store.derived(parent, Derived::Text, || make(parent))
+    }
+
+    pub fn inside(&mut self, parent: &Rc<Style>, display: Display) -> Rc<Style> {
+        self.store.derived(parent, Derived::Inside(display), || Style {
+            display,
+            ..Style::inherit(parent)
+        })
+    }
+
+    pub fn turned(&mut self, style: &Rc<Style>, display: Display) -> Rc<Style> {
+        self.store.derived(style, Derived::Turned(display), || Style {
+            display,
+            ..(**style).clone()
+        })
     }
 
     pub fn pseudo(&mut self, id: NodeId, parent: &Rc<Style>, pseudo: Pseudo) -> Option<Rc<Style>> {

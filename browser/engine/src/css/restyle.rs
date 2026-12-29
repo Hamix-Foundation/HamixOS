@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::cascade::{Cascade, Scopes, Touched};
 use super::property::Declaration;
 use super::selector::{Combinator, ElementState, PseudoElement, Reach, Selector, Simple, fits};
-use super::style::Style;
+use super::style::{Display, Style};
 use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::dom::{Change, Content, Document, Element, NodeId, ROOT};
 
@@ -157,6 +157,13 @@ impl Traces {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Derived {
+    Text,
+    Inside(Display),
+    Turned(Display),
+}
+
 type Key = (
     *const Style,
     Vec<*const Declaration>,
@@ -181,7 +188,7 @@ pub struct StyleStore {
     known: QuickMap<NodeId, Known>,
     pseudos: QuickMap<(NodeId, PseudoElement), KnownPseudo>,
     shared: QuickMap<Key, Known>,
-    texts: QuickMap<*const Style, Known>,
+    derived: QuickMap<(*const Style, Derived), Known>,
     branches: QuickSet<NodeId>,
     singles: QuickSet<NodeId>,
     is_whole: bool,
@@ -202,8 +209,8 @@ impl StyleStore {
         if !is_same || self.shared.len() > MAX_SHARED {
             self.shared.clear();
         }
-        if !is_same || self.texts.len() > MAX_SHARED {
-            self.texts.clear();
+        if !is_same || self.derived.len() > MAX_SHARED {
+            self.derived.clear();
         }
         if !is_same {
             self.known.clear();
@@ -443,10 +450,10 @@ impl StyleStore {
         self.pseudos.insert((node, pseudo), known);
     }
 
-    pub(super) fn text(&mut self, parent: &Rc<Style>, make: fn(&Style) -> Style) -> Rc<Style> {
-        let known = self.texts.entry(Rc::as_ptr(parent)).or_insert_with(|| Known {
-            parent: parent.clone(),
-            style: Rc::new(make(parent)),
+    pub(super) fn derived(&mut self, from: &Rc<Style>, how: Derived, make: impl FnOnce() -> Style) -> Rc<Style> {
+        let known = self.derived.entry((Rc::as_ptr(from), how)).or_insert_with(|| Known {
+            parent: from.clone(),
+            style: Rc::new(make()),
         });
         known.style.clone()
     }

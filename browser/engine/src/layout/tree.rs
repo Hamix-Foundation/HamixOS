@@ -150,11 +150,8 @@ impl Builder<'_, '_> {
     }
 
     fn anonymous(&mut self, parent: &Rc<Style>, display: Display, children: Vec<FrameId>) -> FrameId {
-        let style = Style {
-            display,
-            ..Style::inherit(parent)
-        };
-        let id = self.add(Frame::new(None, Rc::new(style), Kind::Block));
+        let style = self.matcher.inside(parent, display);
+        let id = self.add(Frame::new(None, style, Kind::Block));
         self.adopt(id, children);
         self.normalize(id);
         id
@@ -482,10 +479,7 @@ impl Builder<'_, '_> {
                 dresser.dress(node, heir, &mut self.looks);
             }
             if matches!(style.display, Display::Inline) {
-                style = Rc::new(Style {
-                    display: Display::InlineBlock,
-                    ..(*style).clone()
-                });
+                style = self.matcher.turned(&style, Display::InlineBlock);
             }
             return vec![self.add(Frame::new(Some(node), style, Kind::Replaced(replaced)))];
         }
@@ -497,10 +491,7 @@ impl Builder<'_, '_> {
                 other => other,
             };
             if display != style.display {
-                style = Rc::new(Style {
-                    display,
-                    ..(*style).clone()
-                });
+                style = self.matcher.turned(&style, display);
             }
         }
         let children = match shown {
@@ -509,7 +500,7 @@ impl Builder<'_, '_> {
                     true => self.matcher.pseudo(node, &style, Pseudo::Placeholder),
                     false => None,
                 };
-                let text_style = text_style.unwrap_or_else(|| Rc::new(Style::inherit(&style)));
+                let text_style = text_style.unwrap_or_else(|| self.matcher.inside(&style, Display::Inline));
                 let text = match shown.text.as_str() {
                     "" => "\u{200b}",
                     text => text,
@@ -695,12 +686,10 @@ impl Builder<'_, '_> {
             return self.adopt(id, children);
         }
         if matches!(self.frame(id).kind, Kind::Inline) {
+            let block = self.matcher.turned(&style, Display::Block);
             let frame = self.frame_mut(id);
             frame.kind = Kind::Block;
-            frame.style = Rc::new(Style {
-                display: Display::Block,
-                ..(*style).clone()
-            });
+            frame.style = block;
         }
         let mut out = Vec::new();
         let mut run: Vec<FrameId> = Vec::new();
