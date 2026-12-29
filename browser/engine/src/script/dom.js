@@ -824,8 +824,16 @@
       const isChoice = this instanceof HTMLInputElement && (this.type === "checkbox" || this.type === "radio");
       const before = isChoice && this.checked;
       if (isChoice) this.checked = this.type === "radio" || !before;
-      if (send(this, new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }))) native.activate(this);
-      else if (isChoice) this.checked = before;
+      const allowed = send(this, new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+      if (!isChoice) {
+        if (allowed) native.activate(this);
+      } else if (!allowed) this.checked = before;
+      else if (this.isConnected && this.checked !== before) {
+        for (const event of [new Event("input", { bubbles: true, composed: true }), new Event("change", { bubbles: true })]) {
+          event.isTrusted = true;
+          send(this, event);
+        }
+      }
     }
     get style() { return cached(this, "style", () => new CSSStyleDeclaration(this, false)); }
     set style(value) { this.setAttribute("style", value); }

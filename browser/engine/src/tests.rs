@@ -1504,3 +1504,25 @@ fn a_page_that_changes_its_fragment_while_hearing_of_it_does_not_recurse() {
     );
     assert_eq!(log, ["set #start", "done 3001"]);
 }
+
+#[test]
+fn a_click_from_a_script_toggles_a_box_before_it_returns() {
+    let log = scripted(
+        "<input type=checkbox id=c><input type=radio id=r><script>for (const id of ['c', 'r']) { const box = document.getElementById(id); \
+         box.addEventListener('input', (e) => console.log(id + ' input ' + e.isTrusted)); box.onchange = () => console.log(id + ' change ' + box.checked); \
+         box.click(); console.log(id + ' back'); box.click() }</script>",
+        &[],
+        Duration::from_secs(5),
+    );
+    let expected = [
+        "c input true",
+        "c change true",
+        "c back",
+        "c input true",
+        "c change false",
+        "r input true",
+        "r change true",
+        "r back",
+    ];
+    assert_eq!(log, expected);
+}
