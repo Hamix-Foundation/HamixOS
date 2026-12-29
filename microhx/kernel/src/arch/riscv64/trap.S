@@ -264,6 +264,7 @@ riscv_fpu_restore:
 .global riscv_vector_save
 riscv_vector_save:
     csrr t0, vstart
+    csrw vstart, zero
     csrr t1, vl
     csrr t2, vtype
     csrr t3, vcsr
@@ -288,6 +289,7 @@ riscv_vector_restore:
     csrr t4, vlenb
     slli t4, t4, 3
     addi a1, a0, 32
+    csrw vstart, zero
     vl8r.v v0, (a1)
     add a1, a1, t4
     vl8r.v v8, (a1)
