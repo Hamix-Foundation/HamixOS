@@ -203,10 +203,13 @@ impl<'a> Compiler<'a> {
                 code.truncate(code.len() - 3);
                 code.push(Op::StepLocal(slot, by));
             }
+            let end = code.len() as Target;
+            let places = state.proto.places.iter_mut().rev();
+            places.take_while(|p| p.0 >= end).for_each(|p| p.0 = end - 1);
         } else {
             code.push(op);
         }
-        code.len() - 1
+        state.proto.code.len() - 1
     }
 
     fn here(&mut self) -> Target {
@@ -250,8 +253,8 @@ impl<'a> Compiler<'a> {
     }
 
     fn place(&mut self, at: u32) {
-        let pc = self.here();
-        self.state().proto.places.push((pc, at));
+        let proto = &mut self.state().proto;
+        proto.places.push((proto.code.len() as Target, at));
     }
 
     fn local(&mut self) -> u32 {
