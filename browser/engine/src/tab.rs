@@ -200,12 +200,13 @@ impl Tab {
         if let Some(page) = &mut self.page {
             self.requests.extend(page.take_requests());
         }
-        let is_local = |r: &Request| r.url.starts_with("blob:");
+        let page = self.page.as_ref();
+        let is_local = |r: &Request| r.url.starts_with("blob:") || page.is_some_and(|p| p.forbids(r));
         let (local, rest) = std::mem::take(&mut self.requests).into_iter().partition(is_local);
         self.requests = rest;
         let local: Vec<Request> = local;
         for request in local {
-            if let Some(reply) = self.page.as_ref().map(|p| p.answer_blob(&request)) {
+            if let Some(reply) = self.page.as_ref().map(|p| p.answer_locally(&request)) {
                 self.take_reply(reply);
             }
         }
@@ -1519,6 +1520,9 @@ impl Tab {
         let Some(ready) = submission(&page.document, &page.resources.base, form, submitter) else {
             return;
         };
+        if !page.allows_submission(&ready.url) {
+            return;
+        }
         self.request(ready.url, false, |request| {
             request.method = ready.method.into();
             request.body = ready.body;

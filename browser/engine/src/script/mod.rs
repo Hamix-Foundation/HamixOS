@@ -276,6 +276,9 @@ impl Page {
                 policy.add(text);
             }
         }
+        if !policy.allows_base(&self.resources.base, &self.url) {
+            self.resources.base = self.url.clone();
+        }
         self.web = Some(Box::new(Web::new(policy)));
         let mut machine = Box::new(Vm::new(self));
         machine.limit(SCRIPT_TIME);

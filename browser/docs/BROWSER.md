@@ -129,7 +129,9 @@ cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий �
   Public Suffix List.
 - Сторінка з інтернету не може звертатися до адрес локальної мережі.
 - Дані іншого сайту скрипт отримує лише з дозволу `Access-Control-Allow-Origin`.
-- Діє `Content-Security-Policy` для скриптів і запитів: `nonce`, хеші, `strict-dynamic`, заборона `eval`.
+- Діє `Content-Security-Policy` для скриптів і запитів: `nonce`, хеші, `strict-dynamic`, заборона `eval`; також
+  `img-src`, `font-src`, `frame-src`, `media-src`, `frame-ancestors`, `form-action` і `base-uri`. `style-src` і
+  `object-src` ще не застосовуються.
 - Скрипт або стиль з атрибутом `integrity`, чий вміст не збігається з хешем, не виконується; з
   `X-Content-Type-Options: nosniff` приймається лише правильний `Content-Type`.
 - `Referrer-Policy` (заголовок і `<meta name=referrer>`), а також `rel=noreferrer` і `referrerpolicy` посилань.

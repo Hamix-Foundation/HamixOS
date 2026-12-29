@@ -410,7 +410,28 @@ impl Page {
         }
     }
 
-    pub fn answer_blob(&self, request: &Request) -> Reply {
+    pub fn forbids(&self, request: &Request) -> bool {
+        let (Some(web), Some(url)) = (&self.web, Url::parse(&request.url)) else {
+            return false;
+        };
+        match request.destination {
+            Destination::Image => !web.policy.allows_image(&url, &self.url),
+            Destination::Font => !web.policy.allows_font(&url, &self.url),
+            _ => false,
+        }
+    }
+
+    pub fn allows_submission(&self, url: &Url) -> bool {
+        self.web.as_ref().is_none_or(|w| w.policy.allows_form(url, &self.url))
+    }
+
+    pub fn answer_locally(&self, request: &Request) -> Reply {
+        if self.forbids(request) {
+            return Reply {
+                id: request.id,
+                outcome: Err((Failure::Blocked, request.url.clone())),
+            };
+        }
         let address = request.url.split('#').next().unwrap_or("");
         let blobs = self.home.blobs.borrow();
         let outcome = match blobs.get(address) {

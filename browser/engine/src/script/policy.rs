@@ -15,6 +15,10 @@ struct Rules {
     frame: Option<Vec<String>>,
     media: Option<Vec<String>>,
     ancestors: Option<Vec<String>>,
+    image: Option<Vec<String>>,
+    font: Option<Vec<String>>,
+    form: Option<Vec<String>>,
+    base: Option<Vec<String>>,
 }
 
 pub fn to_base64(bytes: &[u8]) -> String {
@@ -103,6 +107,10 @@ impl Policy {
                     "media-src" => &mut rules.media,
                     "child-src" => &mut child,
                     "frame-ancestors" => &mut rules.ancestors,
+                    "img-src" => &mut rules.image,
+                    "font-src" => &mut rules.font,
+                    "form-action" => &mut rules.form,
+                    "base-uri" => &mut rules.base,
                     _ => continue,
                 };
                 if slot.is_none() {
@@ -112,6 +120,8 @@ impl Policy {
             rules.script = rules.script.or(default.clone());
             rules.frame = rules.frame.or(child).or(default.clone());
             rules.media = rules.media.or(default.clone());
+            rules.image = rules.image.or(default.clone());
+            rules.font = rules.font.or(default.clone());
             rules.connect = rules.connect.or(default);
             self.lists.push(rules);
         }
@@ -141,14 +151,36 @@ impl Policy {
         lists.into_iter().all(|list| has(list, "'unsafe-eval'"))
     }
 
+    fn allows_by(&self, pick: fn(&Rules) -> Option<&Vec<String>>, url: &Url, own: &Url) -> bool {
+        self.lists.iter().filter_map(pick).all(|list| allows(list, url, own))
+    }
+
     pub fn allows_frame(&self, url: &Url, own: &Url) -> bool {
-        let lists = self.lists.iter().filter_map(|r| r.frame.as_ref());
-        lists.into_iter().all(|list| allows(list, url, own))
+        self.allows_by(|r| r.frame.as_ref(), url, own)
     }
 
     pub fn allows_media(&self, url: &Url, own: &Url) -> bool {
-        let lists = self.lists.iter().filter_map(|r| r.media.as_ref());
-        lists.into_iter().all(|list| allows(list, url, own))
+        self.allows_by(|r| r.media.as_ref(), url, own)
+    }
+
+    pub fn allows_image(&self, url: &Url, own: &Url) -> bool {
+        self.allows_by(|r| r.image.as_ref(), url, own)
+    }
+
+    pub fn allows_font(&self, url: &Url, own: &Url) -> bool {
+        self.allows_by(|r| r.font.as_ref(), url, own)
+    }
+
+    pub fn allows_form(&self, url: &Url, own: &Url) -> bool {
+        self.allows_by(|r| r.form.as_ref(), url, own)
+    }
+
+    pub fn allows_base(&self, url: &Url, own: &Url) -> bool {
+        self.allows_by(|r| r.base.as_ref(), url, own)
+    }
+
+    pub fn allows_connection(&self, url: &Url, own: &Url) -> bool {
+        self.allows_by(|r| r.connect.as_ref(), url, own)
     }
 
     pub fn allows_ancestors(&self, ancestors: &[Url], own: &Url) -> bool {
@@ -160,13 +192,6 @@ impl Policy {
 
     pub fn has_ancestor_rule(&self) -> bool {
         self.lists.iter().any(|r| r.ancestors.is_some())
-    }
-
-    pub fn allows_connection(&self, url: &Url, own: &Url) -> bool {
-        self.lists
-            .iter()
-            .filter_map(|r| r.connect.as_ref())
-            .all(|list| allows(list, url, own))
     }
 }
 
@@ -261,6 +286,11 @@ mod tests {
         assert!(!strict.allows_eval() && !strict.allows_connection(&url("https://a.example/"), &own));
         let hashed = policy("script-src 'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='");
         assert!(hashed.allows_inline("alert(1)", None) && !hashed.allows_inline("alert(2)", None));
+        let shut = policy("default-src 'self'; form-action 'none'; base-uri 'self'; img-src data:");
+        let (near, far) = (url("https://a.example/x"), url("https://evil.example/x"));
+        assert!(!shut.allows_form(&near, &own) && shut.allows_base(&near, &own) && !shut.allows_base(&far, &own));
+        assert!(!shut.allows_image(&near, &own) && shut.allows_font(&near, &own) && !shut.allows_font(&far, &own));
+        assert!(policy("default-src 'none'").allows_form(&far, &own));
         let open = Policy::default();
         assert!(open.allows_inline("x", None) && open.allows_eval() && open.allows_handlers());
     }
