@@ -282,6 +282,43 @@ impl Cascade {
         }
     }
 
+    pub(super) fn touched_by_state(&self, document: &Document, node: NodeId) -> Touched {
+        let feels = |s: &Simple| matches!(s, Simple::Hover | Simple::Active);
+        let mut touched = Touched::Nothing;
+        for selector in &self.hovering {
+            if let Some(Reach::Slotted(list)) = &selector.reach
+                && list
+                    .iter()
+                    .any(|s| s.uses(&feels) && could_match(document, node, &s.compounds[0].1))
+            {
+                return Touched::Around;
+            }
+            for (at, (_, simples)) in selector.compounds.iter().enumerate() {
+                let is_plain = simples.iter().any(|s| matches!(s, Simple::Hover | Simple::Active));
+                let is_nested = simples.iter().any(|s| match s {
+                    Simple::Is(list) | Simple::Not(list) | Simple::Host(list) | Simple::HostContext(list) => {
+                        list.iter().any(|s| s.uses(&feels))
+                    }
+                    _ => false,
+                });
+                if !(is_plain || is_nested) || !could_match(document, node, simples) {
+                    continue;
+                }
+                let is_beside = selector.compounds[1..=at]
+                    .iter()
+                    .any(|(c, _)| matches!(c, Combinator::Next | Combinator::Later));
+                touched = touched.max(if is_nested || is_beside {
+                    Touched::Around
+                } else if at > 0 || selector.pseudo.is_some() {
+                    Touched::Branch
+                } else {
+                    Touched::Itself
+                });
+            }
+        }
+        touched
+    }
+
     fn reacts_to(&self, document: &Document, before: &ElementState, after: &ElementState) -> bool {
         let chain = |state: &ElementState| -> Vec<NodeId> {
             let nodes = [state.hovered, state.pressed].into_iter().flatten();
@@ -343,6 +380,14 @@ impl Scopes {
             is_new && c.reacts_to(document, before, after)
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Touched {
+    Nothing,
+    Itself,
+    Branch,
+    Around,
 }
 
 fn select<'a>(entries: &'a [Entry], pseudo: Option<Pseudo>, fits: impl Fn(&Selector) -> bool, out: &mut Found<'a>) {

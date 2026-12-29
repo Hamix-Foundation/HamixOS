@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::cascade::{Cascade, Scopes};
+use super::cascade::{Cascade, Scopes, Touched};
 use super::property::Declaration;
 use super::selector::{Combinator, ElementState, PseudoElement, Reach, Selector, Simple, fits};
 use super::style::Style;
@@ -361,22 +361,42 @@ impl StyleStore {
             self.is_whole = true;
             return;
         }
-        let pairs = [
-            (before.hovered, after.hovered),
-            (before.pressed, after.pressed),
-            (before.focused, after.focused),
-            (before.target, after.target),
-        ];
-        for (old, new) in pairs.into_iter().filter(|(old, new)| old != new) {
-            let chain = |node: Option<NodeId>| -> Vec<NodeId> {
-                node.map_or_else(Vec::new, |n| document.flat_ancestors(n).collect())
-            };
+        let chain = |node: Option<NodeId>| -> Vec<NodeId> {
+            node.map_or_else(Vec::new, |n| document.flat_ancestors(n).collect())
+        };
+        for (old, new) in [(before.hovered, after.hovered), (before.pressed, after.pressed)] {
+            if old == new {
+                continue;
+            }
+            let (old, new) = (chain(old), chain(new));
+            for (own, other) in [(&old, &new), (&new, &old)] {
+                for node in own.iter().filter(|n| !other.contains(n)) {
+                    self.mark_touched(document, cascades, *node);
+                }
+            }
+        }
+        for (old, new) in [(before.focused, after.focused), (before.target, after.target)] {
+            if old == new {
+                continue;
+            }
             let (old, new) = (chain(old), chain(new));
             for (own, other) in [(&old, &new), (&new, &old)] {
                 if let Some(top) = own.iter().rev().find(|n| !other.contains(n)) {
                     self.mark_around(document, *top);
                 }
             }
+        }
+    }
+
+    fn mark_touched(&mut self, document: &Document, cascades: &[&Cascade], node: NodeId) {
+        let touched = cascades.iter().map(|c| c.touched_by_state(document, node)).max();
+        match touched.unwrap_or(Touched::Nothing) {
+            Touched::Nothing => {}
+            Touched::Itself => {
+                self.singles.insert(node);
+            }
+            Touched::Branch => self.mark(document, node),
+            Touched::Around => self.mark_around(document, node),
         }
     }
 

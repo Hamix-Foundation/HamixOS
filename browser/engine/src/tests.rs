@@ -7,6 +7,7 @@ use hxweb_wire::{
     Allowed, Command, Key, Modifiers, PickedFile, Pointer, Referrer, Reply, Report, Request, Response, Url,
 };
 
+use crate::css::ElementState;
 use crate::layout::{Bounds, Kind};
 use crate::{Medium, Page, Tab};
 
@@ -397,6 +398,9 @@ const RESTYLE_SHEET: &str = "<style>
     div:has(> .d) { border: 1px solid } .e:has(.f) .b { color: blue } :not(.a) > .c { color: green }
     div:nth-child(2n) { left: 4px } div:empty { top: 5px } [data-k] .a { right: 6px } [hidden] + div { bottom: 7px }
     .b::before { content: 'b' } .f:first-child { font-size: 20px } .d { font-size: 2em }
+    .a:hover { color: lime } .b:hover .c { margin: 4px } .c:hover > .d { padding: 5px } .d:hover + .e { width: 8px }
+    .e:hover ~ div { height: 6px } .f:hover::before { content: 'h' } .b:active::before { content: 'p' }
+    div:not(:hover) > .f { top: 2px } :is(.c:hover + .a) .b { left: 3px } .f:hover { font-size: 30px }
     </style><body><div id=x class=a><div class=b></div></div>";
 const RESTYLE_STEPS: u32 = 400;
 
@@ -443,7 +447,26 @@ fn partial_restyling_equals_a_full_one() {
                     .set_attribute(node, "class", Some(names[random(names.len())])),
             }
         }
+        let shown: Vec<_> = std::iter::once(body).chain(page.document.descendants(body)).collect();
+        let shown: Vec<_> = shown
+            .into_iter()
+            .filter(|n| page.document.element(*n).is_some())
+            .collect();
+        let hovered = (random(5) != 0).then(|| shown[random(shown.len())]);
+        let pressed = hovered.filter(|_| random(3) == 0);
         page.update();
+        let moves = random(4);
+        page.hover_changes(ElementState {
+            hovered,
+            pressed,
+            ..page.state
+        });
+        page.update();
+        for _ in 0..moves {
+            let hovered = Some(shown[random(shown.len())]);
+            page.hover_changes(ElementState { hovered, ..page.state });
+            page.update();
+        }
         let partial = page.looks.styles.clone();
         page.forget_styles();
         assert_eq!(partial.len(), page.looks.styles.len(), "after step {step}");
@@ -453,6 +476,8 @@ fn partial_restyling_equals_a_full_one() {
                 "{node:?} after step {step}"
             );
         }
+        page.hover_changes(ElementState::default());
+        page.update();
     }
 }
 
