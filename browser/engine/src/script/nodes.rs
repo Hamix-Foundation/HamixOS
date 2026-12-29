@@ -161,6 +161,7 @@ fn insert(vm: &mut Machine, page: &mut Page, parent: NodeId, child: NodeId, befo
         _ => vec![child],
     };
     let old = page.document.parent(child);
+    let is_moved = old.is_some() && page.document.is_connected(child);
     if !page.document.insert_before(parent, child, before) {
         return vm.type_error("The new child cannot be inserted here");
     }
@@ -168,9 +169,10 @@ fn insert(vm: &mut Machine, page: &mut Page, parent: NodeId, child: NodeId, befo
         record(page, vm, "childList", old, (&[], &added), "", Value::Null);
     }
     record(page, vm, "childList", parent, (&added, &[]), "", Value::Null);
-    if page.web.as_ref().is_some_and(|w| w.shapes.contains_key("#custom")) {
-        page.notify_custom(vm, &added, true);
+    if is_moved {
+        page.notify_custom(vm, &added, false);
     }
+    page.notify_custom(vm, &added, true);
     slots_changed(vm, page, parent);
     run_inserted(vm, page, &added);
     Ok(())
@@ -194,16 +196,20 @@ fn detach(vm: &mut Machine, page: &mut Page, node: NodeId) {
     let Some(parent) = page.document.parent(node) else {
         return;
     };
+    let was_connected = page.document.is_connected(node);
     page.document.detach(node);
     record(page, vm, "childList", parent, (&[], &[node]), "", Value::Null);
     slots_changed(vm, page, parent);
-    if page.web.as_ref().is_some_and(|w| w.shapes.contains_key("#custom")) {
+    if was_connected {
         page.notify_custom(vm, &[node], false);
     }
 }
 
 impl Page {
     fn notify_custom(&mut self, vm: &mut Machine, nodes: &[NodeId], is_added: bool) {
+        if self.web.as_ref().is_none_or(|w| !w.shapes.contains_key("#custom")) {
+            return;
+        }
         let mut custom = Vec::new();
         for node in nodes {
             let inside = std::iter::once(*node).chain(self.document.composed_descendants(*node));
@@ -249,9 +255,13 @@ pub fn parse_into(vm: &mut Machine, page: &mut Page, context: &str, markup: &str
 
 fn replace_children(vm: &mut Machine, page: &mut Page, node: NodeId, new: Option<NodeId>) -> Outcome<()> {
     let old: Vec<NodeId> = page.document.children(node).collect();
+    let was_connected = page.document.is_connected(node);
     page.document.clear_children(node);
     if !old.is_empty() {
         record(page, vm, "childList", node, (&[], &old), "", Value::Null);
+        if was_connected {
+            page.notify_custom(vm, &old, false);
+        }
     }
     match new {
         Some(new) => insert(vm, page, node, new, None),

@@ -289,6 +289,50 @@ fn scripts_drive_the_document() {
     assert!(log.iter().any(|l| l.starts_with("onerror")));
 }
 
+const MOVING_PAGE: &str = "<body><div id=a></div><div id=b></div><script>\
+    let seen = '';\
+    customElements.define('x-item', class extends HTMLElement {\
+        connectedCallback() { seen += '+'; }\
+        disconnectedCallback() { seen += '-'; }\
+    });\
+    const item = document.createElement('x-item');\
+    a.appendChild(item); b.appendChild(item); b.appendChild(item); item.remove();\
+    const loose = document.createElement('div');\
+    loose.appendChild(item); item.remove();\
+    a.appendChild(item); a.textContent = '';\
+    console.log('seen ' + seen);\
+    </script>";
+
+#[test]
+fn moved_custom_elements_disconnect_before_connecting() {
+    let log = scripted(MOVING_PAGE, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "seen +-+-+-+-"), "{log:#?}");
+}
+
+const NESTING_PAGE: &str = "<body><div id=a></div><script>\
+    let seen = '';\
+    customElements.define('x-item', class extends HTMLElement {\
+        connectedCallback() { seen += '+'; }\
+        disconnectedCallback() { seen += '-'; }\
+    });\
+    customElements.define('x-mover', class extends HTMLElement {\
+        connectedCallback() { this.appendChild(this.querySelector('x-item')); }\
+    });\
+    const item = document.createElement('x-item');\
+    a.appendChild(item); item.remove();\
+    const mover = document.createElement('x-mover');\
+    const holder = document.createElement('div');\
+    holder.appendChild(item); mover.appendChild(holder);\
+    a.appendChild(mover);\
+    console.log('seen ' + seen);\
+    </script>";
+
+#[test]
+fn reactions_of_one_element_run_in_the_order_they_happened() {
+    let log = scripted(NESTING_PAGE, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "seen +-+-+"), "{log:#?}");
+}
+
 const PINNED_PAGE: &str = "<body>\
     <script src=/pinned.js integrity=sha384-HASH></script>\
     <script src=/tampered.js integrity=sha384-HASH onerror=\"console.log('refused')\"></script>\

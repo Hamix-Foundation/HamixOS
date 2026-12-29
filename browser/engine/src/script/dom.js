@@ -871,6 +871,7 @@
   const waiting = new Map();
   const tagOf = new Map();
   const upgraded = Symbol();
+  const reactions = Symbol();
   class HTMLElement extends Element {
     constructor() {
       if (building) {
@@ -4371,16 +4372,29 @@
     for (const element of native.customs(root)) if (registry.has(element.localName)) upgrade(element, registry.get(element.localName));
     return root;
   };
-  const connect = (element, isAdded) => {
-    const type = registry.get(element.localName);
-    if (!type || (isAdded && !element.isConnected)) return;
-    if (isAdded) upgrade(element, type);
+  const react = (element, isAdded) => {
+    if (isAdded && !element[upgraded]) {
+      if (!element.isConnected) return;
+      upgrade(element, registry.get(element.localName));
+    }
     const callback = isAdded ? element.connectedCallback : element.disconnectedCallback;
-    if (!callback || (!isAdded && !element[upgraded])) return;
+    if (!callback || !element[upgraded]) return;
     try {
       callback.call(element);
     } catch (error) {
       failed(error);
+    }
+  };
+  const connect = (elements, isAdded) => {
+    const queued = [];
+    for (const element of elements) {
+      if (!registry.has(element.localName) || (isAdded ? !element.isConnected : !element[upgraded])) continue;
+      const queue = element[reactions] || (element[reactions] = []);
+      if (element[upgraded] || !queue.length) queue.push(isAdded);
+      queued.push(element);
+    }
+    for (const element of queued) {
+      while (element[reactions].length) react(element, element[reactions].shift());
     }
   };
   const customElements = {
@@ -4392,7 +4406,7 @@
       tagOf.set(type, name);
       native.shape("#custom", HTMLElement.prototype);
       native.define(name);
-      for (const element of native.everywhere(name)) connect(element, true);
+      connect(native.everywhere(name).filter((element) => !element[upgraded]), true);
       if (waiting.has(name)) waiting.get(name).resolve(type);
     },
     get(name) { return registry.get(name); },
@@ -5398,7 +5412,7 @@
       const event = new PromiseRejectionEvent("unhandledrejection", { reason, cancelable: true });
       if (send(global, event)) native.log("Unhandled rejection: " + (reason instanceof Error ? reason.name + ": " + reason.message + "\n" + (reason.stack || "") : String(reason)));
     },
-    custom(elements, isAdded) { for (const element of elements) connect(element, isAdded); },
+    custom(elements, isAdded) { connect(elements, isAdded); },
     attribute(element, name, before, after) {
       const type = registry.get(element.localName);
       if (!type || !element[upgraded] || !element.attributeChangedCallback) return;
