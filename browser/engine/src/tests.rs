@@ -1582,3 +1582,21 @@ fn a_sheet_can_hide_the_marker_of_a_summary() {
     assert_eq!(shown("summary::-webkit-details-marker { display: none }"), 0);
     assert_eq!(shown("summary::marker { content: '' }"), 0);
 }
+
+#[test]
+fn custom_properties_are_inherited_overridden_and_dropped() {
+    let many: String = (0..80).map(|i| format!("--v{i}: {i}px;")).collect();
+    let page = page(&format!(
+        "<style>:root {{ {many} }} div {{ --v1: 100px; --v2: var(--v3); --v4: var(--nothing); --v5: initial }} \
+         span {{ --v1: 1px; --own: var(--v1) }}</style><div id=a><span id=b><b id=c></b></span></div>"
+    ));
+    let value = |id: &str, name: &str| page.variable(page.document.by_id(id).expect("element"), name);
+    assert_eq!(value("a", "--v1"), "100px");
+    assert_eq!(value("a", "--v2"), "3px");
+    assert_eq!(value("a", "--v4"), "");
+    assert_eq!(value("a", "--v5"), "5px");
+    assert_eq!(value("a", "--v79"), "79px");
+    assert_eq!(value("c", "--v1"), "1px");
+    assert_eq!(value("c", "--own"), "1px");
+    assert_eq!(value("c", "--v2"), "3px");
+}

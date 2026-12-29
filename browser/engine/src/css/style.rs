@@ -1,4 +1,3 @@
-use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use hxweb_scene::Matrix;
@@ -550,27 +549,52 @@ pub enum ContentPart {
     Quote(bool),
 }
 
+const OWN_VARIABLES: usize = 48;
+
 #[derive(Clone, Debug, Default)]
-pub struct Variables(QuickMap<Atom, Rc<[Token]>>);
-
-impl Deref for Variables {
-    type Target = QuickMap<Atom, Rc<[Token]>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
+pub struct Variables {
+    shared: Rc<QuickMap<Atom, Rc<[Token]>>>,
+    own: QuickMap<Atom, Option<Rc<[Token]>>>,
 }
 
-impl DerefMut for Variables {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+impl Variables {
+    pub fn get(&self, name: &Atom) -> Option<&Rc<[Token]>> {
+        match self.own.get(name) {
+            Some(value) => value.as_ref(),
+            None => self.shared.get(name),
+        }
+    }
+
+    pub fn draft(&mut self, name: Atom, value: Option<Rc<[Token]>>) {
+        self.own.insert(name, value);
+    }
+
+    pub fn set(&mut self, name: Atom, value: Option<Rc<[Token]>>) {
+        self.draft(name, value);
+        if self.own.len() > OWN_VARIABLES {
+            let shared = Rc::make_mut(&mut self.shared);
+            for (name, value) in self.own.drain() {
+                match value {
+                    Some(value) => shared.insert(name, value),
+                    None => shared.remove(&name),
+                };
+            }
+        }
+    }
+
+    fn covers(&self, other: &Self) -> bool {
+        let same = |name: &Atom| match (self.get(name), other.get(name)) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let shared = Rc::ptr_eq(&self.shared, &other.shared) || other.shared.keys().all(same);
+        shared && other.own.keys().all(same)
     }
 }
 
 impl PartialEq for Variables {
     fn eq(&self, other: &Self) -> bool {
-        let same = |a: &Rc<[Token]>, b: &Rc<[Token]>| Rc::ptr_eq(a, b) || a == b;
-        self.0.len() == other.0.len() && self.0.iter().all(|(n, v)| other.0.get(n).is_some_and(|o| same(v, o)))
+        self.covers(other) && other.covers(self)
     }
 }
 

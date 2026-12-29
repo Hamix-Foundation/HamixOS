@@ -583,45 +583,7 @@ impl<'a> Matcher<'a> {
         };
         let mut all: Vec<&'d Declaration> = ordered(false).chain(ordered(true)).collect();
         if all.iter().any(|d| d.is_custom()) {
-            let mut variables = (*style.variables).clone();
-            for declaration in &all {
-                match (&declaration.target, &declaration.given) {
-                    (Target::Custom(name), Given::Tokens(tokens)) => {
-                        variables.insert(*name, tokens.clone());
-                    }
-                    (Target::Custom(name), Given::Wide(_)) => match parent.variables.get(name) {
-                        Some(value) => {
-                            variables.insert(*name, value.clone());
-                        }
-                        None => {
-                            variables.remove(name);
-                        }
-                    },
-                    _ => {}
-                }
-            }
-            let own: Vec<Atom> = all
-                .iter()
-                .filter_map(|d| match d.target {
-                    Target::Custom(name) => Some(name),
-                    _ => None,
-                })
-                .collect();
-            for name in own {
-                let resolved = variables.get(&name).map(|t| resolve_variables(t, &variables));
-                match resolved {
-                    Some(Some(tokens)) => {
-                        variables.insert(name, tokens.into());
-                    }
-                    Some(None) => {
-                        variables.remove(&name);
-                    }
-                    None => {}
-                }
-            }
-            if variables != *parent.variables {
-                style.variables = Rc::new(variables);
-            }
+            declare(&all, parent, &mut style);
         }
         let reset = all
             .iter()
@@ -782,6 +744,40 @@ impl<'a> Matcher<'a> {
         let needs_content = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
         let shown = !needs_content || style.content.is_some();
         (shown && (style.display != Display::None || pseudo == PseudoElement::Marker)).then(|| Rc::new(style))
+    }
+}
+
+fn declare(all: &[&Declaration], parent: &Style, style: &mut Style) {
+    let mut draft = (*style.variables).clone();
+    let mut names = Vec::new();
+    for declaration in all {
+        let Target::Custom(name) = declaration.target else {
+            continue;
+        };
+        match &declaration.given {
+            Given::Tokens(tokens) => draft.draft(name, Some(tokens.clone())),
+            Given::Wide(_) => draft.draft(name, parent.variables.get(&name).cloned()),
+            _ => {}
+        }
+        names.push(name);
+    }
+    for name in &names {
+        if let Some(value) = draft.get(name) {
+            let resolved = resolve_variables(value, &draft);
+            draft.draft(*name, resolved.map(Into::into));
+        }
+    }
+    let mut changed = None;
+    for name in names {
+        let value = draft.get(&name);
+        if value != changed.as_ref().unwrap_or(&*style.variables).get(&name) {
+            changed
+                .get_or_insert_with(|| (*style.variables).clone())
+                .set(name, value.cloned());
+        }
+    }
+    if let Some(variables) = changed {
+        style.variables = Rc::new(variables);
     }
 }
 
