@@ -1613,3 +1613,16 @@ fn one_click_opens_one_tab_however_often_a_script_asks() {
         .count();
     assert_eq!(opened, 1);
 }
+
+#[test]
+fn the_summary_of_a_closed_details_is_matched_under_it() {
+    let marked = |css: &str| {
+        let page = page(&format!(
+            "<style>{css}</style><x><details><summary>more</summary></details></x>"
+        ));
+        page.frames.iter().filter(|f| f.marker.is_some()).count()
+    };
+    assert_eq!(marked(""), 1);
+    assert_eq!(marked("x>details>summary { list-style: none }"), 0);
+    assert_eq!(marked("x details summary { list-style: none }"), 0);
+}

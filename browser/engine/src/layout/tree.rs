@@ -411,7 +411,13 @@ impl Builder<'_, '_> {
             .document
             .child_elements(node)
             .find(|c| self.document.is(*c, "summary"));
-        summary.map_or_else(Vec::new, |summary| self.element(summary, heir))
+        let Some((summary, details)) = summary.zip(self.document.element(node)) else {
+            return Vec::new();
+        };
+        self.matcher.enter(details);
+        let frames = self.element(summary, heir);
+        self.matcher.leave(details);
+        frames
     }
 
     fn element(&mut self, node: NodeId, parent: &Rc<Style>) -> Vec<FrameId> {
