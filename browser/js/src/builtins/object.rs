@@ -362,7 +362,7 @@ fn listed<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, keys: bool, values
     let source = vm.arg(call, 0);
     let source = vm.to_object(&source)?;
     let mut out = Vec::new();
-    for (key, flags) in vm.own_keys(host, source)? {
+    for (key, flags) in vm.enumerable_keys(host, source)? {
         if flags & ENUMERABLE == 0 || matches!(key, Key::Symbol(_)) {
             continue;
         }
@@ -389,7 +389,7 @@ fn assign<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
             continue;
         }
         let source = vm.to_object(&source)?;
-        for (key, flags) in vm.own_keys(host, source)? {
+        for (key, flags) in vm.enumerable_keys(host, source)? {
             if flags & ENUMERABLE != 0 {
                 let value = vm.get(host, &source.into(), key)?;
                 vm.set(host, &target, key, value)?;
@@ -407,7 +407,7 @@ fn create<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     let object = vm.heap.alloc(proto.object(), Kind::Plain);
     let props = vm.arg(&call, 1);
     if let Value::Object(source) = props {
-        for (key, flags) in vm.own_keys(host, source)? {
+        for (key, flags) in vm.enumerable_keys(host, source)? {
             if flags & ENUMERABLE != 0 {
                 let descriptor = vm.get(host, &props, key)?;
                 define(vm, host, object, key, &descriptor)?;

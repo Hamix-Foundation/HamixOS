@@ -289,7 +289,7 @@ impl Writer {
                 }
             }
         } else {
-            for (key, flags) in vm.own_keys(host, object)? {
+            for (key, flags) in vm.enumerable_keys(host, object)? {
                 let is_allowed = self.allowed.as_ref().is_none_or(|a| a.contains(&key));
                 if flags & ENUMERABLE == 0 || matches!(key, Key::Symbol(_)) || !is_allowed {
                     continue;
@@ -323,7 +323,7 @@ impl Writer {
 fn revive<H: Host>(vm: &mut Vm<H>, host: &mut H, holder: Obj, key: Key, reviver: &Value) -> Outcome {
     let value = vm.get(host, &holder.into(), key)?;
     if let Value::Object(object) = value {
-        for (inner, flags) in vm.own_keys(host, object)? {
+        for (inner, flags) in vm.enumerable_keys(host, object)? {
             if flags & ENUMERABLE == 0 {
                 continue;
             }

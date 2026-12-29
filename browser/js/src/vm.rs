@@ -778,6 +778,31 @@ impl<H: Host> Vm<H> {
         Ok(out)
     }
 
+    pub fn enumerable_keys(&mut self, host: &mut H, obj: Obj) -> Outcome<Vec<(Key, u8)>> {
+        let mut keys = self.own_keys(host, obj)?;
+        let Kind::Proxy(pair, _) = &self.heap.get(obj).kind else {
+            return Ok(keys);
+        };
+        let (target, handler) = (pair.0.clone(), pair.1.clone());
+        let name = self.heap.named("getOwnPropertyDescriptor");
+        let Some(trap) = self.trap(host, &handler, name)? else {
+            let Value::Object(target) = target else {
+                return Ok(keys);
+            };
+            return self.enumerable_keys(host, target);
+        };
+        let enumerable = self.heap.named("enumerable");
+        for (key, flags) in &mut keys {
+            let name = self.key_value(*key);
+            let described = self.call(host, &trap, handler.clone(), &[target.clone(), name])?;
+            let is_listed = described.object().is_some() && self.get(host, &described, enumerable)?.truthy();
+            if !is_listed {
+                *flags &= !crate::heap::ENUMERABLE;
+            }
+        }
+        Ok(keys)
+    }
+
     pub fn key_value(&self, key: Key) -> Value {
         match key {
             Key::Symbol(id) => Value::Symbol(id),
@@ -2538,7 +2563,7 @@ impl<H: Host> Vm<H> {
             Value::String(_) => self.to_object(from)?,
             _ => return Ok(()),
         };
-        for (key, flags) in self.own_keys(host, source)? {
+        for (key, flags) in self.enumerable_keys(host, source)? {
             if flags & crate::heap::ENUMERABLE != 0 && !except.contains(&key) {
                 let value = self.get(host, &source.into(), key)?;
                 self.heap.define(to, key, value, PLAIN);
@@ -2556,7 +2581,7 @@ impl<H: Host> Vm<H> {
             Some(self.to_object(value)?)
         };
         while let Some(obj) = at {
-            for (key, flags) in self.own_keys(host, obj)? {
+            for (key, flags) in self.enumerable_keys(host, obj)? {
                 let is_new = !matches!(key, Key::Symbol(_)) && (at == value.object() || !seen.contains(&key));
                 if is_new && flags & crate::heap::ENUMERABLE != 0 {
                     out.push(self.key_value(key));

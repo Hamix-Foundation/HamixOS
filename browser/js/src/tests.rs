@@ -885,3 +885,14 @@ fn a_property_read_while_absent_can_still_be_added_at_the_same_place() {
         ),
     ]);
 }
+
+#[test]
+fn a_proxy_lists_only_what_it_describes_as_enumerable() {
+    check(&[(
+        "const all = { x: 1, y: 2, z: 3 }; const p = new Proxy({}, { ownKeys: () => ['x', 'y', 'z'], \
+         getOwnPropertyDescriptor: (_, k) => k === 'y' ? undefined : { value: all[k], configurable: true, enumerable: k !== 'z' }, \
+         get: (_, k) => all[k] }); const names = []; for (const k in p) names.push(k); \
+         [Object.keys(p), names, JSON.stringify(p), Object.keys({ ...p }), Reflect.ownKeys(p).length, Object.keys(Object.assign({}, p))].join(';')",
+        "x;x;{\"x\":1};x;3;x",
+    )]);
+}
