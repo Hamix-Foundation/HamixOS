@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::inline::{Line, Pieces};
-use crate::css::{Display, Float, Style};
+use crate::css::{Display, Float, Position, Style};
 use crate::dom::NodeId;
 use crate::motion::Slot;
 
@@ -226,7 +226,21 @@ impl Frame {
             || !matches!(self.style.display, Display::Block | Display::ListItem | Display::Inline)
     }
 
-    pub fn scroll_box(&self) -> Option<(Bounds, f32)> {
+    fn lowest_within(&self, frames: &[Frame]) -> f32 {
+        let inside = self.children.iter().filter_map(|c| frames.get(c.0 as usize));
+        inside
+            .filter(|child| child.style.position != Position::Fixed)
+            .map(|child| {
+                let own = child.place.y + child.height;
+                match child.style.clips() {
+                    true => own,
+                    false => own.max(child.lowest_within(frames)),
+                }
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
+    pub fn scroll_box(&self, frames: &[Frame]) -> Option<(Bounds, f32)> {
         let style = &self.style;
         if !self.is_container() || !style.clips() || !style.scrolls() {
             return None;
@@ -239,6 +253,7 @@ impl Frame {
             height: (self.height - top - bottom).max(0.0),
         };
         let content = self.content_height + style.padding_top.px + style.padding_bottom.px;
+        let content = content.max(self.lowest_within(frames) - area.y + style.padding_bottom.px);
         (content > area.height + 1.0 && area.height > 0.0).then_some((area, content))
     }
 

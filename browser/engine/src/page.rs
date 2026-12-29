@@ -1311,7 +1311,7 @@ impl Page {
             return 0;
         }
         let frame = self.frames.iter().find(|f| f.node == Some(node) && !f.anonymous);
-        let extent = frame.and_then(|f| f.scroll_box());
+        let extent = frame.and_then(|f| f.scroll_box(&self.frames));
         extent.map_or(0, |(area, content)| (content - area.height).ceil() as i32)
     }
 

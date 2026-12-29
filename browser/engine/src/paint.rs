@@ -361,7 +361,7 @@ impl<'a> Canvas<'a> {
         if !frame.is_container() || !frame.style.clips() || self.is_root_like(frame) {
             return None;
         }
-        if let Some((area, content)) = frame.scroll_box() {
+        if let Some((area, content)) = frame.scroll_box(self.frames) {
             let node = frame.node?;
             return Some(Space::Layer(Layer::Scroller {
                 id: node.0,

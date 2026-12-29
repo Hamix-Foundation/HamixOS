@@ -1413,3 +1413,15 @@ fn a_page_hears_the_wheel_and_may_keep_it() {
     assert_eq!(said(150, false), "holds false, back 110");
     assert_eq!(said(150, true), "");
 }
+
+#[test]
+fn what_sticks_out_of_a_child_can_be_scrolled_to() {
+    let page = "<body style='margin:0'><div id=box style='display:flex;height:100px;overflow-y:scroll'>\
+        <div><div style='height:100px'></div><div id=two style='height:100px'></div></div></div><script>\
+        const box = document.getElementById('box'), two = document.getElementById('two');\
+        setTimeout(() => { two.scrollIntoView({ block: 'nearest' });\
+            console.log(box.scrollHeight + ' ' + box.scrollTop + ' ' + two.getBoundingClientRect().top) }, 50)\
+        </script>";
+    let log = scripted(page, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "200 100 0"), "{log:#?}");
+}
