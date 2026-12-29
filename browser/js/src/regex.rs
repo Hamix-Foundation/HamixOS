@@ -373,10 +373,12 @@ fn property_named(name: &str) -> Option<Property> {
     }
     Some(match value {
         "L" | "Letter" | "Alphabetic" | "Alpha" | "ID_Start" | "IDS" | "XID_Start" | "XIDS" | "Lo" | "Other_Letter"
-        | "Lm" | "Modifier_Letter" | "Cased" => Property::Letter,
+        | "Lm" | "Modifier_Letter" | "Cased" | "LC" | "Cased_Letter" => Property::Letter,
         "Lu" | "Uppercase_Letter" | "Lt" | "Titlecase_Letter" | "Uppercase" => Property::Upper,
         "Ll" | "Lowercase_Letter" | "Lowercase" => Property::Lower,
-        "N" | "Number" | "Nd" | "Decimal_Number" | "Nl" | "Letter_Number" | "No" | "Other_Number" => Property::Number,
+        "N" | "Number" | "Nd" | "Decimal_Number" | "Nl" | "Letter_Number" | "No" | "Other_Number" | "digit" => {
+            Property::Number
+        }
         "P"
         | "Punctuation"
         | "punct"
@@ -389,13 +391,29 @@ fn property_named(name: &str) -> Option<Property> {
         | "Pc"
         | "Connector_Punctuation"
         | "Dash_Punctuation"
-        | "Dash" => Property::Punctuation,
-        "S" | "Symbol" | "Sm" | "Math_Symbol" | "Math" | "Sc" | "Currency_Symbol" | "So" | "Other_Symbol" | "Sk" => {
-            Property::Symbol
+        | "Dash"
+        | "Open_Punctuation"
+        | "Close_Punctuation"
+        | "Initial_Punctuation"
+        | "Final_Punctuation"
+        | "Other_Punctuation" => Property::Punctuation,
+        "S" | "Symbol" | "Sm" | "Math_Symbol" | "Math" | "Sc" | "Currency_Symbol" | "So" | "Other_Symbol" | "Sk"
+        | "Modifier_Symbol" => Property::Symbol,
+        "Z"
+        | "Separator"
+        | "Zs"
+        | "Space_Separator"
+        | "Zl"
+        | "Zp"
+        | "White_Space"
+        | "space"
+        | "Line_Separator"
+        | "Paragraph_Separator" => Property::Space,
+        "M" | "Mark" | "Mn" | "Nonspacing_Mark" | "Mc" | "Spacing_Mark" | "Me" | "Enclosing_Mark"
+        | "Combining_Mark" => Property::Mark,
+        "C" | "Other" | "Cc" | "Control" | "Cf" | "Format" | "Default_Ignorable_Code_Point" | "DI" | "cntrl" => {
+            Property::Control
         }
-        "Z" | "Separator" | "Zs" | "Space_Separator" | "Zl" | "Zp" | "White_Space" | "space" => Property::Space,
-        "M" | "Mark" | "Mn" | "Nonspacing_Mark" | "Mc" | "Spacing_Mark" | "Me" | "Enclosing_Mark" => Property::Mark,
-        "C" | "Other" | "Cc" | "Control" | "Cf" | "Format" | "Default_Ignorable_Code_Point" | "DI" => Property::Control,
         "Emoji" | "Emoji_Presentation" | "Extended_Pictographic" | "RGI_Emoji" => Property::Emoji,
         "ID_Continue" | "IDC" | "XID_Continue" | "XIDC" => Property::Name,
         "Emoji_Modifier" => Property::Range(&[(0x1f3fb, 0x1f3ff)]),
