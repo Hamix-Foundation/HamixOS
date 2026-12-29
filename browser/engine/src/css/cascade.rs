@@ -115,6 +115,7 @@ pub struct Cascade {
     before: Index,
     after: Index,
     placeholder: Index,
+    marker: Index,
     backdrop: Index,
     hosts: Vec<Entry>,
     slotted: Vec<Entry>,
@@ -216,6 +217,7 @@ impl Cascade {
             before: Index::default(),
             after: Index::default(),
             placeholder: Index::default(),
+            marker: Index::default(),
             backdrop: Index::default(),
             hosts: Vec::new(),
             slotted: Vec::new(),
@@ -263,6 +265,7 @@ impl Cascade {
                     (None, Some(PseudoElement::After)) => self.after.add(entry),
                     (None, Some(PseudoElement::Placeholder)) => self.placeholder.add(entry),
                     (None, Some(PseudoElement::Backdrop)) => self.backdrop.add(entry),
+                    (None, Some(PseudoElement::Marker)) => self.marker.add(entry),
                 }
             }
         }
@@ -278,6 +281,7 @@ impl Cascade {
             Some(PseudoElement::After) => Some(&self.after),
             Some(PseudoElement::Placeholder) => Some(&self.placeholder),
             Some(PseudoElement::Backdrop) => Some(&self.backdrop),
+            Some(PseudoElement::Marker) => Some(&self.marker),
             Some(PseudoElement::Other) => None,
         }
     }
@@ -777,7 +781,7 @@ impl<'a> Matcher<'a> {
         let style = self.compute(parent, &lists, first_page, false);
         let needs_content = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
         let shown = !needs_content || style.content.is_some();
-        (shown && style.display != Display::None).then(|| Rc::new(style))
+        (shown && (style.display != Display::None || pseudo == PseudoElement::Marker)).then(|| Rc::new(style))
     }
 }
 

@@ -16,6 +16,7 @@ pub enum PseudoElement {
     After,
     Placeholder,
     Backdrop,
+    Marker,
     Other,
 }
 
@@ -345,6 +346,7 @@ impl<'a> Parser<'a> {
             "after" => Some(PseudoElement::After),
             "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => Some(PseudoElement::Placeholder),
             "backdrop" => Some(PseudoElement::Backdrop),
+            "marker" | "-webkit-details-marker" => Some(PseudoElement::Marker),
             "slotted" => {
                 let list = parse_list(arguments, None, self.depth + 1)?;
                 let weight = highest(&list);

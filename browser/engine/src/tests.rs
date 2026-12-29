@@ -1569,3 +1569,16 @@ fn a_sandboxed_document_asks_as_no_one() {
         .expect("the fetch of the frame");
     assert_eq!(request.page.as_deref(), Some(hxweb_wire::OPAQUE_PAGE));
 }
+
+#[test]
+fn a_sheet_can_hide_the_marker_of_a_summary() {
+    let shown = |css: &str| {
+        let page = page(&format!(
+            "<style>{css}</style><details><summary>more</summary></details>"
+        ));
+        page.frames.iter().filter(|f| f.marker.is_some()).count()
+    };
+    assert_eq!(shown(""), 1);
+    assert_eq!(shown("summary::-webkit-details-marker { display: none }"), 0);
+    assert_eq!(shown("summary::marker { content: '' }"), 0);
+}

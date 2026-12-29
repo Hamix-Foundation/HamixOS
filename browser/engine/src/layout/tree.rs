@@ -355,6 +355,16 @@ impl Builder<'_, '_> {
         })
     }
 
+    fn hides_marker(&mut self, node: NodeId, style: &Rc<Style>) -> bool {
+        let own = self.matcher.pseudo(node, style, Pseudo::Marker);
+        own.is_some_and(|m| {
+            m.display == Display::None
+                || m.content
+                    .as_ref()
+                    .is_some_and(|c| c.iter().all(|p| matches!(p, ContentPart::Text(t) if t.is_empty())))
+        })
+    }
+
     fn ordinal(&self, node: NodeId, element: &Element) -> i32 {
         if let Some(value) = element.get("value").and_then(|v| v.trim().parse().ok()) {
             return value;
@@ -520,7 +530,7 @@ impl Builder<'_, '_> {
         let is_inline = style.display == Display::Inline;
         let kind = if is_inline { Kind::Inline } else { Kind::Block };
         let mut frame = Frame::new(Some(node), style.clone(), kind);
-        if style.display == Display::ListItem {
+        if style.display == Display::ListItem && !self.hides_marker(node, &style) {
             frame.marker = self.marker(node, element, &style);
         }
         if style.display == Display::TableCell {
