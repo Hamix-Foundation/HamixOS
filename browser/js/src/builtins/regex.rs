@@ -436,7 +436,7 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
             };
             Ok(vm
                 .heap
-                .alloc(vm.protos.walker, Kind::MatchWalk(regex, text, 0, false))
+                .alloc(vm.protos.walker, Kind::MatchWalk(Box::new((regex, text, 0, false))))
                 .into())
         }),
         ("search", 1, |vm, host, call| {

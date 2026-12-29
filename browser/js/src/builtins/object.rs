@@ -316,7 +316,9 @@ fn to_string<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
 
 fn get_proto<H: Host>(vm: &mut Vm<H>, _: &mut H, call: Call) -> Outcome {
     let target = vm.to_object(&call.this)?;
-    if let Kind::Proxy(Value::Object(inner), ..) = &vm.heap.get(target).kind {
+    if let Kind::Proxy(pair, _) = &vm.heap.get(target).kind
+        && let Value::Object(inner) = &pair.0
+    {
         let inner = *inner;
         return Ok(vm.heap.get(inner).proto.map_or(Value::Null, Value::Object));
     }
@@ -511,7 +513,8 @@ fn define_property<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome
         return vm.type_error("Object.defineProperty called on non-object");
     };
     let name = vm.to_key(host, &key)?;
-    if let Kind::Proxy(inner, handler, _) = &vm.heap.get(object).kind {
+    if let Kind::Proxy(pair, _) = &vm.heap.get(object).kind {
+        let (inner, handler) = &**pair;
         let (inner, handler) = (inner.clone(), handler.clone());
         let trap = vm.heap.named("defineProperty");
         if let Some(trap) = vm.trap(host, &handler, trap)? {
@@ -530,7 +533,8 @@ fn descriptor<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     let (target, key) = (vm.arg(&call, 0), vm.arg(&call, 1));
     let mut target = vm.to_object(&target)?;
     let key = vm.to_key(host, &key)?;
-    if let Kind::Proxy(inner, handler, _) = &vm.heap.get(target).kind {
+    if let Kind::Proxy(pair, _) = &vm.heap.get(target).kind {
+        let (inner, handler) = &**pair;
         let (inner, handler) = (inner.clone(), handler.clone());
         let trap = vm.heap.named("getOwnPropertyDescriptor");
         if let Some(trap) = vm.trap(host, &handler, trap)? {
@@ -688,7 +692,9 @@ fn make_proxy<H: Host>(vm: &mut Vm<H>, _: &mut H, call: Call) -> Outcome {
     }
     let is_callable = vm.is_callable(&target);
     let proto = target.object().and_then(|t| vm.heap.get(t).proto);
-    let proxy = vm.heap.alloc(proto, Kind::Proxy(target, handler, is_callable));
+    let proxy = vm
+        .heap
+        .alloc(proto, Kind::Proxy(Box::new((target, handler)), is_callable));
     vm.heap.never_cache(proxy);
     Ok(proxy.into())
 }

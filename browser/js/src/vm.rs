@@ -577,7 +577,8 @@ impl<H: Host> Vm<H> {
             return self.type_error(format!("Cannot read properties of {what} (reading '{name}')"));
         }
         while let Some(obj) = at {
-            if let Kind::Proxy(target, handler, _) = &self.heap.get(obj).kind {
+            if let Kind::Proxy(pair, _) = &self.heap.get(obj).kind {
+                let (target, handler) = &**pair;
                 let (target, handler) = (target.clone(), handler.clone());
                 self.heap.hold(receiver);
                 let get = self.known.get;
@@ -613,7 +614,8 @@ impl<H: Host> Vm<H> {
     pub fn has(&mut self, host: &mut H, obj: Obj, key: Key) -> Outcome<bool> {
         let mut at = Some(obj);
         while let Some(obj) = at {
-            if let Kind::Proxy(target, handler, _) = &self.heap.get(obj).kind {
+            if let Kind::Proxy(pair, _) = &self.heap.get(obj).kind {
+                let (target, handler) = &**pair;
                 let (target, handler) = (target.clone(), handler.clone());
                 let has = self.heap.named("has");
                 return match (self.trap(host, &handler, has)?, &target) {
@@ -649,7 +651,8 @@ impl<H: Host> Vm<H> {
         let target = *target;
         let mut at = Some(target);
         while let Some(obj) = at {
-            if let Kind::Proxy(inner, handler, _) = &self.heap.get(obj).kind {
+            if let Kind::Proxy(pair, _) = &self.heap.get(obj).kind {
+                let (inner, handler) = &**pair;
                 let (inner, handler) = (inner.clone(), handler.clone());
                 let set = self.known.set;
                 return match self.trap(host, &handler, set)? {
@@ -719,7 +722,8 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn delete(&mut self, host: &mut H, obj: Obj, key: Key) -> Outcome<bool> {
-        if let Kind::Proxy(target, handler, _) = &self.heap.get(obj).kind {
+        if let Kind::Proxy(pair, _) = &self.heap.get(obj).kind {
+            let (target, handler) = &**pair;
             let (target, handler) = (target.clone(), handler.clone());
             let name = self.heap.named("deleteProperty");
             return match (self.trap(host, &handler, name)?, &target) {
@@ -747,8 +751,8 @@ impl<H: Host> Vm<H> {
     pub fn own_keys(&mut self, host: &mut H, obj: Obj) -> Outcome<Vec<(Key, u8)>> {
         self.materialize(obj);
         let mut out = match &self.heap.get(obj).kind {
-            Kind::Proxy(target, handler, _) => {
-                let (target, handler) = (target.clone(), handler.clone());
+            Kind::Proxy(pair, _) => {
+                let (target, handler) = (pair.0.clone(), pair.1.clone());
                 let name = self.heap.named("ownKeys");
                 let Some(trap) = self.trap(host, &handler, name)? else {
                     return target.object().map_or(Ok(Vec::new()), |t| self.own_keys(host, t));
@@ -1092,19 +1096,20 @@ impl<H: Host> Vm<H> {
                 *index = end as u32;
                 Ok(Some(text.slice(at, end).into()))
             }
-            Kind::MatchWalk(regex, text, from, is_done) => {
+            Kind::MatchWalk(walk) => {
+                let (regex, text, from, is_done) = &mut **walk;
                 if *is_done {
                     return Ok(None);
                 }
                 let (regex, text, at) = (regex.clone(), text.clone(), *from);
                 let Some(found) = self.match_regex(&regex, &text, at)? else {
-                    self.heap.get_mut(obj).kind = Kind::MatchWalk(regex, text, at, true);
+                    self.heap.get_mut(obj).kind = Kind::MatchWalk(Box::new((regex, text, at, true)));
                     return Ok(None);
                 };
                 let (start, end) = found[0].unwrap_or_default();
                 let next = if start == end { end + 1 } else { end };
                 let result = self.match_result(&regex, &text, &found);
-                self.heap.get_mut(obj).kind = Kind::MatchWalk(regex, text, next, false);
+                self.heap.get_mut(obj).kind = Kind::MatchWalk(Box::new((regex, text, next, false)));
                 Ok(Some(result))
             }
             _ => self.type_error("next method called on an incompatible receiver"),
@@ -1298,8 +1303,8 @@ impl<H: Host> Vm<H> {
                 self.stack.push(Value::Undefined);
                 Ok(false)
             }
-            Kind::Proxy(target, handler, true) => {
-                let (target, handler) = (target.clone(), handler.clone());
+            Kind::Proxy(pair, true) => {
+                let (target, handler) = (pair.0.clone(), pair.1.clone());
                 let apply = self.heap.named("apply");
                 match self.trap(host, &handler, apply)? {
                     Some(trap) => {
@@ -1402,8 +1407,8 @@ impl<H: Host> Vm<H> {
                 self.stack.splice(at + 2..at + 2, extra);
                 self.build(host, at, total, new_target)
             }
-            Kind::Proxy(target, handler, true) => {
-                let (target, handler) = (target.clone(), handler.clone());
+            Kind::Proxy(pair, true) => {
+                let (target, handler) = (pair.0.clone(), pair.1.clone());
                 let construct = self.heap.named("construct");
                 match self.trap(host, &handler, construct)? {
                     Some(trap) => {

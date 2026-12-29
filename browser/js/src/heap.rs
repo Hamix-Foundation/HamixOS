@@ -254,11 +254,11 @@ pub enum Kind {
     ArrayWalk(Value, u32, Walk),
     TableWalk(Obj, u32, Walk),
     TextWalk(Str, u32),
-    MatchWalk(Rc<Regex>, Str, usize, bool),
+    MatchWalk(Box<(Rc<Regex>, Str, usize, bool)>),
     Coroutine(Box<Suspended>),
     Running,
     Finished,
-    Proxy(Value, Value, bool),
+    Proxy(Box<(Value, Value)>, bool),
     Buffer(Bytes),
     Typed(Box<Typed>),
     Host(u32, u32),
@@ -276,6 +276,8 @@ pub struct Object {
     children: u32,
     marked: bool,
 }
+
+const _: () = assert!(std::mem::size_of::<Object>() <= 112);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -346,7 +348,7 @@ impl Object {
     pub fn is_callable(&self) -> bool {
         match &self.kind {
             Kind::Function(_) | Kind::Native(_) | Kind::Bound(_) | Kind::Resolver(..) => true,
-            Kind::Proxy(_, _, is_callable) => *is_callable,
+            Kind::Proxy(_, is_callable) => *is_callable,
             _ => false,
         }
     }
@@ -463,7 +465,7 @@ impl Heap {
             }
             None => {
                 if self.objects.len() == self.objects.capacity() {
-                    self.objects.reserve_exact(self.objects.len().max(FIRST_OBJECTS));
+                    self.objects.reserve_exact((self.objects.len() / 2).max(FIRST_OBJECTS));
                 }
                 self.objects.push(object);
                 Obj(self.objects.len() as u32 - 1)
@@ -847,7 +849,7 @@ fn trace(object: &Object, out: &mut Vec<Obj>) {
         },
         Kind::Resolver(obj, _) | Kind::TableWalk(obj, ..) => out.push(*obj),
         Kind::Coroutine(suspended) => suspended.trace(out),
-        Kind::Proxy(target, handler, _) => reach_all([target, handler], out),
+        Kind::Proxy(pair, _) => reach_all([&pair.0, &pair.1], out),
         Kind::Typed(typed) => out.push(typed.buffer),
         _ => {}
     }

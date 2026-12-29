@@ -360,7 +360,7 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         let value = vm.arg(&call, 0);
         Ok(match vm.kind_of(&value) {
             Some(Kind::Array) => true,
-            Some(Kind::Proxy(target, ..)) => matches!(vm.kind_of(target), Some(Kind::Array)),
+            Some(Kind::Proxy(pair, _)) => matches!(vm.kind_of(&pair.0), Some(Kind::Array)),
             _ => false,
         }
         .into())
