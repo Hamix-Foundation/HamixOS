@@ -113,7 +113,9 @@ pub struct Traces {
     all: Names,
     before: Names,
     anchors: Vec<Anchor>,
-    within_has_state: bool,
+    within_has_pointer: bool,
+    within_has_focus: bool,
+    within_has_target: bool,
     sees_empty: bool,
 }
 
@@ -144,13 +146,9 @@ impl Traces {
             Simple::Has(list) => {
                 for (_, selector) in list {
                     self.note(selector);
-                    let sees_state = |s: &Simple| {
-                        matches!(
-                            s,
-                            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusWithin | Simple::Target
-                        )
-                    };
-                    self.within_has_state |= selector.uses(&sees_state);
+                    self.within_has_pointer |= selector.uses(&|s| matches!(s, Simple::Hover | Simple::Active));
+                    self.within_has_focus |= selector.uses(&|s| matches!(s, Simple::Focus | Simple::FocusWithin));
+                    self.within_has_target |= selector.uses(&|s| matches!(s, Simple::Target));
                 }
             }
             Simple::Empty => self.sees_empty = true,
@@ -356,7 +354,15 @@ impl StyleStore {
     }
 
     fn note_state(&mut self, document: &Document, cascades: &[&Cascade], before: &ElementState, after: &ElementState) {
-        if cascades.iter().any(|c| c.traces.within_has_state) || before.scope != after.scope {
+        let is_pointed = before.hovered != after.hovered || before.pressed != after.pressed;
+        let is_refocused = before.focused != after.focused;
+        let is_retargeted = before.target != after.target;
+        let asks_within = |t: &Traces| {
+            is_pointed && t.within_has_pointer
+                || is_refocused && t.within_has_focus
+                || is_retargeted && t.within_has_target
+        };
+        if cascades.iter().any(|c| asks_within(&c.traces)) || before.scope != after.scope {
             self.anchored.clear();
             self.is_whole = true;
             return;

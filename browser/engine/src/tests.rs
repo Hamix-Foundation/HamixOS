@@ -400,7 +400,7 @@ const RESTYLE_SHEET: &str = "<style>
     .b::before { content: 'b' } .f:first-child { font-size: 20px } .d { font-size: 2em }
     .a:hover { color: lime } .b:hover .c { margin: 4px } .c:hover > .d { padding: 5px } .d:hover + .e { width: 8px }
     .e:hover ~ div { height: 6px } .f:hover::before { content: 'h' } .b:active::before { content: 'p' }
-    div:not(:hover) > .f { top: 2px } :is(.c:hover + .a) .b { left: 3px } .f:hover { font-size: 30px }
+    .e:has(:focus) { top: 3px } div:not(:hover) > .f { top: 2px } :is(.c:hover + .a) .b { left: 3px } .f:hover { font-size: 30px }
     </style><body><div id=x class=a><div class=b></div></div>";
 const RESTYLE_STEPS: u32 = 400;
 
