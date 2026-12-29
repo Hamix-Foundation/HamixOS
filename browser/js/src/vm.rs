@@ -611,6 +611,25 @@ impl<H: Host> Vm<H> {
         Ok(Some(trap).filter(|t| !t.is_nullish()))
     }
 
+    pub fn parent_of(&mut self, host: &mut H, obj: Obj) -> Outcome<Option<Obj>> {
+        let Kind::Proxy(pair, _) = &self.heap.get(obj).kind else {
+            return Ok(self.heap.get(obj).proto);
+        };
+        let (target, handler) = (pair.0.clone(), pair.1.clone());
+        let name = self.heap.named("getPrototypeOf");
+        match self.trap(host, &handler, name)? {
+            Some(trap) => match self.call(host, &trap, handler, &[target])? {
+                Value::Object(proto) => Ok(Some(proto)),
+                Value::Null => Ok(None),
+                _ => self.type_error("getPrototypeOf trap returned neither object nor null"),
+            },
+            None => match target {
+                Value::Object(target) => self.parent_of(host, target),
+                _ => Ok(None),
+            },
+        }
+    }
+
     pub fn has(&mut self, host: &mut H, obj: Obj, key: Key) -> Outcome<bool> {
         let mut at = Some(obj);
         while let Some(obj) = at {
@@ -2342,12 +2361,15 @@ impl<H: Host> Vm<H> {
         let Value::Object(wanted) = self.get(host, class, key)? else {
             return Ok(false);
         };
-        let mut at = value.object().and_then(|o| self.heap.get(o).proto);
+        let Value::Object(start) = value else {
+            return Ok(false);
+        };
+        let mut at = self.parent_of(host, *start)?;
         while let Some(proto) = at {
             if proto == wanted {
                 return Ok(true);
             }
-            at = self.heap.get(proto).proto;
+            at = self.parent_of(host, proto)?;
         }
         Ok(false)
     }

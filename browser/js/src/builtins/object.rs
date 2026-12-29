@@ -314,15 +314,9 @@ fn to_string<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     Ok(format!("[object {name}]").into())
 }
 
-fn get_proto<H: Host>(vm: &mut Vm<H>, _: &mut H, call: Call) -> Outcome {
+fn get_proto<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     let target = vm.to_object(&call.this)?;
-    if let Kind::Proxy(pair, _) = &vm.heap.get(target).kind
-        && let Value::Object(inner) = &pair.0
-    {
-        let inner = *inner;
-        return Ok(vm.heap.get(inner).proto.map_or(Value::Null, Value::Object));
-    }
-    Ok(vm.heap.get(target).proto.map_or(Value::Null, Value::Object))
+    Ok(vm.parent_of(host, target)?.map_or(Value::Null, Value::Object))
 }
 
 fn change_proto<H: Host>(vm: &mut Vm<H>, target: Obj, proto: &Value) -> Outcome<()> {

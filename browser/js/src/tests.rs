@@ -905,3 +905,12 @@ fn typed_arrays_share_an_abstract_class() {
         "TypedArray,true,false,true,true",
     )]);
 }
+
+#[test]
+fn a_proxy_names_its_prototype() {
+    check(&[(
+        "class A {} const bare = new Proxy({}, { getPrototypeOf: () => null }); const like = new Proxy({}, { getPrototypeOf: () => A.prototype }); \
+         const plain = new Proxy(new A(), {}); [Object.getPrototypeOf(bare), like instanceof A, Reflect.getPrototypeOf(plain) === A.prototype, plain instanceof A].join()",
+        ",true,true,true",
+    )]);
+}
