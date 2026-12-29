@@ -183,6 +183,7 @@ pub struct StyleStore {
     known: QuickMap<NodeId, Known>,
     pseudos: QuickMap<(NodeId, PseudoElement), KnownPseudo>,
     shared: QuickMap<Key, Known>,
+    texts: QuickMap<*const Style, Known>,
     branches: QuickSet<NodeId>,
     singles: QuickSet<NodeId>,
     is_whole: bool,
@@ -202,6 +203,9 @@ impl StyleStore {
         self.is_whole = !is_same;
         if !is_same || self.shared.len() > MAX_SHARED {
             self.shared.clear();
+        }
+        if !is_same || self.texts.len() > MAX_SHARED {
+            self.texts.clear();
         }
         if !is_same {
             self.known.clear();
@@ -289,11 +293,7 @@ impl StyleStore {
                 self.note_anchors(document, cascades, *node, &|_| true);
                 self.mark_around(document, *node);
             }
-            Change::Text(parent) => {
-                if cascades.iter().any(|c| c.traces.sees_empty) {
-                    self.mark_around(document, *parent);
-                }
-            }
+            Change::Text(_) => {}
             Change::Children(parent, child) => {
                 let describes = |names: &Names| {
                     std::iter::once(*child)
@@ -308,7 +308,13 @@ impl StyleStore {
                     self.note_anchors(document, cascades, *parent, &|anchor| describes(&anchor.subjects));
                 }
                 self.mark(document, *parent);
-                if cascades.iter().any(|c| c.traces.sees_empty) && document.element(*parent).is_some() {
+                let is_beside_others = || {
+                    let others = document.children(*parent).filter(|n| n != child);
+                    let mut others = others.map(|n| &document.node(n).content);
+                    others.any(|content| !matches!(content, Content::Comment(_)))
+                };
+                let sees_empty = cascades.iter().any(|c| c.traces.sees_empty);
+                if sees_empty && document.element(*parent).is_some() && !is_beside_others() {
                     self.mark_around(document, *parent);
                 }
             }
@@ -409,6 +415,14 @@ impl StyleStore {
             style: style.clone(),
         };
         self.pseudos.insert((node, pseudo), known);
+    }
+
+    pub(super) fn text(&mut self, parent: &Rc<Style>, make: fn(&Style) -> Style) -> Rc<Style> {
+        let known = self.texts.entry(Rc::as_ptr(parent)).or_insert_with(|| Known {
+            parent: parent.clone(),
+            style: Rc::new(make(parent)),
+        });
+        known.style.clone()
     }
 
     pub(super) fn shared(&self, key: &Key) -> Option<Rc<Style>> {

@@ -84,13 +84,13 @@ fn transformed(text: &str, transform: TextTransform) -> Rc<str> {
     }
 }
 
-fn text_style_of(style: &Style) -> Rc<Style> {
+fn text_style_of(style: &Style) -> Style {
     let is_inline = style.display == Display::Inline;
     let source = if is_inline { style } else { &Style::initial() };
-    Rc::new(Style {
+    Style {
         vertical_align: source.vertical_align,
         ..Style::inherit(style)
-    })
+    }
 }
 
 pub fn build<'a>(
@@ -228,7 +228,8 @@ impl Builder<'_, '_> {
             children.push(self.add(Frame::new(None, Rc::new(inner), Kind::Replaced(replaced))));
         }
         if !text.is_empty() {
-            children.push(self.text_frame(None, &text, &text_style_of(&own)));
+            let text_style = self.matcher.text_style(&own, text_style_of);
+            children.push(self.text_frame(None, &text, &text_style));
         }
         let kind = if own.display == Display::Inline {
             Kind::Inline
@@ -256,7 +257,9 @@ impl Builder<'_, '_> {
             match &document.node(child).content {
                 Content::Element(_) => out.extend(self.element(child, style)),
                 Content::Text(text) if !text.is_empty() => {
-                    let own = text_style.get_or_insert_with(|| text_style_of(style)).clone();
+                    let own = text_style
+                        .get_or_insert_with(|| self.matcher.text_style(style, text_style_of))
+                        .clone();
                     out.push(self.text_frame(Some(child), text, &own));
                 }
                 _ => {}

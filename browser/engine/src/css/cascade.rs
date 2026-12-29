@@ -692,6 +692,10 @@ impl<'a> Matcher<'a> {
         self.store.keep(id, parent, style)
     }
 
+    pub fn text_style(&mut self, parent: &Rc<Style>, make: fn(&Style) -> Style) -> Rc<Style> {
+        self.store.text(parent, make)
+    }
+
     pub fn pseudo(&mut self, id: NodeId, parent: &Rc<Style>, pseudo: Pseudo) -> Option<Rc<Style>> {
         if self.dirty == 0
             && let Some(known) = self.store.reuse_pseudo(id, pseudo, parent)

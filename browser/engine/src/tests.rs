@@ -1344,3 +1344,18 @@ fn a_content_security_policy_keeps_injected_markup_from_sending_data_away() {
     assert!(!asked_elsewhere(&[]).is_empty());
     assert_eq!(asked_elsewhere(&rules), Vec::<String>::new());
 }
+
+#[test]
+fn an_element_that_stops_or_starts_being_empty_is_restyled() {
+    let page = "<body><style>i{display:block;height:7px}div:empty+i{height:3px}main:empty{height:9px}</style>\
+        <main></main><div></div><i></i><script>\
+        const heights = () => [document.querySelector('i'), document.querySelector('main')]\
+            .map((e) => e.getBoundingClientRect().height).join();\
+        const box = document.querySelector('div'), main = document.querySelector('main');\
+        setTimeout(() => { const seen = [heights()]; box.append('a'); main.append(document.createElement('b'));\
+            seen.push(heights()); box.firstChild.data = 'b'; seen.push(heights());\
+            box.textContent = ''; main.textContent = ''; seen.push(heights()); console.log(seen.join(' ')); }, 50)\
+        </script>";
+    let log = scripted(page, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "3,9 7,0 7,0 3,9"), "{log:#?}");
+}

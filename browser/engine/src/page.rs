@@ -193,7 +193,7 @@ pub struct Page {
     store: StyleStore,
     laid_version: u64,
     is_measured: bool,
-    places: OnceCell<QuickMap<NodeId, Bounds>>,
+    places: OnceCell<Vec<Option<Bounds>>>,
     pub home: Home,
     pub cookies: BTreeMap<String, String>,
     pub new_cookies: Vec<String>,
@@ -1307,7 +1307,7 @@ impl Page {
 
     pub fn bounds(&self, node: NodeId) -> Option<Bounds> {
         let places = self.places.get_or_init(|| {
-            let mut places: QuickMap<NodeId, Bounds> = QuickMap::default();
+            let mut places: Vec<Option<Bounds>> = Vec::new();
             let moves: Vec<Option<Matrix>> = self.frames.iter().map(matrix_of).collect();
             let has_moves = moves.iter().any(Option::is_some);
             for frame in self.frames.iter().filter(|f| !f.anonymous) {
@@ -1318,14 +1318,15 @@ impl Page {
                     true => self.moved_bounds(frame, &moves),
                     false => frame.bounds(),
                 };
-                places
-                    .entry(node)
-                    .and_modify(|b| *b = b.union(&bounds))
-                    .or_insert(bounds);
+                let at = node.0 as usize;
+                if at >= places.len() {
+                    places.resize(at + 1, None);
+                }
+                places[at] = Some(places[at].map_or(bounds, |known| known.union(&bounds)));
             }
             places
         });
-        places.get(&node).copied()
+        places.get(node.0 as usize).copied().flatten()
     }
 
     pub fn extent(&self) -> (f32, f32) {
