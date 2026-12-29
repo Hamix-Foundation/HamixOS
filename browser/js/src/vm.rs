@@ -2215,16 +2215,18 @@ impl<H: Host> Vm<H> {
         self.set(host, receiver, key, value)
     }
 
+    #[inline]
+    fn element(&self, obj: Obj, number: f64) -> Option<Value> {
+        let at = number as usize;
+        let found = self.heap.get(obj).elements.get(at).filter(|_| at as f64 == number)?;
+        (!matches!(found, Value::Hole)).then(|| found.clone())
+    }
+
     fn get_index(&mut self, host: &mut H, receiver: &Value, index: &Value) -> Outcome {
-        if let (Value::Object(obj), Value::Number(n)) = (receiver, index) {
-            let object = self.heap.get(*obj);
-            let at = *n as usize;
-            if at as f64 == *n
-                && let Some(value) = object.elements.get(at)
-                && !matches!(value, Value::Hole)
-            {
-                return Ok(value.clone());
-            }
+        if let (Value::Object(obj), Value::Number(n)) = (receiver, index)
+            && let Some(value) = self.element(*obj, *n)
+        {
+            return Ok(value);
         }
         if receiver.is_nullish() {
             let what = if matches!(receiver, Value::Null) {
@@ -2936,6 +2938,15 @@ impl<H: Host> Vm<H> {
                     self.stack.push(value);
                 }
                 Op::GetIndex => {
+                    if let [.., Value::Object(obj), Value::Number(n)] = self.stack[..]
+                        && let Some(value) = self.element(obj, n)
+                    {
+                        self.stack.pop();
+                        if let Some(top) = self.stack.last_mut() {
+                            *top = value;
+                        }
+                        continue;
+                    }
                     save!();
                     let (index, receiver) = (self.pop(), self.pop());
                     let value = self.get_index(host, &receiver, &index)?;
