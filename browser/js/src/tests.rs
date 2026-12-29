@@ -871,3 +871,17 @@ fn what_is_still_reachable_survives_many_collections() {
         ),
     ]);
 }
+
+#[test]
+fn a_property_read_while_absent_can_still_be_added_at_the_same_place() {
+    check(&[
+        (
+            "(function () { const make = () => ({ a: 1 }); let s = ''; for (let i = 0; i < 3; i++) { const o = make(); if (!o.x) o.x = i + 5; s += Object.keys(o) + '=' + o.x + o.a + ';'; } return s; })()",
+            "a,x=51;a,x=61;a,x=71;",
+        ),
+        (
+            "(function () { const o = { a: 1 }, p = { a: 2 }; for (const q of [o, p]) { q.y; q.y = q.a * 10; } return JSON.stringify([o, p]); })()",
+            "[{\"a\":1,\"y\":10},{\"a\":2,\"y\":20}]",
+        ),
+    ]);
+}

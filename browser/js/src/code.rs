@@ -146,6 +146,62 @@ pub struct Cache {
 }
 
 pub const NO_SHAPE: u32 = u32::MAX;
+const WAYS: usize = 4;
+
+pub struct Ways {
+    first: Cell<Cache>,
+    others: OnceCell<Box<[Cell<Cache>; WAYS - 1]>>,
+}
+
+fn no_cache() -> Cell<Cache> {
+    Cell::new(Cache {
+        shape: NO_SHAPE,
+        ..Cache::default()
+    })
+}
+
+impl Ways {
+    fn new() -> Self {
+        Self {
+            first: no_cache(),
+            others: OnceCell::new(),
+        }
+    }
+
+    pub fn first(&self) -> &Cell<Cache> {
+        &self.first
+    }
+
+    fn each(&self) -> impl Iterator<Item = &Cell<Cache>> {
+        std::iter::once(&self.first).chain(self.others.get().into_iter().flat_map(|o| o.iter()))
+    }
+
+    #[inline]
+    pub fn known(&self, shape: u32) -> Option<Cache> {
+        let first = self.first.get();
+        match first.shape == shape {
+            true => Some(first),
+            false => self.each().skip(1).map(Cell::get).find(|c| c.shape == shape),
+        }
+    }
+
+    pub fn keep(&self, entry: Cache) {
+        if let Some(way) = self.each().find(|w| w.get().shape == entry.shape) {
+            return way.set(entry);
+        }
+        let older = self.first.replace(entry);
+        if older.shape == NO_SHAPE {
+            return;
+        }
+        let others = self
+            .others
+            .get_or_init(|| Box::new(std::array::from_fn(|_| no_cache())));
+        for at in (1..others.len()).rev() {
+            others[at].set(others[at - 1].get());
+        }
+        others[0].set(older);
+    }
+}
 pub const OWN_HOLDER: u32 = u32::MAX;
 pub const ABSENT: u32 = u32::MAX - 1;
 
@@ -171,7 +227,7 @@ pub struct Proto {
     pub code: Vec<Op>,
     pub constants: Vec<Value>,
     pub names: Vec<Key>,
-    pub caches: OnceCell<Box<[Cell<Cache>]>>,
+    pub caches: OnceCell<Box<[Ways]>>,
     pub functions: Vec<Rc<Proto>>,
     pub templates: Vec<TemplateParts>,
     pub template_objects: Vec<Cell<Option<Obj>>>,
@@ -194,14 +250,10 @@ pub struct Proto {
 }
 
 impl Proto {
-    pub fn cache(&self, name: u32) -> Option<&Cell<Cache>> {
-        let fresh = || {
-            Cell::new(Cache {
-                shape: NO_SHAPE,
-                ..Cache::default()
-            })
-        };
-        let caches = self.caches.get_or_init(|| self.names.iter().map(|_| fresh()).collect());
+    pub fn cache(&self, name: u32) -> Option<&Ways> {
+        let caches = self
+            .caches
+            .get_or_init(|| self.names.iter().map(|_| Ways::new()).collect());
         caches.get(name as usize)
     }
 

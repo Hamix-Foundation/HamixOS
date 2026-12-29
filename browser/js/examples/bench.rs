@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use hxweb_js::Vm;
 
-const CASES: [(&str, &str); 14] = [
+const CASES: [(&str, &str); 15] = [
     ("loop", "let s = 0; for (let i = 0; i < 1000000; i++) s += i; s"),
     (
         "call",
@@ -44,6 +44,10 @@ const CASES: [(&str, &str); 14] = [
     (
         "map",
         "const m = new Map; for (let i = 0; i < 300000; i++) m.set('k' + i % 1000, i); m.size",
+    ),
+    (
+        "shapes",
+        "const a = [{ x: 1 }, { y: 0, x: 2 }, { z: 0, x: 3 }, { w: 0, x: 4 }]; let s = 0; for (let i = 0; i < 1000000; i++) s += a[i & 3].x; s",
     ),
     (
         "apply",

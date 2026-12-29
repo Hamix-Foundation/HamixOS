@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::ast::Binary;
 use crate::big::{Big, Bitwise};
-use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto, Site};
+use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto, Site, Ways};
 use crate::heap::{
     HIDDEN, Heap, Key, Kind, PLAIN, PromiseState, QuickMap, Reaction, WRITABLE, Walk, reach, reach_all, reach_cells,
 };
@@ -2033,7 +2033,7 @@ impl<H: Host> Vm<H> {
 
     fn get_global(&mut self, host: &mut H, proto: &Proto, name: u32) -> Outcome {
         let key = proto.names[name as usize];
-        let place = self.global_place(key, proto.cache(name));
+        let place = self.global_place(key, proto.cache(name).map(Ways::first));
         let global = Value::Object(self.global);
         match place.map(|(o, slot)| self.heap.slot(o, slot).clone()) {
             Some(Value::Hole) => {
@@ -2074,10 +2074,8 @@ impl<H: Host> Vm<H> {
         let Some(Value::Object(obj)) = self.stack.last() else {
             return None;
         };
-        let known = proto.cache(name)?.get();
-        if self.heap.shape_of(*obj) != Some(known.shape) {
-            return None;
-        }
+        let shape = self.heap.shape_of(*obj)?;
+        let known = proto.cache(name)?.known(shape)?;
         let holder = match known.holder {
             OWN_HOLDER => *obj,
             _ if known.epoch != self.heap.epoch => return None,
@@ -2096,9 +2094,8 @@ impl<H: Host> Vm<H> {
         let Some(cache) = proto.cache(name) else {
             return self.get(host, receiver, key);
         };
-        let known = cache.get();
         let shape = self.heap.shape_of(*obj);
-        if shape == Some(known.shape) {
+        if let Some(known) = shape.and_then(|s| cache.known(s)) {
             if known.holder == OWN_HOLDER {
                 let value = self.heap.slot(*obj, known.slot).clone();
                 return self.finish_get(host, receiver, value);
@@ -2119,9 +2116,9 @@ impl<H: Host> Vm<H> {
         self.get(host, receiver, key)
     }
 
-    fn fill(&mut self, cache: &std::cell::Cell<Cache>, obj: Obj, shape: u32, key: Key) {
+    fn fill(&mut self, cache: &Ways, obj: Obj, shape: u32, key: Key) {
         if let Some(place) = self.heap.find(obj, key) {
-            return cache.set(Cache {
+            return cache.keep(Cache {
                 shape,
                 holder: OWN_HOLDER,
                 slot: place.slot,
@@ -2138,7 +2135,7 @@ impl<H: Host> Vm<H> {
                 return;
             }
             if let Some(place) = self.heap.find(holder, key) {
-                return cache.set(Cache {
+                return cache.keep(Cache {
                     shape,
                     holder: holder.0,
                     slot: place.slot,
@@ -2147,7 +2144,7 @@ impl<H: Host> Vm<H> {
             }
             at = self.heap.get(holder).proto;
         }
-        cache.set(Cache {
+        cache.keep(Cache {
             shape,
             holder: ABSENT,
             slot: 0,
@@ -2171,9 +2168,8 @@ impl<H: Host> Vm<H> {
     fn set_cached(&mut self, host: &mut H, receiver: &Value, proto: &Proto, name: u32, value: Value) -> Outcome<()> {
         let key = proto.names[name as usize];
         if let (Value::Object(obj), Some(cache)) = (receiver, proto.cache(name)) {
-            let known = cache.get();
             let shape = self.heap.shape_of(*obj);
-            if shape == Some(known.shape) {
+            if let Some(known) = shape.and_then(|s| cache.known(s)) {
                 if known.holder == ABSENT {
                     let object = self.heap.get(*obj);
                     let is_plain = matches!(object.kind, Kind::Plain) && object.extensible;
@@ -2191,7 +2187,7 @@ impl<H: Host> Vm<H> {
             {
                 self.set(host, receiver, key, value)?;
                 if let Some(next) = self.heap.shape_of(*obj).filter(|next| *next != shape) {
-                    cache.set(Cache {
+                    cache.keep(Cache {
                         shape,
                         holder: ABSENT,
                         slot: next,
@@ -2204,7 +2200,7 @@ impl<H: Host> Vm<H> {
                 && let Some(place) = self.heap.find(*obj, key)
                 && place.flags & WRITABLE != 0
             {
-                cache.set(Cache {
+                cache.keep(Cache {
                     shape,
                     holder: OWN_HOLDER,
                     slot: place.slot,
