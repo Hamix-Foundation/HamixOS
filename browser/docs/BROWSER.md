@@ -12,6 +12,11 @@ cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий �
 
 На Linux змінна середовища `NOOK_CONSOLE=1` друкує в термінал консоль сторінки та помилки її скриптів.
 
+`cargo xtask nook-browser-linux` збирає браузер за профілем виконання (PGO): спершу інструментовану версію, яка без
+мережі й вікна проходить вбудовану сторінку (`nook-browser-linux --train`, `browser/linux/src/training.html`), а потім
+остаточну. Профіль `target/pgo/browser.profdata` оновлюється раз на тиждень; щоб зняти його раніше, видаліть файл.
+Потрібен `llvm-profdata` (пакет `llvm`) тієї самої версії LLVM, що й у `rustc`; без нього збірка звичайна.
+
 | Клавіші | Дія |
 |---|---|
 | `Ctrl+L` | адреса або пошук |

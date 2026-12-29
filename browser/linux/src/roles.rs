@@ -12,10 +12,12 @@ use hxweb_tls::TrustStore;
 use hxweb_wire::{Command, Pointer, Reply, Report};
 
 use crate::pipes::{read_all, read_frame, widen, write_frame};
+use crate::training;
 
 pub const OWN_PROGRAM: &str = "/proc/self/exe";
 pub const PAGE: &str = "--page";
 const FETCH: &str = "--fetch";
+const TRAIN: &str = "--train";
 const IDLE: Duration = Duration::from_secs(3600);
 const PAGE_MEMORY: u64 = 2 << 30;
 const FETCH_MEMORY: u64 = 1 << 30;
@@ -138,6 +140,7 @@ pub fn run() -> Option<ExitCode> {
     let outcome = match role.as_str() {
         PAGE => page(),
         FETCH => fetch(),
+        TRAIN => training::run(),
         _ => return None,
     };
     match outcome {

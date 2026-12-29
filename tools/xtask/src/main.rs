@@ -1282,6 +1282,73 @@ fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
     Some(target.join("release").join(name))
 }
 
+const PROFILE_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, String> {
+    let target = root().join("target").join(folder);
+    let mut build = cargo();
+    build
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "nook-browser-linux",
+            "--bin",
+            "nook-browser-linux",
+        ])
+        .env("CARGO_TARGET_DIR", &target);
+    if let Some(flags) = flags {
+        let given = std::env::var("RUSTFLAGS").unwrap_or_default();
+        build.env("RUSTFLAGS", format!("{given} {flags}").trim());
+    }
+    run_step("nook-browser-linux", &mut build)?;
+    Ok(target.join("release").join("nook-browser-linux"))
+}
+
+fn is_recent(path: &Path) -> bool {
+    let age = path
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok());
+    age.is_some_and(|a| a < PROFILE_AGE)
+}
+
+fn train_browser(profile: &Path) -> Result<(), String> {
+    let samples = root().join("target/pgo/samples");
+    if samples.exists() {
+        std::fs::remove_dir_all(&samples).map_err(|e| format!("{}: {e}", samples.display()))?;
+    }
+    println!("browser: measuring a training page, so that the compiler knows the busy code");
+    let flags = format!("-Cprofile-generate={}", samples.display());
+    let program = compile_browser("pgo/measured", Some(flags))?;
+    run_step("training", Command::new(program).arg("--train"))?;
+    let mut merge = Command::new("llvm-profdata");
+    merge.arg("merge").arg("-o").arg(profile).arg(&samples);
+    run_step("llvm-profdata", &mut merge)
+}
+
+fn build_browser() -> Result<PathBuf, String> {
+    let profile = root().join("target/pgo/browser.profdata");
+    let has_tool = Command::new("llvm-profdata")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_tool
+        && !is_recent(&profile)
+        && let Err(problem) = train_browser(&profile)
+    {
+        println!("browser: no profile, building without one ({problem})");
+    }
+    println!("browser: building the browser, after a change this takes a few minutes");
+    if has_tool && profile.exists() {
+        let flags = format!("-Cprofile-use={}", profile.display());
+        return compile_browser("pgo/used", Some(flags));
+    }
+    println!("browser: without llvm-profdata (package llvm) the browser is about a quarter slower");
+    compile_browser("", None)
+}
+
 fn open_browser(pages: &[String]) -> Result<(), String> {
     let player = media_libraries_exist()
         .then(|| build_helper("media", "hxweb-media"))
@@ -1293,20 +1360,9 @@ fn open_browser(pages: &[String]) -> Result<(), String> {
     if painter.is_none() {
         println!("browser: the GPU painter is off, WebGL is drawn on the processor");
     }
-    println!("browser: building the browser, after a change this takes a few minutes");
-    run_step(
-        "nook-browser-linux",
-        cargo().args([
-            "build",
-            "--release",
-            "-p",
-            "nook-browser-linux",
-            "--bin",
-            "nook-browser-linux",
-        ]),
-    )?;
+    let program = build_browser()?;
     println!("browser: opening the window");
-    let mut command = Command::new(root().join("target/release/nook-browser-linux"));
+    let mut command = Command::new(program);
     for (variable, path) in [("HXWEB_MEDIA", player), ("HXWEB_GPU", painter)] {
         if let Some(path) = path {
             command.env(variable, path);

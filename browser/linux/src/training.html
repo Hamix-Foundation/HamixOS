@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>training</title>
+<style>
+  :root { --accent: #3186ff; }
+  body { margin: 0; font: 15px sans-serif; color: #222; }
+  header { position: sticky; top: 0; display: flex; gap: 12px; padding: 8px 16px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
+  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 16px; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; background: linear-gradient(#fff, #f4f6fb); }
+  .card:nth-child(3n) { box-shadow: 0 4px 16px rgba(0, 0, 0, .12); }
+  .card h2 { margin: 0 0 6px; font-size: 18px; color: var(--accent); }
+  .card p:empty { display: none; }
+  .card p + span::before { content: "• "; }
+  .chip { display: inline-block; padding: 2px 8px; border-radius: 9px; background: conic-gradient(#3186ff, #34a853, #3186ff); color: #fff; }
+  .wide { grid-column: span 2; transform: rotate(.3deg); opacity: .95; }
+  table { border-collapse: collapse; } td { border: 1px solid #ccc; padding: 2px 6px; }
+  ul > li:hover, a.external[href^="https"] { text-decoration: underline; }
+  @media (max-width: 600px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header><strong>HamixOS</strong><a class="external" href="https://example.com/">посилання</a><input value="пошук"><button>Знайти</button></header>
+<main></main>
+<svg width="200" height="60" viewBox="0 0 200 60"><path d="M10 50 C 40 10, 70 10, 100 50 S 160 90, 190 30" fill="none" stroke="#ea4335" stroke-width="3"/><circle cx="40" cy="30" r="18" fill="#fbbc04"/></svg>
+<script>
+(function () {
+  var main = document.querySelector('main');
+  var words = 'швидкий браузер малює сторінки скрипти стилі шрифти the quick brown fox jumps over the lazy dog'.split(' ');
+  var say = function (seed, count) { var out = []; for (var i = 0; i < count; i++) out.push(words[(seed * 7 + i * 3) % words.length]); return out.join(' '); };
+  var card = function (i) {
+    var box = document.createElement('section');
+    box.className = 'card' + (i % 11 === 0 ? ' wide' : '');
+    box.innerHTML = '<h2>' + say(i, 3) + '</h2><p>' + say(i, 30) + '</p><span class="chip">' + i + '</span>' +
+      '<ul><li>' + say(i + 1, 5) + '</li><li><em>' + say(i + 2, 4) + '</em></li></ul><table><tr><td>' + i + '</td><td>' + say(i, 2) + '</td></tr></table>';
+    return box;
+  };
+  class Counter { constructor() { this.total = 0; this.seen = new Map(); } add(key, value) { this.total += value; this.seen.set(key, (this.seen.get(key) || 0) + 1); return this; } }
+  var compute = function () {
+    var counter = new Counter(), list = [], text = '';
+    for (var i = 0; i < 60000; i++) {
+      var item = { id: i, name: 'item' + (i % 100), score: (i * 31) % 97, tags: [i & 1, i & 3] };
+      list.push(item);
+      counter.add(item.name, item.score);
+      if (i % 100 === 0) text += item.name + ',';
+    }
+    list.filter((x) => x.score > 50).map((x) => x.score * 2).reduce((a, b) => a + b, 0);
+    list.forEach(function (x) { x.score += x.tags.length; });
+    list.sort((a, b) => a.score - b.score || a.id - b.id);
+    for (var [key, count] of counter.seen) text += `${key}:${count};`;
+    var parsed = JSON.parse(JSON.stringify(list.slice(0, 2000)));
+    var found = text.replace(/item(\d+)/g, (m, n) => 'i' + n).split(/[,;]/).filter(Boolean);
+    var join = function () { return Array.prototype.join.call(arguments, '-'); };
+    for (var j = 0; j < 5000; j++) join.apply(null, [j, j + 1]);
+    for (var k = 0, sum = 0; k < text.length; k++) sum += text.charCodeAt(k) + (String(k).indexOf('1') >= 0 ? 1 : 0);
+    var spread = [...parsed.map(({ id, ...rest }) => ({ ...rest, id }))];
+    return found.length + spread.length + sum + counter.total;
+  };
+  var round = 0;
+  var step = function () {
+    if (round < 6) {
+      var fragment = document.createDocumentFragment();
+      for (var i = 0; i < 60; i++) fragment.appendChild(card(round * 60 + i));
+      main.appendChild(fragment);
+      compute();
+    } else if (round < 40) {
+      var cards = main.children;
+      var one = cards[(round * 13) % cards.length];
+      one.querySelector('h2').textContent = say(round, 4);
+      one.classList.toggle('wide');
+      one.style.width = (200 + round) + 'px';
+      document.body.offsetHeight;
+      one.getBoundingClientRect();
+      getComputedStyle(one).color;
+      document.querySelectorAll('.card p + span').length;
+    } else {
+      document.title = 'trained';
+      return;
+    }
+    round++;
+    setTimeout(step, 20);
+  };
+  setTimeout(step, 0);
+})();
+</script>
+</body>
+</html>

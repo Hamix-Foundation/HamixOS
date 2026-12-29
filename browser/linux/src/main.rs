@@ -7,6 +7,7 @@ mod pipes;
 mod player;
 mod roles;
 mod socket;
+mod training;
 mod window;
 
 use std::process::ExitCode;
