@@ -131,7 +131,15 @@ pub fn parse_fragment(document: &mut Document, context: &str, text: &str) -> Nod
         fragment: true,
         scripting: true,
     };
-    builder.run(text);
+    if !RAW.contains(&context) && context != "noscript" {
+        builder.run(text);
+    } else if matches!(context, "title" | "textarea") {
+        let mut plain = String::with_capacity(text.len());
+        unescape_into(&mut plain, text, false);
+        builder.text(&plain);
+    } else {
+        builder.text(text);
+    }
     let children: Vec<NodeId> = document.children(root).collect();
     children.into_iter().for_each(|c| {
         document.append(fragment, c);

@@ -1626,3 +1626,16 @@ fn the_summary_of_a_closed_details_is_matched_under_it() {
     assert_eq!(marked("x>details>summary { list-style: none }"), 0);
     assert_eq!(marked("x details summary { list-style: none }"), 0);
 }
+
+#[test]
+fn text_set_as_the_html_of_a_raw_element_stays_text() {
+    let tab = opened(
+        "<p id=out></p><script>const read = (tag, html) => { const e = document.createElement(tag); e.innerHTML = html; \
+         return e.childNodes.length + ':' + e.textContent; }; document.getElementById('out').textContent = \
+         [read('script', 'a<b&&c>d &amp;'), read('style', 'p>q{}'), read('textarea', '<i>&amp;'), read('div', '<i>x</i>')]\
+         .join('|');</script>",
+    );
+    let page = tab.page().expect("page");
+    let out = page.document.by_id("out").expect("out");
+    assert_eq!(page.document.text_content(out), "1:a<b&&c>d &amp;|1:p>q{}|1:<i>&|1:x");
+}
