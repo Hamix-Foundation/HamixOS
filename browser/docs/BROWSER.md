@@ -10,6 +10,8 @@ nook-browser https://uk.wikipedia.org/
 cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий браузер у вікні Wayland на Linux
 ```
 
+На Linux змінна середовища `NOOK_CONSOLE=1` друкує в термінал консоль сторінки та помилки її скриптів.
+
 | Клавіші | Дія |
 |---|---|
 | `Ctrl+L` | адреса або пошук |

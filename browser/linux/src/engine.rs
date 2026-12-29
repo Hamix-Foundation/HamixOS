@@ -14,6 +14,8 @@ use crate::pipes::{read_all, widen, write_all};
 use crate::player::{self, Helper, Player};
 use crate::roles::{OWN_PROGRAM, PAGE};
 
+const CONSOLE: &str = "NOOK_CONSOLE";
+
 #[derive(Default)]
 struct Crew {
     player: Option<Player>,
@@ -47,8 +49,14 @@ impl Engine {
         let is_closed = Arc::new(AtomicBool::new(false));
         let (filled, closed, waker) = (reports.clone(), is_closed.clone(), events.clone());
         std::thread::Builder::new().spawn(move || write_all(input, &waiting, Command::encode))?;
+        let shows_console = std::env::var_os(CONSOLE).is_some();
         std::thread::Builder::new().spawn(move || {
             read_all(output, Report::decode, |report| {
+                if let Report::Log(text) = &report
+                    && shows_console
+                {
+                    eprintln!("page: {text}");
+                }
                 filled.lock().unwrap_or_else(PoisonError::into_inner).push(report);
                 waker.send(Event::Page).is_ok()
             });
