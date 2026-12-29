@@ -1302,3 +1302,13 @@ fn an_absolute_child_of_a_flex_container_takes_its_aligned_place() {
     let icon = by_id(&shown, "icon");
     assert_eq!((icon.x, icon.y), (8.0 + 190.0, 8.0 + 15.0));
 }
+
+#[test]
+fn a_textarea_is_as_tall_as_its_rows_whatever_its_padding() {
+    let page = "<style>body{margin:0}textarea{line-height:20px;border:none;border-bottom:8px solid transparent;\
+        padding:14px 0 0;box-sizing:border-box;display:flex;outline:none}</style><textarea rows=1></textarea>\
+        <textarea rows=3></textarea><script>console.log([...document.querySelectorAll('textarea')]\
+        .map((t) => t.getBoundingClientRect().height).join())</script>";
+    let log = scripted(page, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "42,82"), "{log:#?}");
+}

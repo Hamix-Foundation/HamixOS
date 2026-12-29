@@ -115,7 +115,6 @@ pub fn presentational(document: &Document, id: NodeId, element: &Element) -> Vec
     if tag == "textarea" {
         let count = |name: &str, default: u32| element.get(name).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
         set("width", &format!("calc({}ch * 1.1 + 6px)", count("cols", 20).min(1000)));
-        set("height", &format!("calc({}lh + 6px)", count("rows", 2).min(1000)));
     }
     if tag == "input"
         && let Some(size) = element.get("size").and_then(|v| v.trim().parse::<u32>().ok())

@@ -1769,19 +1769,6 @@ impl<'a> Canvas<'a> {
             }
             _ => {}
         }
-        let shows_focus = matches!(
-            controls::kind_of(element),
-            Some(ControlKind::Text | ControlKind::Area | ControlKind::Select)
-        );
-        if shows_focus && self.focus.is_some_and(|f| f.node == node) && !style.border_widths().iter().all(|w| *w == 0.0)
-        {
-            self.ring(
-                snapped(&area),
-                corners(style, area.width, area.height),
-                [1.0; 4],
-                [accent; 4],
-            );
-        }
     }
 
     fn slider(&mut self, area: &Bounds, share: f32, accent: Rgba) {

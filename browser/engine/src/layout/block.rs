@@ -184,7 +184,7 @@ impl Layouter<'_> {
             after = margin;
             content
         };
-        let natural = content + space.along();
+        let natural = self.rows_height(id).unwrap_or(content) + space.along();
         let from_ratio = style
             .aspect_ratio
             .filter(|_| style.height == Size::Auto)
@@ -212,6 +212,13 @@ impl Layouter<'_> {
         self.center_control(id, content);
         self.find_baseline(id);
         after
+    }
+
+    fn rows_height(&self, id: FrameId) -> Option<f32> {
+        let frame = self.frame(id);
+        let element = self.document.element(frame.node?).filter(|e| e.tag == "textarea")?;
+        let rows = element.get("rows").and_then(|v| v.trim().parse().ok()).unwrap_or(2u16);
+        Some(f32::from(rows.clamp(1, 1000)) * frame.style.line_height_px())
     }
 
     pub(super) fn is_control(&self, id: FrameId) -> bool {

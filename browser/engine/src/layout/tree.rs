@@ -486,6 +486,19 @@ impl Builder<'_, '_> {
             return vec![self.add(Frame::new(Some(node), style, Kind::Replaced(replaced)))];
         }
         let shown = controls::shown_text(self.document, node, element);
+        if shown.is_some() && matches!(element.tag.as_str(), "input" | "textarea") {
+            let display = match style.display {
+                Display::Flex | Display::Grid => Display::Block,
+                Display::InlineFlex | Display::InlineGrid => Display::InlineBlock,
+                other => other,
+            };
+            if display != style.display {
+                style = Rc::new(Style {
+                    display,
+                    ..(*style).clone()
+                });
+            }
+        }
         let children = match shown {
             Some(shown) => {
                 let text_style = match shown.placeholder {
