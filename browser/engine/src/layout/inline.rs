@@ -253,6 +253,8 @@ impl Layouter<'_> {
             fonts: self.fonts,
         };
         self.collect(id, &mut collector);
+        collector.pieces.text.shrink_to_fit();
+        collector.pieces.list.shrink_to_fit();
         let pieces = Rc::new(collector.pieces);
         self.frame_mut(id).pieces = Some(pieces.clone());
         pieces
@@ -449,6 +451,7 @@ impl Layouter<'_> {
                 self.cut_line(line, id, left + width, false);
             }
         }
+        flow.lines.shrink_to_fit();
         self.frame_mut(id).lines = flow.lines;
         bottom - top
     }
@@ -953,7 +956,9 @@ impl Layouter<'_> {
             spans[open.span].width = (end - open.from).max(0.0);
         }
         if !empty {
+            spans.reserve_exact(parts.len());
             spans.append(&mut parts);
+            spans.shrink_to_fit();
             flow.lines.push(Line {
                 y: flow.y,
                 height,

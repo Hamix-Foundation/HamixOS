@@ -120,6 +120,7 @@ pub fn build<'a>(
         builder.adopt(root, children);
         builder.normalize(root);
     }
+    builder.frames.shrink_to_fit();
     Tree {
         frames: builder.frames,
         root,

@@ -96,6 +96,7 @@ impl<'a> Tokenizer<'a> {
                 None => return (attributes, closed),
                 Some(b'>') => {
                     self.at += 1;
+                    attributes.shrink_to_fit();
                     return (attributes, closed);
                 }
                 Some(b'/') => {
