@@ -361,6 +361,14 @@ impl<'a> Canvas<'a> {
         if !frame.is_container() || !frame.style.clips() || self.is_root_like(frame) {
             return None;
         }
+        if let Some((area, content)) = frame.scroll_box() {
+            let node = frame.node?;
+            return Some(Space::Layer(Layer::Scroller {
+                id: node.0,
+                area: snapped(&area),
+                content: content.ceil() as u32,
+            }));
+        }
         let style = &frame.style;
         let [top, right, bottom, left] = style.border_widths();
         let area = Bounds {
@@ -369,15 +377,6 @@ impl<'a> Canvas<'a> {
             width: (frame.width - left - right).max(0.0),
             height: (frame.height - top - bottom).max(0.0),
         };
-        let content = frame.content_height + style.padding_top.px + style.padding_bottom.px;
-        if style.scrolls() && content > area.height + 1.0 && area.height > 0.0 {
-            let node = frame.node?;
-            return Some(Space::Layer(Layer::Scroller {
-                id: node.0,
-                area: snapped(&area),
-                content: content.ceil() as u32,
-            }));
-        }
         let mut area = area;
         if style.overflow_x == Overflow::Visible {
             (area.x, area.width) = (-1e6, 2e6);

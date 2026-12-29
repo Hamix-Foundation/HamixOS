@@ -1368,3 +1368,48 @@ fn background_layers_keep_their_own_boxes() {
     let log = scripted(page, &[], Duration::from_millis(200));
     assert!(log.iter().any(|l| l == "true rgb(0, 0, 255)"), "{log:#?}");
 }
+
+#[test]
+fn scripts_scroll_boxes_and_hear_about_it() {
+    let page = "<body style='margin:0'><div id=box style='height:100px;overflow-y:scroll'>\
+        <div style='height:100px'></div><div id=two style='height:100px'></div><div id=three style='height:100px'></div>\
+        </div><script>\
+        const box = document.getElementById('box'), at = (id) => Math.round(document.getElementById(id)\
+            .getBoundingClientRect().top);\
+        let heard = 0; box.addEventListener('scroll', () => heard++);\
+        setTimeout(() => { const seen = [box.scrollHeight, box.scrollTop];\
+            box.scrollBy({ top: 100 }); seen.push(box.scrollTop, at('two'));\
+            document.getElementById('three').scrollIntoView(); seen.push(box.scrollTop, at('three'));\
+            box.scrollTo(0, 9999); seen.push(box.scrollTop); box.scrollTop = -5; seen.push(box.scrollTop);\
+            setTimeout(() => console.log(seen.join() + ' ' + heard), 20); }, 50)\
+        </script>";
+    let log = scripted(page, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "300,0,100,0,200,0,200,0 3"), "{log:#?}");
+}
+
+#[test]
+fn a_page_hears_the_wheel_and_may_keep_it() {
+    let page = "<body style='margin:0'><div id=kept style='height:100px'></div><div style='height:100px'></div>\
+        <script>document.getElementById('kept').addEventListener('wheel', (e) => e.preventDefault())</script>";
+    let mut tab = opened(page);
+    tab.take_reports();
+    let mut said = |y: i32, scrolled: bool| {
+        tab.command(Command::Wheel {
+            x: 10,
+            y,
+            delta: 110,
+            scrolled,
+        });
+        let reports = tab.take_reports().into_iter();
+        let heard = reports.filter_map(|r| match r {
+            Report::HoldsWheel(holds) => Some(format!("holds {holds}")),
+            Report::Unwheeled { delta, .. } => Some(format!("back {delta}")),
+            _ => None,
+        });
+        heard.collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(said(50, true), "holds true");
+    assert_eq!(said(50, false), "");
+    assert_eq!(said(150, false), "holds false, back 110");
+    assert_eq!(said(150, true), "");
+}

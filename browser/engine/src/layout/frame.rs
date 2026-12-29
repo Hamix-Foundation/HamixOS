@@ -226,6 +226,22 @@ impl Frame {
             || !matches!(self.style.display, Display::Block | Display::ListItem | Display::Inline)
     }
 
+    pub fn scroll_box(&self) -> Option<(Bounds, f32)> {
+        let style = &self.style;
+        if !self.is_container() || !style.clips() || !style.scrolls() {
+            return None;
+        }
+        let [top, right, bottom, left] = style.border_widths();
+        let area = Bounds {
+            x: self.place.x + left,
+            y: self.place.y + top,
+            width: (self.width - left - right).max(0.0),
+            height: (self.height - top - bottom).max(0.0),
+        };
+        let content = self.content_height + style.padding_top.px + style.padding_bottom.px;
+        (content > area.height + 1.0 && area.height > 0.0).then_some((area, content))
+    }
+
     pub fn bounds(&self) -> Bounds {
         Bounds {
             x: self.place.x,

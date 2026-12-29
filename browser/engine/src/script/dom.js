@@ -734,7 +734,7 @@
     getBoundingClientRect() {
       const found = native.bounds(this);
       if (!found) return new DOMRect();
-      return new DOMRect(found[0], found[1] - native.view()[2], found[2], found[3]);
+      return new DOMRect(found[0], found[1] - native.view()[2] - native.above(this), found[2], found[3]);
     }
     getClientRects() {
       const found = native.bounds(this);
@@ -762,25 +762,44 @@
       return Math.max(0, this.offsetHeight - this.clientTop - (parseFloat(native.computed(this, "border-bottom-width")) || 0));
     }
     get scrollWidth() { return this === document.documentElement || this === document.body ? native.extent()[0] : this.clientWidth; }
-    get scrollHeight() { return this === document.documentElement || this === document.body ? native.extent()[1] : this.clientHeight; }
-    get scrollTop() { return this === document.documentElement ? native.view()[2] : 0; }
-    set scrollTop(value) { if (this === document.documentElement || this === document.body) native.scroll(value); }
+    get scrollHeight() { return this === document.documentElement || this === document.body ? native.extent()[1] : this.clientHeight + native.room(this); }
+    get scrollTop() { return this === document.documentElement ? native.view()[2] : native.scrolled(this); }
+    set scrollTop(value) {
+      if (this === document.documentElement || this === document.body) return native.scroll(value);
+      if (!native.scrollbox(this, value)) return;
+      setTimeout(() => {
+        this.dispatchEvent(new Event("scroll"));
+        this.dispatchEvent(new Event("scrollend"));
+        lookLater();
+      }, 0);
+    }
     get scrollLeft() { return 0; }
     set scrollLeft(value) {}
     scrollIntoView(options) {
-      const found = native.bounds(this);
-      if (!found) return;
-      const [, height, top] = native.view();
       const block = typeof options === "object" && options ? options.block : options === false ? "end" : "start";
-      const above = found[1] < top, below = found[1] + found[3] > top + height;
-      if (block === "nearest" && !above && !below) return;
-      if (block === "center") native.scroll(found[1] - (height - found[3]) / 2);
-      else if (block === "end" || (block === "nearest" && below)) native.scroll(found[1] + found[3] - height);
-      else native.scroll(found[1]);
+      const shift = (top, size, from, room) => {
+        const above = top < from, below = top + size > from + room;
+        if (block === "center") return top - from - (room - size) / 2;
+        if (block === "nearest" && !above && !below) return 0;
+        return block === "end" || (block === "nearest" && below) ? top + size - from - room : top - from;
+      };
+      if (!native.bounds(this)) return;
+      for (let box = this.parentElement; box && box !== document.body && box !== document.documentElement; box = box.parentElement) {
+        if (!native.room(box)) continue;
+        const own = this.getBoundingClientRect(), outer = box.getBoundingClientRect();
+        box.scrollTop += shift(own.top, own.height, outer.top, box.clientHeight);
+      }
+      const own = this.getBoundingClientRect();
+      const [, height, top] = native.view();
+      const by = shift(own.top, own.height, 0, height);
+      if (by) native.scroll(top + by);
     }
-    scrollTo() {}
-    scrollBy() {}
-    scroll() {}
+    scrollTo(x, y) {
+      const top = typeof x === "object" && x ? x.top : y;
+      if (top !== undefined) this.scrollTop = top;
+    }
+    scrollBy(x, y) { this.scrollTop += (typeof x === "object" && x ? x.top : y) || 0; }
+    scroll(x, y) { this.scrollTo(x, y); }
     checkVisibility() { return !!native.bounds(this); }
     attachShadow(init) {
       if (!init || (init.mode !== "open" && init.mode !== "closed")) throw new TypeError("The mode of the shadow tree is not valid");
@@ -4281,6 +4300,7 @@
       const found = [];
       for (const [target, before] of [...seen]) {
         const box = native.bounds(target);
+        if (box) box[1] -= native.above(target);
         const shown = box ? Math.max(0, Math.min(last, box[1] + box[3]) - Math.max(first, box[1])) : 0;
         const touches = !!box && box[1] <= last && box[1] + box[3] >= first && target.isConnected;
         const ratio = !touches ? 0 : box[3] ? shown / box[3] : 1;

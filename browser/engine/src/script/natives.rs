@@ -980,6 +980,35 @@ const NATIVES: &[Method] = &[
         }
         push(page, Effect::Scroll(top))
     }),
+    ("room", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        page.ensure_layout();
+        Ok(f64::from(page.scroll_room(node)).into())
+    }),
+    ("scrolled", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let known = page.web.as_ref().and_then(|w| w.scrolled.get(&node));
+        Ok(f64::from(known.copied().unwrap_or(0)).into())
+    }),
+    ("above", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        Ok(f64::from(page.scrolled_above(node)).into())
+    }),
+    ("scrollbox", 2, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let offset = vm.number_arg(page, &call, 1)?;
+        page.ensure_layout();
+        let offset = (offset as i32).clamp(0, page.scroll_room(node));
+        let Some(web) = &mut page.web else {
+            return Ok(false.into());
+        };
+        if web.scrolled.get(&node).copied().unwrap_or(0) == offset {
+            return Ok(false.into());
+        }
+        web.scrolled.insert(node, offset);
+        web.effects.push(Effect::ScrollBox(node, offset));
+        Ok(true.into())
+    }),
     ("focus", 1, |vm, page, call| {
         let node = vm.arg(&call, 0);
         push(page, Effect::Focus(node_of(vm, &node)))

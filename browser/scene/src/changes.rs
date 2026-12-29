@@ -43,12 +43,12 @@ fn differing(old: &[Item], new: &[Item]) -> Option<(Vec<bool>, Vec<bool>)> {
     Some((marked(old.len()), marked(new.len())))
 }
 
-pub fn still_places(scene: &Scene, view: View) -> Damage {
+pub fn still_places(scene: &Scene, view: View, offsets: &Offsets) -> Damage {
     let is_still = |i: &Item| matches!(i, Item::PushLayer(Layer::Fixed | Layer::Sticky { .. }));
     let still: Vec<bool> = scene.items.iter().map(is_still).collect();
     let mut out = Damage::new();
     if still.contains(&true) {
-        mark(scene, &still, view, &Offsets::new(), &mut out);
+        mark(scene, &still, view, offsets, &mut out);
     }
     out
 }

@@ -291,19 +291,11 @@ impl Window {
             self.stale = true;
             return;
         }
-        let (x, y) = (self.pointer.0, self.pointer.1 - self.top());
-        if let Some(tab) = self.tab()
-            && let Some((id, limit)) = tab.scroller_at(x, y)
-        {
-            let offset = tab.offsets.get(&id).copied().unwrap_or(0);
-            let next = (offset + step).clamp(0, limit);
-            if next != offset {
-                tab.offsets.insert(id, next);
-                self.canvas.invalidate();
-                return self.scrolled();
-            }
+        let (at, height) = ((self.pointer.0, self.pointer.1 - self.top()), self.page.1);
+        if let Some(tab) = self.tab() {
+            tab.wheel(at, step, height);
+            self.stale = true;
         }
-        self.scroll_by(step);
     }
 
     fn view(&self) -> Rect {

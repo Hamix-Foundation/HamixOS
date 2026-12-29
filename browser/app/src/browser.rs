@@ -555,20 +555,11 @@ impl<'a> Browser<'a> {
     }
 
     fn wheel(&mut self, x: i32, y: i32, amount: i32) {
-        let step = -amount * WHEEL_STEP;
-        let Some(tab) = self.tab() else {
-            return;
-        };
-        if let Some((id, limit)) = tab.scroller_at(x, y) {
-            let offset = tab.offsets.get(&id).copied().unwrap_or(0);
-            let next = (offset + step).clamp(0, limit);
-            if next != offset {
-                tab.offsets.insert(id, next);
-                self.canvas.invalidate();
-                return self.scrolled();
-            }
+        let height = self.size.1;
+        if let Some(tab) = self.tab() {
+            tab.wheel((x, y), -amount * WHEEL_STEP, height);
+            self.stale = true;
         }
-        self.scroll_by(step);
     }
 
     fn mouse(&mut self, event: &Event) -> bool {

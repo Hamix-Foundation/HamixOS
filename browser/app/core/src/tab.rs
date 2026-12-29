@@ -51,6 +51,7 @@ pub struct Tab<L> {
     pub title: String,
     pub top: i32,
     pub goal: i32,
+    holds_wheel: bool,
     pub loading: bool,
     pub progress: (u32, u32),
     pub link: Option<String>,
@@ -110,6 +111,7 @@ impl<L: Link> Tab<L> {
             title: String::from("New tab"),
             top: 0,
             goal: 0,
+            holds_wheel: false,
             loading: false,
             progress: (0, 0),
             link: None,
@@ -187,6 +189,27 @@ impl<L: Link> Tab<L> {
             top: self.top,
             offsets: self.offsets.iter().map(|(id, offset)| (*id, *offset)).collect(),
         });
+    }
+
+    pub fn wheel(&mut self, (x, y): (i32, i32), delta: i32, height: u32) {
+        let scrolled = !self.holds_wheel;
+        self.send(Command::Wheel { x, y, delta, scrolled });
+        if scrolled {
+            self.scroll_at((x, y), delta, height);
+        }
+    }
+
+    fn scroll_at(&mut self, (x, y): (i32, i32), delta: i32, height: u32) {
+        if let Some((id, limit)) = self.scroller_at(x, y) {
+            let offset = self.offsets.get(&id).copied().unwrap_or(0);
+            let next = offset.saturating_add(delta).clamp(0, limit);
+            if next != offset {
+                self.offsets.insert(id, next);
+                self.marks = None;
+                return self.tell_scroll();
+            }
+        }
+        self.goal = self.goal.saturating_add(delta).clamp(0, self.limit(height).max(0));
     }
 
     pub fn take_reports(&self) -> (Vec<Report>, bool) {
@@ -275,6 +298,7 @@ impl<L: Link> Tab<L> {
             self.link = None;
             self.over_text = false;
             self.offsets.clear();
+            self.holds_wheel = false;
             self.sketches.clear();
             self.marks = None;
         }
@@ -419,6 +443,11 @@ impl<L: Link> Tab<L> {
                     self.restore = None;
                     news.chrome = true;
                     news.finished = true;
+                }
+                Report::HoldsWheel(holds) => self.holds_wheel = holds,
+                Report::Unwheeled { x, y, delta } => {
+                    self.scroll_at((x, y), delta, height);
+                    news.scene = true;
                 }
                 Report::ScrollPart(id, offset) => {
                     self.offsets.insert(id, offset);

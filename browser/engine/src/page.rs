@@ -1305,6 +1305,26 @@ impl Page {
         }
     }
 
+    pub fn scroll_room(&self, node: NodeId) -> i32 {
+        let root_like = [self.document.root_element(), self.document.body()];
+        if root_like.contains(&Some(node)) {
+            return 0;
+        }
+        let frame = self.frames.iter().find(|f| f.node == Some(node) && !f.anonymous);
+        let extent = frame.and_then(|f| f.scroll_box());
+        extent.map_or(0, |(area, content)| (content - area.height).ceil() as i32)
+    }
+
+    pub fn scrolled_above(&self, node: NodeId) -> i32 {
+        let Some(web) = self.web.as_ref().filter(|w| !w.scrolled.is_empty()) else {
+            return 0;
+        };
+        let parent = |n: &NodeId| self.document.parent(*n).or_else(|| self.document.host(*n));
+        std::iter::successors(parent(&node), parent)
+            .filter_map(|n| web.scrolled.get(&n))
+            .sum()
+    }
+
     pub fn bounds(&self, node: NodeId) -> Option<Bounds> {
         let places = self.places.get_or_init(|| {
             let mut places: Vec<Option<Bounds>> = Vec::new();

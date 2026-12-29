@@ -171,6 +171,13 @@ impl Driver {
                     .for_each(|action| self.point(action, place));
             }
             "scroll" => self.scroll(rest.parse().ok()?),
+            "wheel" => {
+                let (place, by) = rest.rsplit_once(' ')?;
+                let (x, y) = place.split_once(' ')?;
+                let at = (x.parse().ok()?, y.parse().ok()?);
+                self.tab.wheel(at, by.parse().ok()?, self.size.1);
+                self.is_stale = true;
+            }
             "type" => rest.chars().for_each(|c| self.press(Key::Char(c))),
             "key" => self.press(match rest {
                 "enter" => Key::Enter,

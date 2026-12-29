@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxdraw::{Damage, Image, ImageMut, Rect};
-use hxweb_scene::{Layers, Painter, Typefaces, View, still_places};
+use hxweb_scene::{Layers, Offsets, Painter, Typefaces, View, still_places};
 
 use crate::tab::{Link, Tab};
 
@@ -17,6 +17,7 @@ pub struct Canvas {
     still: Damage,
     late: Vec<Rect>,
     layers: Layers,
+    offsets: Offsets,
     pictured: u64,
 }
 
@@ -38,7 +39,11 @@ impl Canvas {
         let marks = tab.take_marks();
         self.valid &= marks.is_some();
         let delta = tab.top - self.top;
-        let slides = delta.unsigned_abs() < height && tab.offsets.is_empty();
+        if self.offsets != tab.offsets {
+            self.offsets.clone_from(&tab.offsets);
+            self.invalidate();
+        }
+        let slides = delta.unsigned_abs() < height;
         self.valid &= delta == 0 || slides;
         self.top = tab.top;
         let whole = Rect::sized(width, height);
@@ -47,7 +52,7 @@ impl Canvas {
             scroll: tab.top,
         };
         let late = core::mem::take(&mut self.late);
-        let still = core::mem::replace(&mut self.still, still_places(&tab.scene, view));
+        let still = core::mem::replace(&mut self.still, still_places(&tab.scene, view, &tab.offsets));
         if !core::mem::replace(&mut self.valid, true) {
             self.repaint(tab, faces, whole);
             damage.add(whole);

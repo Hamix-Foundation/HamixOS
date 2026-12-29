@@ -204,6 +204,12 @@ impl Document {
         &mut self.nodes[id.0 as usize]
     }
 
+    pub fn holds_element(&self, id: NodeId) -> bool {
+        self.nodes
+            .get(id.0 as usize)
+            .is_some_and(|n| matches!(n.content, Content::Element(_)))
+    }
+
     pub fn element(&self, id: NodeId) -> Option<&Element> {
         match &self.node(id).content {
             Content::Element(element) => Some(element),

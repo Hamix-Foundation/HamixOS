@@ -130,6 +130,12 @@ pub enum Command {
         modifiers: Modifiers,
     },
     Insert(String),
+    Wheel {
+        x: i32,
+        y: i32,
+        delta: i32,
+        scrolled: bool,
+    },
     Scrolled {
         top: i32,
         offsets: Vec<(u32, i32)>,
@@ -242,6 +248,12 @@ pub enum Report {
     Finished,
     ScrollTo(i32),
     ScrollPart(u32, i32),
+    HoldsWheel(bool),
+    Unwheeled {
+        x: i32,
+        y: i32,
+        delta: i32,
+    },
     Editing(bool),
     OpenTab(String),
     Log(String),
@@ -319,6 +331,13 @@ impl Command {
                 }
             }
             Self::Stop => w.byte(6),
+            Self::Wheel { x, y, delta, scrolled } => {
+                w.byte(13);
+                w.signed(*x);
+                w.signed(*y);
+                w.signed(*delta);
+                w.flag(*scrolled);
+            }
             Self::Film(notice) => {
                 w.byte(7);
                 w.block(&notice.encode());
@@ -404,6 +423,12 @@ impl Command {
                 });
                 Self::Files(files.collect::<Option<_>>()?)
             }
+            13 => Self::Wheel {
+                x: r.coordinate()?,
+                y: r.coordinate()?,
+                delta: r.coordinate()?,
+                scrolled: r.flag()?,
+            },
             _ => return None,
         })
     }
@@ -504,6 +529,16 @@ impl Report {
                 w.byte(15);
                 w.block(&order.encode());
             }
+            Self::HoldsWheel(holds) => {
+                w.byte(21);
+                w.flag(*holds);
+            }
+            Self::Unwheeled { x, y, delta } => {
+                w.byte(22);
+                w.signed(*x);
+                w.signed(*y);
+                w.signed(*delta);
+            }
             Self::Copied(text) => {
                 w.byte(17);
                 w.text(text);
@@ -564,6 +599,12 @@ impl Report {
             16 => Self::Drawn(Drawn::read(&mut r)?),
             17 => Self::Copied(r.text()?),
             18 => Self::Menu,
+            21 => Self::HoldsWheel(r.flag()?),
+            22 => Self::Unwheeled {
+                x: r.coordinate()?,
+                y: r.coordinate()?,
+                delta: r.coordinate()?,
+            },
             19 => Self::Pick {
                 multiple: r.flag()?,
                 folder: r.flag()?,

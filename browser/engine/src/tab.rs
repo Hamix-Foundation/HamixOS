@@ -364,6 +364,11 @@ impl Tab {
                 self.top = top as i32;
                 self.reports.push(Report::ScrollTo(self.top));
             }
+            Effect::ScrollBox(node, offset) => {
+                let id = node.0 ^ self.role.salt;
+                self.offsets.insert(id, offset);
+                self.reports.push(Report::ScrollPart(id, offset));
+            }
             Effect::Focus(node) => {
                 let page = self.page.as_ref();
                 let node = node.filter(|n| page.is_some_and(|p| p.is_control(*n) == Some(*n)));
@@ -397,6 +402,26 @@ impl Tab {
         if self.page.as_ref().is_some_and(|p| p.focus.is_some()) {
             self.focus(None, 0);
         }
+    }
+
+    fn take_offsets(&mut self, offsets: Vec<(u32, i32)>) -> Vec<NodeId> {
+        let salt = self.role.salt;
+        let changed = offsets
+            .iter()
+            .filter(|(id, offset)| self.offsets.get(id).copied().unwrap_or(0) != *offset);
+        let changed: Vec<(NodeId, i32)> = changed.map(|(id, offset)| (NodeId(id ^ salt), *offset)).collect();
+        self.offsets = offsets.into_iter().collect();
+        let Some(page) = &mut self.page else {
+            return Vec::new();
+        };
+        let own = changed
+            .into_iter()
+            .filter(|(node, _)| page.document.holds_element(*node));
+        let own: Vec<(NodeId, i32)> = own.collect();
+        if let Some(web) = &mut page.web {
+            web.scrolled.extend(own.iter().copied());
+        }
+        own.into_iter().map(|(node, _)| node).collect()
     }
 
     pub(crate) fn offset(&self, id: u32) -> i32 {
@@ -796,7 +821,7 @@ impl Tab {
             Command::Scrolled { top, offsets } => {
                 self.top = top;
                 self.scroll_embeds(&offsets);
-                self.offsets = offsets.into_iter().collect();
+                let moved = self.take_offsets(offsets);
                 if let Some(web) = self.page.as_mut().and_then(|p| p.web.as_mut()) {
                     web.top = top as f32;
                 }
@@ -804,7 +829,12 @@ impl Tab {
                     self.hover(self.find(place));
                 }
                 self.fire_heard(Some(ROOT), "scroll", &[("bubbles", true.into())]);
+                for node in moved {
+                    self.fire_heard(Some(node), "scroll", &[]);
+                    self.fire_heard(Some(node), "scrollend", &[]);
+                }
             }
+            Command::Wheel { x, y, delta, scrolled } => self.wheel((x, y), delta, scrolled),
             Command::Film(notice) => self.notice(notice),
             Command::Visible(is_visible) => self.set_visible(is_visible),
             Command::Stop => {
@@ -930,6 +960,24 @@ impl Tab {
         }
         for kind in ["pointerup", "mouseup"] {
             self.fire_heard(node, kind, &details);
+        }
+    }
+
+    fn wheel(&mut self, place: (i32, i32), delta: i32, scrolled: bool) {
+        let mut details = self.mouse(place, Modifiers::default()).to_vec();
+        details.extend([
+            ("deltaX", 0.0.into()),
+            ("deltaY", f64::from(delta).into()),
+            ("deltaMode", 0.0.into()),
+        ]);
+        let node = self.find(place).map(|f| f.0);
+        let prevented = !self.fire_heard(node, "wheel", &details);
+        if prevented == scrolled {
+            self.reports.push(Report::HoldsWheel(prevented));
+        }
+        if !prevented && !scrolled {
+            let (x, y) = place;
+            self.reports.push(Report::Unwheeled { x, y, delta });
         }
     }
 
