@@ -137,6 +137,7 @@ keywords!(Align, Auto; Auto "auto", Normal "normal", Stretch "stretch", Start "s
     Evenly "space-evenly", Left "left", Right "right", SelfStart "self-start", SelfEnd "self-end");
 keywords!(GridFlow, Row; Row "row", Column "column", Dense "dense");
 keywords!(CaptionSide, Top; Top "top", Bottom "bottom");
+keywords!(SnapAlign, None; None "none", Start "start", Center "center", End "end");
 keywords!(ObjectFit, Fill; Fill "fill", Contain "contain", Cover "cover", None "none", ScaleDown "scale-down");
 keywords!(Repeat, Both; Both "repeat", X "repeat-x", Y "repeat-y", None "no-repeat", Space "space", Round "round");
 keywords!(Direction, Ltr; Ltr "ltr", Rtl "rtl");
@@ -714,6 +715,8 @@ pub struct Style {
     pub accent: Option<Rgba>,
     pub bare: bool,
     pub isolated: bool,
+    pub snaps: bool,
+    pub snap_align: SnapAlign,
 }
 
 const FLEXIBLE: Track = Track {
@@ -905,6 +908,8 @@ impl Style {
             accent: None,
             bare: false,
             isolated: false,
+            snaps: false,
+            snap_align: SnapAlign::None,
         }
     }
 

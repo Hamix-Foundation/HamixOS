@@ -1315,6 +1315,11 @@ impl Page {
         extent.map_or(0, |(area, content)| (content - area.height).ceil() as i32)
     }
 
+    pub fn snapped(&self, node: NodeId, from: i32, to: i32, onward: bool) -> i32 {
+        let frame = self.frames.iter().find(|f| f.node == Some(node) && !f.anonymous);
+        frame.map_or(to, |f| f.snapped(&self.frames, from, to, onward))
+    }
+
     pub fn scrolled_above(&self, node: NodeId) -> i32 {
         let Some(web) = self.web.as_ref().filter(|w| !w.scrolled.is_empty()) else {
             return 0;

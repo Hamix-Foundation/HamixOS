@@ -1425,3 +1425,14 @@ fn what_sticks_out_of_a_child_can_be_scrolled_to() {
     let log = scripted(page, &[], Duration::from_millis(300));
     assert!(log.iter().any(|l| l == "200 100 0"), "{log:#?}");
 }
+
+#[test]
+fn a_snapping_box_rests_on_its_items() {
+    let page = "<body style='margin:0'><style>#box{height:100px;overflow-y:scroll;scroll-snap-type:y mandatory}\
+        #box div{height:90px;margin-bottom:10px;scroll-snap-align:start}</style>\
+        <div id=box><div></div><div></div><div></div></div><script>const box = document.getElementById('box');\
+        setTimeout(() => { const seen = []; for (const top of [80, 130, 190, 20]) { box.scrollTop = top; \
+            seen.push(box.scrollTop) } console.log(seen.join()) }, 50)</script>";
+    let log = scripted(page, &[], Duration::from_millis(300));
+    assert!(log.iter().any(|l| l == "100,100,200,0"), "{log:#?}");
+}

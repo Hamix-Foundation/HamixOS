@@ -192,6 +192,7 @@ fn flow_part(style: &Style, name: &str) -> Option<String> {
         "column-width" => style.column_width.map_or("auto".into(), px),
         "grid-auto-flow" => style.grid_flow.name().into(),
         "object-fit" => style.object_fit.name().into(),
+        "scroll-snap-align" => style.snap_align.name().into(),
         "aspect-ratio" => style.aspect_ratio.map_or("auto".into(), |ratio| ratio.to_string()),
         "clear" => style.clear.name().into(),
         "border-collapse" => flag(style.border_collapse, "collapse", "separate"),

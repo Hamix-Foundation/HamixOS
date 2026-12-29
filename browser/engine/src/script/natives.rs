@@ -998,11 +998,17 @@ const NATIVES: &[Method] = &[
         let node = node_arg(vm, &call, 0)?;
         let offset = vm.number_arg(page, &call, 1)?;
         page.ensure_layout();
-        let offset = (offset as i32).clamp(0, page.scroll_room(node));
+        let from = page
+            .web
+            .as_ref()
+            .and_then(|w| w.scrolled.get(&node))
+            .copied()
+            .unwrap_or(0);
+        let offset = page.snapped(node, from, (offset as i32).clamp(0, page.scroll_room(node)), false);
         let Some(web) = &mut page.web else {
             return Ok(false.into());
         };
-        if web.scrolled.get(&node).copied().unwrap_or(0) == offset {
+        if from == offset {
             return Ok(false.into());
         }
         web.scrolled.insert(node, offset);

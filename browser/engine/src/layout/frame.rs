@@ -1,7 +1,8 @@
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::inline::{Line, Pieces};
-use crate::css::{Display, Float, Position, Style};
+use crate::css::{Display, Float, Position, SnapAlign, Style};
 use crate::dom::NodeId;
 use crate::motion::Slot;
 
@@ -238,6 +239,38 @@ impl Frame {
                 }
             })
             .fold(f32::MIN, f32::max)
+    }
+
+    fn snap_points(&self, frames: &[Frame], area: Bounds, points: &mut Vec<f32>) {
+        for child in self.children.iter().filter_map(|c| frames.get(c.0 as usize)) {
+            let top = child.place.y - area.y;
+            match child.style.snap_align {
+                SnapAlign::None => {}
+                SnapAlign::Start => points.push(top),
+                SnapAlign::Center => points.push(top + (child.height - area.height) / 2.0),
+                SnapAlign::End => points.push(top + child.height - area.height),
+            }
+            if !child.style.clips() {
+                child.snap_points(frames, area, points);
+            }
+        }
+    }
+
+    pub fn snapped(&self, frames: &[Frame], from: i32, to: i32, onward: bool) -> i32 {
+        let Some((area, content)) = self.scroll_box(frames).filter(|_| self.style.snaps) else {
+            return to;
+        };
+        let room = (content - area.height).ceil() as i32;
+        let mut points = Vec::new();
+        self.snap_points(frames, area, &mut points);
+        let places = points.iter().map(|p| (p.round() as i32).clamp(0, room));
+        let ahead = |p: &i32| match to.cmp(&from) {
+            _ if !onward => true,
+            Ordering::Greater => *p >= to,
+            Ordering::Less => *p <= to,
+            Ordering::Equal => *p == from,
+        };
+        places.filter(ahead).min_by_key(|p| p.abs_diff(to)).unwrap_or(to)
     }
 
     pub fn scroll_box(&self, frames: &[Frame]) -> Option<(Bounds, f32)> {

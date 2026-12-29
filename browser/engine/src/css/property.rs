@@ -2128,6 +2128,8 @@ pub fn apply_values(
         }
         Property::Appearance => style.bare = keyword == "none",
         Property::Isolation => style.isolated = keyword == "isolate",
+        Property::ScrollSnapType => style.snaps = matches!(keyword, "y" | "block" | "both"),
+        Property::ScrollSnapAlign => style.snap_align = SnapAlign::named(keyword)?,
         Property::AccentColor => style.accent = optional_color(first, style, c)?,
     }
     Some(())

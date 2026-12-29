@@ -405,23 +405,27 @@ impl Tab {
     }
 
     fn take_offsets(&mut self, offsets: Vec<(u32, i32)>) -> Vec<NodeId> {
-        let salt = self.role.salt;
-        let changed = offsets
-            .iter()
-            .filter(|(id, offset)| self.offsets.get(id).copied().unwrap_or(0) != *offset);
-        let changed: Vec<(NodeId, i32)> = changed.map(|(id, offset)| (NodeId(id ^ salt), *offset)).collect();
-        self.offsets = offsets.into_iter().collect();
+        let before = std::mem::replace(&mut self.offsets, offsets.iter().copied().collect());
         let Some(page) = &mut self.page else {
             return Vec::new();
         };
-        let own = changed
-            .into_iter()
-            .filter(|(node, _)| page.document.holds_element(*node));
-        let own: Vec<(NodeId, i32)> = own.collect();
-        if let Some(web) = &mut page.web {
-            web.scrolled.extend(own.iter().copied());
+        let mut moved = Vec::new();
+        for (id, offset) in offsets {
+            let (node, from) = (NodeId(id ^ self.role.salt), before.get(&id).copied().unwrap_or(0));
+            if from == offset || !page.document.holds_element(node) {
+                continue;
+            }
+            let rest = page.snapped(node, from, offset, true);
+            if rest != offset {
+                self.offsets.insert(id, rest);
+                self.reports.push(Report::ScrollPart(id, rest));
+            }
+            if let Some(web) = &mut page.web {
+                web.scrolled.insert(node, rest);
+            }
+            moved.push(node);
         }
-        own.into_iter().map(|(node, _)| node).collect()
+        moved
     }
 
     pub(crate) fn offset(&self, id: u32) -> i32 {
