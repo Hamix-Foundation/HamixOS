@@ -896,3 +896,12 @@ fn a_proxy_lists_only_what_it_describes_as_enumerable() {
         "x;x;{\"x\":1};x;3;x",
     )]);
 }
+
+#[test]
+fn typed_arrays_share_an_abstract_class() {
+    check(&[(
+        "const T = Object.getPrototypeOf(Uint8Array); [T.name, new Float32Array(1) instanceof T, [] instanceof T, \
+         Object.getPrototypeOf(Int8Array) === T, T.prototype.constructor === T].join()",
+        "TypedArray,true,false,true,true",
+    )]);
+}

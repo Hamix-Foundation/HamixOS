@@ -366,9 +366,15 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
             make(vm, host, &call, Element::F64)
         }),
     ];
+    let shared = vm.native("TypedArray", 0, |vm, _, _| {
+        vm.type_error("Abstract class TypedArray not directly constructable")
+    });
+    vm.heap.define(shared, vm.known.prototype, base.into(), 0);
+    vm.heap.define(base, vm.known.constructor, shared.into(), HIDDEN);
     for (name, element, native) in kinds {
         let proto = vm.heap.alloc(Some(base), Kind::Plain);
         let class = vm.class(name, 3, native, proto);
+        vm.heap.set_proto(class, Some(shared));
         let key = vm.heap.named("BYTES_PER_ELEMENT");
         vm.heap.define(class, key, element.size().into(), 0);
         vm.heap.define(proto, key, element.size().into(), 0);
