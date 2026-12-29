@@ -11,7 +11,7 @@ use crate::cache::Cache;
 use crate::cookies::{Author, Jar, Reach};
 use crate::http::{Answer, exchange};
 use crate::names::Names;
-use crate::policy::{allows_header, is_local_name, is_token, may_read, shares_site, site_of};
+use crate::policy::{allows_header, is_local_name, is_private, is_token, may_read, shares_site, site_of};
 use crate::preflight::{Permits, Preflight};
 use crate::stream::{Problem, Stream};
 use crate::strict::StrictHosts;
@@ -24,6 +24,7 @@ const CLOSED_AT_ONCE: Duration = Duration::from_secs(5);
 struct Idle {
     stream: Stream,
     since: Instant,
+    is_private: bool,
 }
 
 pub struct Fetcher {
@@ -417,23 +418,25 @@ impl Fetcher {
     fn exchange(&self, hop: &Hop, url: &Url, bytes: &[u8]) -> Result<Answer, Problem> {
         let origin = url.origin();
         let without_body = hop.method == "HEAD";
-        while let Some(mut stream) = self.take_idle(&origin) {
+        let sub_resource = hop.request.destination != Destination::Document;
+        let public_page = hop.page.is_some_and(|page| !is_local_name(&page.host));
+        let public_only = sub_resource && public_page;
+        while let Some((mut stream, is_private)) = self.take_idle(&origin, public_only) {
             let sent = Instant::now();
             match exchange(&mut stream, bytes, without_body) {
                 Ok(answer) => {
-                    self.keep(origin, stream, answer.reusable);
+                    self.keep(origin, stream, is_private, answer.reusable);
                     return Ok(answer);
                 }
                 Err(broken) if broken.before_answer && (hop.method == "GET" || sent.elapsed() < CLOSED_AT_ONCE) => {}
                 Err(broken) => return Err(broken.problem),
             }
         }
-        let sub_resource = hop.request.destination != Destination::Document;
-        let public_page = hop.page.is_some_and(|page| !is_local_name(&page.host));
-        let addresses = self.names.resolve(url, sub_resource && public_page)?;
+        let addresses = self.names.resolve(url, public_only)?;
+        let reaches_private = addresses.iter().any(|a| is_private(a.ip()));
         let mut stream = Stream::connect(url, &addresses, &self.trust, self.random()?, now())?;
         let answer = exchange(&mut stream, bytes, without_body).map_err(|broken| broken.problem)?;
-        self.keep(origin, stream, answer.reusable);
+        self.keep(origin, stream, reaches_private, answer.reusable);
         Ok(answer)
     }
 
@@ -445,14 +448,16 @@ impl Fetcher {
         Ok(bytes)
     }
 
-    fn take_idle(&self, origin: &Origin) -> Option<Stream> {
+    fn take_idle(&self, origin: &Origin, public_only: bool) -> Option<(Stream, bool)> {
         let mut idle = locked(&self.idle);
         let streams = idle.get_mut(origin)?;
         streams.retain(|i| i.since.elapsed() < IDLE_TIME);
-        streams.pop().map(|i| i.stream)
+        let found = streams.iter().rposition(|i| !(public_only && i.is_private))?;
+        let idle = streams.swap_remove(found);
+        Some((idle.stream, idle.is_private))
     }
 
-    fn keep(&self, origin: Origin, stream: Stream, reusable: bool) {
+    fn keep(&self, origin: Origin, stream: Stream, is_private: bool, reusable: bool) {
         if !reusable {
             return;
         }
@@ -466,6 +471,7 @@ impl Fetcher {
             streams.push(Idle {
                 stream,
                 since: Instant::now(),
+                is_private,
             });
         }
     }
