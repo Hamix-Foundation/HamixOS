@@ -1540,3 +1540,15 @@ fn a_list_of_children_is_one_object_until_the_tree_changes() {
     );
     assert_eq!(log, ["true 2", "false 3", "b", "0 1"]);
 }
+
+#[test]
+fn an_svg_tells_where_its_points_are_on_the_screen() {
+    let log = scripted(
+        "<body style='margin:0'><svg width=200 height=100 viewBox='0 0 100 50'><g transform='translate(10,5)'><rect id=r /></g></svg>\
+         <script>const r = document.getElementById('r'), m = r.getScreenCTM(); console.log(m.a, m.e, m.f); \
+         const p = r.ownerSVGElement.createSVGPoint(); p.x = 40; p.y = 30; const at = p.matrixTransform(m.inverse()); console.log(at.x, at.y)</script>",
+        &[],
+        Duration::from_secs(5),
+    );
+    assert_eq!(log, ["2 20 10", "10 10"]);
+}

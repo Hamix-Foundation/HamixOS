@@ -2705,9 +2705,36 @@
   for (const name of ["focus", "blur", "style", "dataset"]) {
     Object.defineProperty(SVGElement.prototype, name, Object.getOwnPropertyDescriptor(styled, name));
   }
+  const transformSteps = {
+    matrix: (m, v) => m.multiply(DOMMatrix.fromMatrix({ a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] })),
+    translate: (m, [x = 0, y = 0]) => m.translate(x, y),
+    scale: (m, [x = 1, y = x]) => m.scale(x, y),
+    rotate: (m, [angle = 0, x = 0, y = 0]) => m.translate(x, y).rotate(angle).translate(-x, -y),
+  };
+  const transformed = (from, text) => {
+    let out = from;
+    for (const [, name, values] of (text || "").matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
+      if (transformSteps[name]) out = transformSteps[name](out, values.split(/[\s,]+/).filter(Boolean).map(Number));
+    }
+    return out;
+  };
+  const matrixOf = (element, onScreen) => {
+    const root = element.localName === "svg" ? element : element.ownerSVGElement;
+    if (!root || !element.isConnected) return null;
+    const box = root.getBoundingClientRect();
+    let out = new DOMMatrix([1, 0, 0, 1, onScreen ? box.x : 0, onScreen ? box.y : 0]);
+    const { x, y, width, height } = root.viewBox.baseVal;
+    if (width > 0 && height > 0) {
+      const scale = Math.min(box.width / width, box.height / height);
+      out = out.translate((box.width - width * scale) / 2 - x * scale, (box.height - height * scale) / 2 - y * scale).scale(scale);
+    }
+    const chain = [];
+    for (let at = element; at && at !== root; at = at.parentElement) chain.unshift(at);
+    return chain.reduce((m, at) => transformed(m, at.getAttribute("transform")), out);
+  };
   class SVGGraphicsElement extends SVGElement {
-    getCTM() { return null; }
-    getScreenCTM() { return null; }
+    getCTM() { return matrixOf(this, false); }
+    getScreenCTM() { return matrixOf(this, true); }
   }
   class SVGGeometryElement extends SVGGraphicsElement {
     getTotalLength() { return 0; }
@@ -2718,7 +2745,9 @@
       const [x = 0, y = 0, width = 0, height = 0] = (this.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
       return { baseVal: { x, y, width, height } };
     }
-    createSVGPoint() { return { x: 0, y: 0, matrixTransform() { return this; } }; }
+    createSVGPoint() {
+      return { x: 0, y: 0, matrixTransform(matrix) { return DOMMatrix.fromMatrix(matrix).transformPoint(this); } };
+    }
     createSVGRect() { return { x: 0, y: 0, width: 0, height: 0 }; }
   }
   class SVGPathElement extends SVGGeometryElement {}
