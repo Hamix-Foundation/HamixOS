@@ -914,3 +914,14 @@ fn a_proxy_names_its_prototype() {
         ",true,true,true",
     )]);
 }
+
+#[test]
+fn a_search_skips_only_positions_that_cannot_match() {
+    assert_eq!(
+        run(r#"const all = (r, t) => (t.match(r) || []).join('|');
+               [all(/\d+|x/g, 'a1b22x'), all(/[A-C]z/gi, 'qazCZbz'), all(/(?=b)./g, 'abab'), all(/a*/g, 'ba'),
+                all(/\bno/g, 'no nono'), all(/(?<!a)b/g, 'abcb'), all(/é|e/g, 'xéye'), all(/k/gi, 'aKk'),
+                all(/^b/gm, 'a\nb'), all(/(?:x|)y/g, 'zyxy'), all(/$/g, 'ab').length].join()"#),
+        "1|22|x,az|CZ|bz,b|b,|a|,no|no,b,é|e,K|k,b,y|xy,0"
+    );
+}

@@ -120,6 +120,65 @@ pub struct Regex {
     pub groups: u32,
     slots: usize,
     program: Vec<Op>,
+    openers: Option<Openers>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Openers([u64; 2]);
+
+impl Openers {
+    fn rules_out(&self, unit: u32) -> bool {
+        unit < 128 && self.0[unit as usize / 64] & 1 << (unit % 64) == 0
+    }
+
+    fn admit(&mut self, one: &One, flags: Flags) {
+        for unit in (0..128).filter(|unit| one.fits(*unit, flags)) {
+            self.0[unit as usize / 64] |= 1 << (unit % 64);
+        }
+    }
+
+    fn of(program: &[Op], flags: Flags) -> Option<Self> {
+        let mut openers = Self::default();
+        let mut seen = vec![false; program.len()];
+        let mut pending = vec![0];
+        while let Some(pc) = pending.pop() {
+            if std::mem::replace(&mut seen[pc as usize], true) {
+                continue;
+            }
+            match &program[pc as usize] {
+                Op::One(one, false) => openers.admit(one, flags),
+                Op::Run {
+                    one,
+                    least,
+                    behind: false,
+                    ..
+                } => {
+                    openers.admit(one, flags);
+                    if *least == 0 {
+                        pending.push(pc + 1);
+                    }
+                }
+                Op::Split(first, second) => pending.extend([*first, *second]),
+                Op::Jump(to) => pending.push(*to),
+                Op::Look { next, .. } => pending.push(*next),
+                Op::Save(_) | Op::Mark(_) | Op::Reset(..) | Op::Moved(_) | Op::Start | Op::Boundary(_) => {
+                    pending.push(pc + 1);
+                }
+                _ => return None,
+            }
+        }
+        Some(openers)
+    }
+}
+
+impl One {
+    fn fits(&self, code: u32, flags: Flags) -> bool {
+        match self {
+            Self::Char(wanted) => code == *wanted || flags.ignore_case && fold(code) == fold(*wanted),
+            Self::Any => flags.dot_all || !is_line_end(code),
+            Self::Class(class) => class.has(code, flags.ignore_case),
+        }
+    }
 }
 
 pub type Captures = Vec<Option<(usize, usize)>>;
@@ -1116,13 +1175,7 @@ impl<T: Text + ?Sized> Matcher<'_, T> {
 
     fn one(&self, one: &One, at: usize, behind: bool) -> Option<usize> {
         let (code, next) = if behind { self.backward(at)? } else { self.forward(at)? };
-        let ignore_case = self.regex.flags.ignore_case;
-        let fits = match one {
-            One::Char(wanted) => code == *wanted || ignore_case && fold(code) == fold(*wanted),
-            One::Any => self.regex.flags.dot_all || !is_line_end(code),
-            One::Class(class) => class.has(code, ignore_case),
-        };
-        fits.then_some(next)
+        one.fits(code, self.regex.flags).then_some(next)
     }
 
     fn set(&mut self, slot: u32, value: usize) {
@@ -1299,15 +1352,11 @@ impl<T: Text + ?Sized> Matcher<'_, T> {
 
     fn search(&mut self, from: usize) -> Result<Option<Captures>, TooSlow> {
         let regex = self.regex;
-        let first = match regex.program.first() {
-            Some(Op::One(One::Char(code), false)) if !regex.flags.ignore_case && *code < 0x10000 => Some(*code),
-            _ => None,
-        };
         let is_anchored = matches!(regex.program.first(), Some(Op::Start)) && !regex.flags.multiline;
         let mut start = from;
         while start <= self.text.count() {
-            if let Some(first) = first.filter(|_| !regex.flags.sticky) {
-                while start < self.text.count() && self.text.unit(start) != first {
+            if let Some(openers) = regex.openers.filter(|_| !regex.flags.sticky) {
+                while start < self.text.count() && openers.rules_out(self.text.unit(start)) {
                     start += 1;
                 }
             }
@@ -1363,6 +1412,7 @@ impl Regex {
             groups,
             slots: builder.slots as usize,
             names: builder.names,
+            openers: Openers::of(&builder.program, flags),
             program: builder.program,
         })
     }
