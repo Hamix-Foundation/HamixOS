@@ -151,6 +151,7 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         Value::String(text) => vm.evaluate(host, &text.to_string()),
         other => Ok(other),
     });
+    vm.eval = Some(eval);
     vm.set_global("eval", eval.into());
 }
 

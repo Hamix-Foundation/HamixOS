@@ -806,3 +806,54 @@ fn ukrainian_is_formatted_as_ukrainians_write_it() {
         ("new Date(2026, 11, 28).toLocaleDateString('en-US')", "12/28/2026"),
     ]);
 }
+
+#[test]
+fn direct_eval_sees_the_scope_of_the_call() {
+    check(&[
+        ("(function () { var a = 1; return eval('a + 1'); })()", "2"),
+        ("(function () { var a = 1; eval('a = 5'); return a; })()", "5"),
+        (
+            "(function (p) { let b = 2; { const c = 3; return eval('p + b + c'); } })(1)",
+            "6",
+        ),
+        (
+            "(function () { var U = 7; return function () { return eval('U'); }; })()()",
+            "7",
+        ),
+        (
+            "(function () { var x = 'near'; return eval('(function () { return x; })')(); })()",
+            "near",
+        ),
+        ("(function () { var x = 1; return eval('eval(\"x + 1\")'); })()", "2"),
+        ("var o = { n: 4, f() { return eval('this.n'); } }; o.f()", "4"),
+        ("(function () { return eval('arguments.length'); })(1, 2, 3)", "3"),
+        (
+            "var g = 'global'; (function () { var g = 'local'; return (0, eval)('g'); })()",
+            "global",
+        ),
+        (
+            "(function () { const k = 1; try { eval('k = 2'); } catch (e) { return e.name + k; } })()",
+            "TypeError1",
+        ),
+        ("(function () { var y = 1; eval('var y = 9'); return y; })()", "9"),
+        ("(function () { let v = 1; eval('let v = 2'); return v; })()", "1"),
+        (
+            "(function () { var eval = (t) => 'own ' + t; return eval('code'); })()",
+            "own code",
+        ),
+        (
+            "(function () { eval('var eval = 1; function f() {}; var made = 2'); return 0; })(); typeof eval + typeof f + typeof made",
+            "functionundefinedundefined",
+        ),
+        (
+            "(function () { return eval('var k = 1; (function () { return k + 1; })()'); })()",
+            "2",
+        ),
+        ("(function () { return eval('let z = 3; eval(\"z\")'); })()", "3"),
+        ("eval('var top = 1'); top", "1"),
+        (
+            "(function () { var n = 0; for (let i = 0; i < 3; i++) n += eval('i'); return n; })()",
+            "3",
+        ),
+    ]);
+}

@@ -278,6 +278,10 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    pub fn capture_all(&mut self) {
+        self.list.iter_mut().for_each(|b| b.captured = true);
+    }
+
     pub fn position(&self, name: &str) -> Option<usize> {
         match self.list.len() <= MAX_SCANNED {
             true => self.list.iter().position(|b| *b.name == *name),
@@ -323,6 +327,7 @@ pub struct Scope {
     pub bindings: Bindings,
     pub uses: Vec<Name>,
     pub uses_arguments: bool,
+    pub calls_eval: bool,
     pub object: Option<Name>,
 }
 

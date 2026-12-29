@@ -279,12 +279,28 @@ impl<'a> Parser<'a> {
         self.scopes[self.scope as usize].uses.push(name.clone());
     }
 
+    fn calls_eval(&mut self) {
+        self.scopes[self.scope as usize].calls_eval = true;
+        self.uses(&ARGUMENTS.into());
+    }
+
+    fn capture_what_eval_sees(&mut self) {
+        for index in 0..self.scopes.len() {
+            let mut at = Some(index).filter(|i| self.scopes[*i].calls_eval);
+            while let Some(seen) = at {
+                self.scopes[seen].bindings.capture_all();
+                at = self.scopes[seen].parent.map(|p| p as usize);
+            }
+        }
+    }
+
     pub fn resolve(&mut self) {
         for index in 0..self.scopes.len() {
             for name in std::mem::take(&mut self.scopes[index].uses) {
                 self.bind(index, &name);
             }
         }
+        self.capture_what_eval_sees();
     }
 
     fn bind(&mut self, from: usize, name: &Name) {
@@ -1381,6 +1397,9 @@ impl<'a> Parser<'a> {
                     Expr::Member(Box::new(expr), Box::new(self.index()?), at)
                 }
                 "(" => {
+                    if matches!(&expr, Expr::Name(name, _) if &**name == "eval") {
+                        self.calls_eval();
+                    }
                     let arguments = self.arguments()?;
                     Expr::Call(Box::new(expr), arguments, at)
                 }

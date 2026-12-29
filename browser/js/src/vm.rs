@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::ast::Binary;
 use crate::big::{Big, Bitwise};
-use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto};
+use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto, Site};
 use crate::heap::{
     HIDDEN, Heap, Key, Kind, PLAIN, PromiseState, QuickMap, Reaction, WRITABLE, Walk, reach, reach_all, reach_cells,
 };
@@ -217,6 +217,7 @@ pub struct Vm<H: Host> {
     pub(crate) last_match: Option<(Str, Captures)>,
     line_starts: LineStarts,
     no_cells: Rc<[Shared]>,
+    pub(crate) eval: Option<Obj>,
     kinds: [Str; KINDS.len() + 1],
     nested: u32,
     budget: u32,
@@ -312,6 +313,7 @@ impl<H: Host> Vm<H> {
             last_match: None,
             line_starts: LineStarts::new(),
             no_cells: Rc::from([]),
+            eval: None,
             kinds: std::array::from_fn(|i| KINDS.get(i).copied().unwrap_or("object").into()),
             nested: 0,
             budget: CHECK_EVERY,
@@ -1808,6 +1810,7 @@ impl<H: Host> Vm<H> {
         let mut hosted = Vec::new();
         host.trace(&mut hosted);
         let mut roots = vec![self.global, self.lexicals];
+        roots.extend(self.eval);
         let values = self.stack.iter().chain(&self.pinned).chain(&self.templates);
         reach_all(values.chain(&hosted), &mut roots);
         self.frames.iter().for_each(|f| f.trace(&mut roots));
@@ -1908,13 +1911,55 @@ impl<H: Host> Vm<H> {
         self.fault(Fault::Syntax, message)
     }
 
-    fn start(&mut self, host: &mut H, script: &crate::ast::Script, source: Rc<str>) -> Outcome {
-        let proto = match crate::compiler::compile(script, source, &mut self.heap) {
+    fn program(
+        &mut self,
+        script: &crate::ast::Script,
+        source: Rc<str>,
+        around: Option<&Site>,
+        cells: Rc<[Shared]>,
+    ) -> Outcome<Obj> {
+        let proto = match crate::compiler::compile(script, source, &mut self.heap, around) {
             Ok(proto) => Rc::new(proto),
             Err(error) => return Err(self.refused(&error)),
         };
-        let closure = self.closure(proto, Rc::from([]), Value::Object(self.global), None);
+        Ok(self.closure(proto, cells, Value::Object(self.global), None))
+    }
+
+    fn start(&mut self, host: &mut H, script: &crate::ast::Script, source: Rc<str>) -> Outcome {
+        let closure = self.program(script, source, None, self.no_cells.clone())?;
         self.call(host, &closure.into(), Value::Object(self.global), &[])
+    }
+
+    fn prepare_eval(&mut self, proto: &Proto, base: usize, at: usize, site: u32) -> Outcome<usize> {
+        let count = self.stack.len() - at - 2;
+        let is_direct = self.eval.is_some() && self.stack[at].object() == self.eval;
+        let Some(Value::String(text)) = self.stack.get(at + 2).filter(|_| is_direct) else {
+            return Ok(count);
+        };
+        let source: Rc<str> = text.to_string().into();
+        let script = match crate::parser::parse(&source) {
+            Ok(script) => script,
+            Err(error) => return Err(self.refused(&error)),
+        };
+        let site = &proto.sites[site as usize];
+        let frame = self.frames.last();
+        let cells: Vec<Shared> = site
+            .visible
+            .iter()
+            .map(|v| match v.from.is_local {
+                true => match &self.stack[base + v.from.index as usize] {
+                    Value::Cell(cell) => cell.clone(),
+                    other => Rc::new(RefCell::new(other.clone())),
+                },
+                false => frame.map_or_else(Shared::default, |f| f.cells[v.from.index as usize].clone()),
+            })
+            .collect();
+        let this = frame.map_or(Value::Undefined, |f| f.this.clone());
+        let closure = self.program(&script, source, Some(site), cells.into())?;
+        self.stack.truncate(at);
+        self.stack.push(closure.into());
+        self.stack.push(this);
+        Ok(0)
     }
 
     pub fn evaluate(&mut self, host: &mut H, source: &str) -> Outcome {
@@ -3210,6 +3255,12 @@ impl<H: Host> Vm<H> {
                     save!();
                     let at = self.stack.len() - count as usize - 2;
                     enter!(self.invoke(host, at, count as usize)?);
+                }
+                Op::Eval(count, site) => {
+                    save!();
+                    let at = self.stack.len() - count as usize - 2;
+                    let count = self.prepare_eval(&proto, base, at, site)?;
+                    enter!(self.invoke(host, at, count)?);
                 }
                 Op::CallSpread => {
                     save!();

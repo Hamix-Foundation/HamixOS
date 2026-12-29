@@ -1,9 +1,9 @@
 use std::cell::{Cell, OnceCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::code::{Capture, MemberKind, Op, Proto, Target, TemplateParts};
+use crate::code::{Capture, MemberKind, Op, Proto, Site, Target, TemplateParts, Visible};
 use crate::heap::{Heap, Key as PropKey};
 use crate::lexer::SyntaxError;
 use crate::value::{Str, Value};
@@ -33,6 +33,7 @@ struct State<'a> {
     proto: Proto,
     slots: HashMap<(ScopeId, usize), u32>,
     ups: HashMap<(ScopeId, usize), u32>,
+    outer_ups: HashMap<u32, u32>,
     name_index: HashMap<PropKey, u32>,
     label: usize,
     controls: Vec<Control<'a>>,
@@ -53,6 +54,8 @@ pub struct Compiler<'a> {
     heap: &'a mut Heap,
     scopes: &'a [Scope],
     imports: &'a HashMap<Name, Name>,
+    outer: &'a [Visible],
+    keeps_declarations: bool,
     states: Vec<State<'a>>,
     scope: ScopeId,
     source: Rc<str>,
@@ -70,6 +73,7 @@ fn empty_proto(name: &Name, source: &Rc<str>, text: (u32, u32)) -> Proto {
         template_objects: Vec::new(),
         regexes: Vec::new(),
         captures: Vec::new(),
+        sites: Vec::new(),
         params: 0,
         length: 0,
         locals: 0,
@@ -86,21 +90,40 @@ fn empty_proto(name: &Name, source: &Rc<str>, text: (u32, u32)) -> Proto {
     }
 }
 
-pub fn compile(script: &Script, source: Rc<str>, heap: &mut Heap) -> Result<Proto> {
+pub fn compile(script: &Script, source: Rc<str>, heap: &mut Heap, around: Option<&Site>) -> Result<Proto> {
     let mut compiler = Compiler {
         heap,
         scopes: &script.scopes,
         imports: &script.imports,
+        outer: around.map_or(&[], |site| &site.visible),
+        keeps_declarations: around.is_some_and(|site| site.is_in_function),
         states: Vec::new(),
         scope: GLOBAL_SCOPE,
         source: source.clone(),
     };
     compiler.push_state(empty_proto(&"".into(), &source, (0, 0)));
-    for binding in script.scopes[0].bindings.iter() {
+    for (index, binding) in script.scopes[0].bindings.iter().enumerate() {
+        if compiler.outer_for(&binding.name, Some(binding.kind)).is_some() {
+            continue;
+        }
+        let is_lexical = matches!(binding.kind, BindingKind::Let | BindingKind::Const);
+        if compiler.keeps_declarations {
+            let slot = compiler.local();
+            compiler.state().slots.insert((GLOBAL_SCOPE, index), slot);
+            if binding.captured {
+                compiler.emit(if is_lexical {
+                    Op::NewCell(slot)
+                } else {
+                    Op::BoxLocal(slot)
+                });
+            }
+            continue;
+        }
         let name = compiler.name_of(&binding.name);
-        compiler.emit(match binding.kind {
-            BindingKind::Let | BindingKind::Const => Op::DeclareLexical(name),
-            _ => Op::DeclareVar(name),
+        compiler.emit(if is_lexical {
+            Op::DeclareLexical(name)
+        } else {
+            Op::DeclareVar(name)
         });
     }
     let result = compiler.local();
@@ -140,6 +163,7 @@ impl<'a> Compiler<'a> {
             proto,
             slots: HashMap::new(),
             ups: HashMap::new(),
+            outer_ups: HashMap::new(),
             name_index: HashMap::new(),
             label: 0,
             controls: Vec::new(),
@@ -300,8 +324,13 @@ impl<'a> Compiler<'a> {
             let info = &self.scopes[id as usize];
             if let Some(index) = info.bindings.position(name) {
                 let binding = &info.bindings[index];
-                if id == GLOBAL_SCOPE {
-                    return (Variable::Global, Some(binding.kind));
+                let is_own = self.keeps_declarations && self.states[0].slots.contains_key(&(id, index));
+                if id == GLOBAL_SCOPE && !is_own {
+                    let kind = binding.kind;
+                    return match self.outer_for(name, Some(kind)) {
+                        Some(found) => self.reach_outer(found),
+                        None => (Variable::Global, Some(kind)),
+                    };
                 }
                 let variable = match (level + 1 == self.states.len(), binding.captured) {
                     (true, captured) => match self.state().slots.get(&(id, index)) {
@@ -321,7 +350,72 @@ impl<'a> Compiler<'a> {
             }
             scope = info.parent;
         }
-        (Variable::Global, None)
+        match self.outer_for(name, None) {
+            Some(found) => self.reach_outer(found),
+            None => (Variable::Global, None),
+        }
+    }
+
+    fn outer_for(&self, name: &str, declared: Option<BindingKind>) -> Option<usize> {
+        if matches!(declared, Some(BindingKind::Let | BindingKind::Const)) {
+            return None;
+        }
+        self.outer.iter().position(|v| *v.name == *name)
+    }
+
+    fn reach_outer(&mut self, found: usize) -> (Variable, Option<BindingKind>) {
+        let mut index = found as u32;
+        for state in self.states.iter_mut().skip(1) {
+            index = *state.outer_ups.entry(index).or_insert_with(|| {
+                state.proto.captures.push(Capture { is_local: false, index });
+                state.proto.captures.len() as u32 - 1
+            });
+        }
+        (Variable::Up(index), Some(self.outer[found].kind))
+    }
+
+    fn visible(&mut self) -> Vec<Visible> {
+        let mut names: Vec<Name> = Vec::new();
+        let is_listed = |id: &ScopeId| *id != GLOBAL_SCOPE || self.keeps_declarations;
+        let mut scope = Some(self.scope).filter(is_listed);
+        let scopes = self.scopes;
+        while let Some(id) = scope {
+            let info = &scopes[id as usize];
+            names.extend(info.bindings.iter().map(|b| b.name.clone()));
+            scope = info.parent.filter(is_listed);
+        }
+        names.extend(self.outer.iter().map(|v| v.name.clone()));
+        let mut seen = HashSet::new();
+        names.retain(|name| !name.starts_with('%') && seen.insert(name.clone()));
+        let found = names.into_iter().filter_map(|name| {
+            let (variable, kind) = self.lookup(&name);
+            let from = match variable {
+                Variable::Cell(index) => Capture { is_local: true, index },
+                Variable::Up(index) => Capture { is_local: false, index },
+                Variable::Local(_) | Variable::Global => return None,
+            };
+            let kind = kind.filter(|k| *k != BindingKind::Import)?;
+            Some(Visible { name, kind, from })
+        });
+        found.collect()
+    }
+
+    fn direct_eval(&mut self, arguments: &'a [Expr], at: u32) -> Result<bool> {
+        if arguments.iter().any(|a| matches!(a, Expr::Spread(_))) {
+            return Ok(false);
+        }
+        arguments.iter().try_for_each(|a| self.expr(a))?;
+        let visible = self.visible();
+        let is_in_function = self.states.len() > 1 || self.keeps_declarations;
+        let sites = &mut self.state().proto.sites;
+        sites.push(Site {
+            visible,
+            is_in_function,
+        });
+        let site = sites.len() as u32 - 1;
+        self.place(at);
+        self.emit(Op::Eval(arguments.len() as u32, site));
+        Ok(true)
     }
 
     fn capture(&mut self, state: usize, owner: usize, binding: (ScopeId, usize)) -> u32 {
@@ -1662,7 +1756,10 @@ impl<'a> Compiler<'a> {
             }
             Expr::Call(callee, arguments, at) => {
                 self.callee(callee)?;
-                self.call(arguments, *at)?;
+                let is_eval = matches!(&**callee, Expr::Name(name, _) if &**name == "eval");
+                if !(is_eval && self.direct_eval(arguments, *at)?) {
+                    self.call(arguments, *at)?;
+                }
             }
             Expr::OptionalCall(callee, arguments, at) => {
                 self.callee(callee)?;

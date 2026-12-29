@@ -1,7 +1,7 @@
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
-use crate::ast::Binary;
+use crate::ast::{Binary, BindingKind};
 use crate::heap::Key;
 use crate::value::{Obj, Shared, Value};
 
@@ -95,6 +95,7 @@ pub enum Op {
     JumpIfDefined(Target),
     Call(u32),
     CallSpread,
+    Eval(u32, u32),
     New(u32),
     NewSpread,
     SuperCall(u32),
@@ -153,6 +154,18 @@ pub struct TemplateParts {
     pub raw: Vec<Value>,
 }
 
+#[derive(Clone)]
+pub struct Visible {
+    pub name: Rc<str>,
+    pub kind: BindingKind,
+    pub from: Capture,
+}
+
+pub struct Site {
+    pub visible: Vec<Visible>,
+    pub is_in_function: bool,
+}
+
 pub struct Proto {
     pub name: Rc<str>,
     pub code: Vec<Op>,
@@ -164,6 +177,7 @@ pub struct Proto {
     pub template_objects: Vec<Cell<Option<Obj>>>,
     pub regexes: Vec<(Rc<str>, Rc<str>)>,
     pub captures: Vec<Capture>,
+    pub sites: Vec<Site>,
     pub params: u32,
     pub length: u32,
     pub locals: u32,
