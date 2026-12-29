@@ -1,6 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use hxweb_wire::{Destination, Origin, Request, Response, Url};
+use hxweb_wire::{Credentials, Destination, Origin, Request, Response, Url};
 
 const SIMPLE_METHODS: [&str; 3] = ["GET", "HEAD", "POST"];
 const FORBIDDEN_HEADERS: [&str; 14] = [
@@ -139,8 +139,18 @@ pub fn may_read(request: &Request, page: Option<&Origin>, url: &Url, response: &
     if *page == url.origin() {
         return true;
     }
+    allows_reader(request.credentials, &page.to_string(), response)
+}
+
+pub fn allows_reader(credentials: Credentials, origin: &str, response: &Response) -> bool {
     let allowed = response.header("access-control-allow-origin").map(str::trim);
-    allowed.is_some_and(|o| o == "*" || o == page.to_string())
+    match credentials {
+        Credentials::Include => {
+            let confirmed = response.header("access-control-allow-credentials").map(str::trim);
+            allowed == Some(origin) && confirmed == Some("true")
+        }
+        Credentials::Omit | Credentials::SameOrigin => allowed.is_some_and(|o| o == "*" || o == origin),
+    }
 }
 
 #[cfg(test)]
@@ -170,5 +180,37 @@ mod reach_tests {
         for outside in ["93.184.215.14", "64:ff9b::5db8:d70e", "2606:4700::1111"] {
             assert!(!is_private(outside.parse().unwrap()), "{outside}");
         }
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use hxweb_wire::{Credentials, Response};
+
+    use super::allows_reader;
+
+    fn answer(headers: &[(&str, &str)]) -> Response {
+        Response {
+            status: 200,
+            url: String::new(),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+            cookies: None,
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_reply_to_cookies_must_name_the_reader() {
+        let any = answer(&[("access-control-allow-origin", "*")]);
+        let named = answer(&[("access-control-allow-origin", "https://a.example")]);
+        let confirmed = answer(&[
+            ("access-control-allow-origin", "https://a.example"),
+            ("access-control-allow-credentials", "true"),
+        ]);
+        assert!(allows_reader(Credentials::SameOrigin, "https://a.example", &any));
+        assert!(!allows_reader(Credentials::Include, "https://a.example", &any));
+        assert!(!allows_reader(Credentials::Include, "https://a.example", &named));
+        assert!(allows_reader(Credentials::Include, "https://a.example", &confirmed));
+        assert!(!allows_reader(Credentials::Include, "https://b.example", &confirmed));
     }
 }

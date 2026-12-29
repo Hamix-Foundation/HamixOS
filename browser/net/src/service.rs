@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hxweb_tls::TrustStore;
-use hxweb_wire::{Destination, Failure, Origin, Reply, Request, Response, Url};
+use hxweb_wire::{Credentials, Destination, Failure, Origin, Reply, Request, Response, Url};
 
 use crate::USER_AGENT;
 use crate::cache::Cache;
@@ -98,6 +98,15 @@ fn jar_name(destination: Destination, page: Option<&Url>, top: Option<&Url>, url
         (false, true) => first.map(|f| site_of(&f.host).into()),
         (false, false) if destination == Destination::Frame => first.map(|f| site_of(&f.host).into()),
         _ => None,
+    }
+}
+
+fn sends_credentials(request: &Request, page: Option<&Url>, url: &Url) -> bool {
+    match request.credentials {
+        _ if request.destination != Destination::Data => true,
+        Credentials::Omit => false,
+        Credentials::SameOrigin => page.is_some_and(|p| p.origin() == url.origin()),
+        Credentials::Include => true,
     }
 }
 
@@ -231,6 +240,7 @@ impl Fetcher {
         };
         let asking = Request {
             method: "OPTIONS".into(),
+            credentials: Credentials::Omit,
             headers: Vec::new(),
             body: Vec::new(),
             ..hop.request.clone()
@@ -271,7 +281,11 @@ impl Fetcher {
                 .page
                 .filter(|p| request.destination == Destination::Data && p.origin() != url.origin());
             let reader = reader.map_or_else(String::new, |p| p.origin().to_string());
-            format!("{} {reader} {plain}", first.map_or("", |f| site_of(&f.host)))
+            let site = first.map_or("", |f| site_of(&f.host));
+            format!(
+                "{site} {reader} {} {plain}",
+                u8::from(sends_credentials(request, hop.page, url))
+            )
         };
         let cacheable = hop.method == "GET" && request.headers.is_empty();
         if cacheable
@@ -282,7 +296,8 @@ impl Fetcher {
             response.cookies = self.visible_cookies(hop, url);
             return Ok(response);
         }
-        let jar = jar_name(request.destination, hop.page, hop.top, url);
+        let jar =
+            jar_name(request.destination, hop.page, hop.top, url).filter(|_| sends_credentials(request, hop.page, url));
         let bytes = self.compose(hop, url, jar.as_deref(), &request.headers);
         let answer = self.exchange(hop, url, &bytes)?;
         let mut headers = answer.head.headers;
@@ -474,6 +489,7 @@ mod tests {
             body: Vec::new(),
             fresh: false,
             referrer: Default::default(),
+            credentials: Credentials::SameOrigin,
         };
         let hop = Hop {
             request: &request,

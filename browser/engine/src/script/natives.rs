@@ -2,7 +2,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{Duration, Instant};
 
 use hxweb_js::{Call, Obj, Outcome, Str, Value};
-use hxweb_wire::{Order, Url, decode_percent, encode_form};
+use hxweb_wire::{Credentials, Order, Url, decode_percent, encode_form};
 
 use super::computed::computed;
 use super::nodes::{self, change_attribute, node_arg, node_of};
@@ -34,6 +34,7 @@ pub struct Asked {
     pub body: Vec<u8>,
     pub callback: Value,
     pub fresh: bool,
+    pub credentials: Credentials,
 }
 
 pub fn entropy() -> u64 {
@@ -185,6 +186,11 @@ fn send(vm: &mut Machine, page: &mut Page, call: &Call) -> Outcome {
         body,
         callback: vm.arg(call, 4),
         fresh: vm.arg(call, 5).truthy(),
+        credentials: match vm.arg(call, 6) {
+            Value::String(mode) if mode.to_string() == "omit" => Credentials::Omit,
+            Value::String(mode) if mode.to_string() == "include" => Credentials::Include,
+            _ => Credentials::SameOrigin,
+        },
     };
     Ok(page
         .start_call(vm, asked)
@@ -429,7 +435,7 @@ const NATIVES: &[Method] = &[
         let opened = page.web.as_ref().map_or(0.0, |w| w.opened.elapsed().as_secs_f64());
         Ok(((opened * 10_000.0).floor() / 10.0).into())
     }),
-    ("send", 5, |vm, page, call| send(vm, page, &call)),
+    ("send", 7, |vm, page, call| send(vm, page, &call)),
     ("source", 3, |vm, page, call| {
         let url = text(vm, page, &call, 0)?;
         let nonce = vm.arg(&call, 1);

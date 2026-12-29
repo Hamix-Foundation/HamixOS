@@ -30,6 +30,16 @@ const DESTINATIONS: [Destination; 8] = [
     Destination::Font,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Credentials {
+    Omit,
+    SameOrigin,
+    #[default]
+    Include,
+}
+
+const CREDENTIALS: [Credentials; 3] = [Credentials::Omit, Credentials::SameOrigin, Credentials::Include];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub id: u32,
@@ -43,6 +53,7 @@ pub struct Request {
     pub body: Vec<u8>,
     pub fresh: bool,
     pub referrer: Referrer,
+    pub credentials: Credentials,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +131,7 @@ impl Request {
             body: Vec::new(),
             fresh: false,
             referrer: Referrer::default(),
+            credentials: Credentials::default(),
         }
     }
 
@@ -143,6 +155,7 @@ impl Request {
         w.block(&self.body);
         w.flag(self.fresh);
         w.byte(self.referrer.byte());
+        w.byte(self.credentials as u8);
         w.bytes
     }
 
@@ -160,6 +173,7 @@ impl Request {
             body: r.block()?.to_vec(),
             fresh: r.flag()?,
             referrer: Referrer::from_byte(r.byte()?)?,
+            credentials: *CREDENTIALS.get(usize::from(r.byte()?))?,
         })
     }
 }

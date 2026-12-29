@@ -362,6 +362,7 @@ impl Page {
         request.headers = asked.headers;
         request.body = asked.body;
         request.fresh = asked.fresh;
+        request.credentials = asked.credentials;
         self.wanted.insert(id, Wanted::Data);
         self.queue.push(request);
         id

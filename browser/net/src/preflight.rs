@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use hxweb_wire::{Origin, Request, Response, Url};
+use hxweb_wire::{Credentials, Origin, Request, Response, Url};
 
-use crate::policy::{allows_header, is_simple_header, is_simple_method};
+use crate::policy::{allows_header, allows_reader, is_simple_header, is_simple_method};
 
 const DEFAULT_AGE: u64 = 5;
 const MAX_AGE: u64 = 7200;
@@ -14,6 +14,7 @@ struct Question {
     url: String,
     method: String,
     headers: Vec<String>,
+    credentials: Credentials,
 }
 
 #[derive(Default)]
@@ -56,23 +57,24 @@ impl Preflight {
             url: url.to_string(),
             method: method.into(),
             headers: names,
+            credentials: request.credentials,
         };
         Some(Self { question, headers })
     }
 
     pub fn accepts(&self, response: &Response) -> bool {
         let question = &self.question;
-        let origin = response.header("access-control-allow-origin").map(str::trim);
         let methods = listed(response, "access-control-allow-methods");
         let headers = listed(response, "access-control-allow-headers");
-        let any_header = headers.iter().any(|h| h == "*");
+        let is_open = question.credentials != Credentials::Include;
+        let any_header = is_open && headers.iter().any(|h| h == "*");
         let knows_method = is_simple_method(&question.method)
             || methods
                 .iter()
-                .any(|m| m == "*" || m.eq_ignore_ascii_case(&question.method));
+                .any(|m| is_open && m == "*" || m.eq_ignore_ascii_case(&question.method));
         let knows_header = |name: &String| headers.contains(name) || (any_header && name != "authorization");
         (200..300).contains(&response.status)
-            && origin.is_some_and(|o| o == "*" || o == question.page)
+            && allows_reader(question.credentials, &question.page, response)
             && knows_method
             && question.headers.iter().all(knows_header)
     }

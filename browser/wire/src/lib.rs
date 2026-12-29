@@ -9,7 +9,7 @@ mod page;
 mod referrer;
 mod url;
 
-pub use fetch::{Destination, Failure, Reply, Request, Response};
+pub use fetch::{Credentials, Destination, Failure, Reply, Request, Response};
 pub use film::{Hardware, Notice, Order, Pace, UNKNOWN_LENGTH};
 pub use page::{Allowed, Command, Drawn, Key, MAX_PICKED_BYTES, Modifiers, PickedFile, Pointer, Report};
 pub use referrer::Referrer;

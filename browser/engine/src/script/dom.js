@@ -4117,7 +4117,7 @@
   innerParts(Request, "method headers url signal mode credentials cache redirect referrer referrerPolicy integrity keepalive destination");
   const fetch = (input, init) =>
     new Promise((resolve, reject) => {
-      const { method, url, headers, bytes, signal, cache } = new Request(input, init)[TOKEN];
+      const { method, url, headers, bytes, signal, cache, credentials } = new Request(input, init)[TOKEN];
       if (signal.aborted) return reject(signal.reason);
       if (url.startsWith("data:")) {
         const found = native.dataAt(url);
@@ -4129,7 +4129,7 @@
         const isEmpty = NO_BODY.has(status) || method === "HEAD";
         resolve(madeResponse({ status, headers: new Headers(list), bytes: new Uint8Array(isEmpty ? 0 : body), url: landed, type: "basic", redirected: landed !== url }));
       };
-      const id = native.send(method, url, [...headers], bytes, done, ["no-store", "reload", "no-cache"].includes(cache));
+      const id = native.send(method, url, [...headers], bytes, done, ["no-store", "reload", "no-cache"].includes(cache), credentials);
       if (id !== null) {
         signal.addEventListener("abort", () => {
           native.abort(id);
@@ -4177,7 +4177,7 @@
         step(this, 2);
         step(this, 3);
         this[STATE]("load");
-      });
+      }, false, this.withCredentials ? "include" : "same-origin");
       if (this.timeout > 0) {
         clock = native.timer(() => {
           native.abort(own.id);
