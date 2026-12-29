@@ -36,7 +36,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {
@@ -1282,7 +1282,13 @@ fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
     Some(target.join("release").join(name))
 }
 
-const PROFILE_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const PROFILED_SOURCES: [&str; 5] = [
+    "browser/engine/src",
+    "browser/js/src",
+    "browser/scene/src",
+    "browser/wire/src",
+    "browser/linux/src",
+];
 
 fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, String> {
     let target = root().join("target").join(folder);
@@ -1305,13 +1311,22 @@ fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, Strin
     Ok(target.join("release").join("nook-browser-linux"))
 }
 
-fn is_recent(path: &Path) -> bool {
-    let age = path
-        .metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|m| m.elapsed().ok());
-    age.is_some_and(|a| a < PROFILE_AGE)
+fn newest(folder: &Path) -> Option<SystemTime> {
+    let entries = std::fs::read_dir(folder).ok()?;
+    let ages = entries.flatten().filter_map(|entry| match entry.path() {
+        path if path.is_dir() => newest(&path),
+        path => path.metadata().and_then(|m| m.modified()).ok(),
+    });
+    ages.max()
+}
+
+fn is_current(profile: &Path) -> bool {
+    let Ok(made) = profile.metadata().and_then(|m| m.modified()) else {
+        return false;
+    };
+    PROFILED_SOURCES
+        .iter()
+        .all(|folder| newest(&root().join(folder)).is_none_or(|changed| changed <= made))
 }
 
 fn train_browser(profile: &Path) -> Result<(), String> {
@@ -1335,7 +1350,7 @@ fn build_browser() -> Result<PathBuf, String> {
         .output()
         .is_ok_and(|o| o.status.success());
     if has_tool
-        && !is_recent(&profile)
+        && !is_current(&profile)
         && let Err(problem) = train_browser(&profile)
     {
         println!("browser: no profile, building without one ({problem})");
