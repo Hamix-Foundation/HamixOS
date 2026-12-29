@@ -857,3 +857,17 @@ fn direct_eval_sees_the_scope_of_the_call() {
         ),
     ]);
 }
+
+#[test]
+fn what_is_still_reachable_survives_many_collections() {
+    check(&[
+        (
+            "const kept = []; for (let i = 0; i < 200000; i++) { const o = { i, f: () => o.i }; if (i % 1000 === 0) kept.push(o) } kept.map((o) => o.f()).reduce((a, b) => a + b)",
+            "19900000",
+        ),
+        (
+            "let last; for (let i = 0; i < 100000; i++) last = [i]; for (let i = 0; i < 100000; i++) ({}); last[0]",
+            "99999",
+        ),
+    ]);
+}

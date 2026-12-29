@@ -60,7 +60,15 @@ const CASES: [(&str, &str); 14] = [
 ];
 
 fn main() -> ExitCode {
-    for (name, source) in CASES {
+    let wanted: Vec<String> = std::env::args().skip(1).collect();
+    let chosen: Vec<(&str, &str)> = match wanted.is_empty() {
+        true => CASES.to_vec(),
+        false => wanted
+            .iter()
+            .flat_map(|w| CASES.into_iter().filter(move |(name, _)| name == w))
+            .collect(),
+    };
+    for (name, source) in chosen {
         let mut vm: Vm<()> = Vm::new(&mut ());
         let started = Instant::now();
         let source = format!(

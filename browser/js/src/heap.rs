@@ -22,7 +22,7 @@ const MAX_SHAPES: usize = 1 << 17;
 const MAX_GAP: usize = 32;
 const MAX_ARRAY_GAP: usize = 1 << 11;
 pub const MAX_ARRAY: usize = 1 << 22;
-const FIRST_COLLECTION: usize = 1 << 18;
+const FIRST_COLLECTION: usize = 1 << 15;
 const BARE: u32 = 0;
 static NEXT_HEAP: AtomicU32 = AtomicU32::new(1);
 const FIRST_OBJECTS: usize = 1 << 10;
@@ -753,6 +753,12 @@ impl Heap {
         }
         self.live = 0;
         self.free.clear();
+        let used = self.objects.iter().rposition(|o| o.marked).map_or(0, |at| at + 1);
+        self.objects.truncate(used);
+        if self.objects.capacity() > used.max(FIRST_COLLECTION) * 2 {
+            self.objects.shrink_to(used.max(FIRST_COLLECTION));
+            self.free.shrink_to(used);
+        }
         for (at, object) in self.objects.iter_mut().enumerate() {
             if std::mem::take(&mut object.marked) {
                 self.live += 1 + object.elements.len() / 8;
