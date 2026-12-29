@@ -657,6 +657,10 @@ const NATIVES: &[Method] = &[
     ("navigate", 1, |vm, page, call| {
         let target = text(vm, page, &call, 0)?;
         match page.resources.base.join(&target).filter(Url::is_web) {
+            Some(url) if url.fragment.is_some() && url.same_document(&page.url) => {
+                let old = std::mem::replace(&mut page.url, url.clone());
+                push(page, Effect::Jump(old, url))
+            }
             Some(url) => push(page, Effect::Navigate(url)),
             None => Ok(Value::Undefined),
         }

@@ -356,6 +356,7 @@ impl Tab {
     fn obey(&mut self, effect: Effect) {
         match effect {
             Effect::Navigate(url) => self.navigate(url, false),
+            Effect::Jump(old, url) => self.jump(&old, &url),
             Effect::Reload => {
                 if let Some(url) = self.page.as_ref().map(|p| p.url.clone()) {
                     self.open(url, true);
@@ -875,13 +876,20 @@ impl Tab {
         let Some(page) = &mut self.page else {
             return;
         };
+        let old = std::mem::replace(&mut page.url, url.clone());
+        self.jump(&old, &url);
+    }
+
+    fn jump(&mut self, old: &Url, url: &Url) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
         let fragment = url.fragment.clone().unwrap_or_default();
         self.reports.push(Report::Committed {
             url: url.to_string(),
             same_document: true,
         });
-        let old = std::mem::replace(&mut page.url, url.clone()).to_string();
-        page.moved(&old, &url.to_string());
+        page.moved(&old.to_string(), &url.to_string());
         let target = page.document.by_id(&fragment);
         let state = ElementState { target, ..page.state };
         let restyles = page.hover_changes(state);

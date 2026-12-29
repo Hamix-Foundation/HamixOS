@@ -5374,8 +5374,10 @@
     moved(oldURL, newURL) {
       entries.length = ++entry;
       entries.push({ state: null, url: newURL });
-      send(global, new PopStateEvent("popstate", { state: null }));
-      send(global, new HashChangeEvent("hashchange", { oldURL, newURL }));
+      setTimeout(() => {
+        send(global, new PopStateEvent("popstate", { state: null }));
+        send(global, new HashChangeEvent("hashchange", { oldURL, newURL }));
+      }, 0);
     },
     records: deliver,
     window: windowOf,

@@ -82,6 +82,7 @@ struct Timer {
 
 pub enum Effect {
     Navigate(Url),
+    Jump(Url, Url),
     Reload,
     Address(Url, bool),
     Scroll(f32),

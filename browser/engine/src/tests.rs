@@ -1493,3 +1493,14 @@ fn a_click_is_shown_before_the_queued_scripts_run() {
         .collect();
     assert_eq!(seen, ["1", "2", "3"]);
 }
+
+#[test]
+fn a_page_that_changes_its_fragment_while_hearing_of_it_does_not_recurse() {
+    let log = scripted(
+        "<script>let n = 0; addEventListener('hashchange', () => { if (n++ < 3000) location.hash = 'a' + n; else console.log('done ' + n) }); \
+         location.hash = 'start'; console.log('set ' + location.hash)</script>",
+        &[],
+        Duration::from_secs(20),
+    );
+    assert_eq!(log, ["set #start", "done 3001"]);
+}
