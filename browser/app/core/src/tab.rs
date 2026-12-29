@@ -44,6 +44,7 @@ pub struct Tab<L> {
     pub pictures: Picture,
     pub pictured: u64,
     may_ask: Cell<bool>,
+    may_pop: Cell<bool>,
     pub offsets: Offsets,
     pub sketches: Sketches,
     marks: Option<Vec<Rect>>,
@@ -104,6 +105,7 @@ impl<L: Link> Tab<L> {
             pictures: Picture::new(),
             pictured: 0,
             may_ask: Cell::new(false),
+            may_pop: Cell::new(false),
             offsets: Offsets::new(),
             sketches: Sketches::new(),
             marks: None,
@@ -178,6 +180,7 @@ impl<L: Link> Tab<L> {
         );
         if is_gesture {
             self.may_ask.set(true);
+            self.may_pop.set(true);
         }
         if let Some(engine) = &self.engine {
             engine.send(command);
@@ -466,7 +469,8 @@ impl<L: Link> Tab<L> {
                         news.copied = Some(text);
                     }
                 }
-                Report::OpenTab(url) => news.open.push(url),
+                Report::OpenTab(url) if self.may_pop.take() => news.open.push(url),
+                Report::OpenTab(_) => news.log.push(String::from("a tab without a click was not opened")),
                 Report::Log(text) => news.log.push(text),
                 Report::Film(order) => {
                     if let Order::Close { film } = order {
