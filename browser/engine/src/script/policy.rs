@@ -11,6 +11,8 @@ pub struct Policy {
 #[derive(Clone, Debug, Default)]
 struct Rules {
     script: Option<Vec<String>>,
+    element: Option<Vec<String>>,
+    handler: Option<Vec<String>>,
     connect: Option<Vec<String>>,
     frame: Option<Vec<String>>,
     media: Option<Vec<String>>,
@@ -101,7 +103,9 @@ impl Policy {
                 });
                 let slot = match name.as_str() {
                     "default-src" => &mut default,
-                    "script-src" | "script-src-elem" => &mut rules.script,
+                    "script-src" => &mut rules.script,
+                    "script-src-elem" => &mut rules.element,
+                    "script-src-attr" => &mut rules.handler,
                     "connect-src" => &mut rules.connect,
                     "frame-src" => &mut rules.frame,
                     "media-src" => &mut rules.media,
@@ -118,6 +122,8 @@ impl Policy {
                 }
             }
             rules.script = rules.script.or(default.clone());
+            rules.element = rules.element.or_else(|| rules.script.clone());
+            rules.handler = rules.handler.or_else(|| rules.script.clone());
             rules.frame = rules.frame.or(child).or(default.clone());
             rules.media = rules.media.or(default.clone());
             rules.image = rules.image.or(default.clone());
@@ -128,22 +134,26 @@ impl Policy {
     }
 
     pub fn allows_script(&self, url: &Url, own: &Url, nonce: Option<&str>, by_script: bool) -> bool {
-        self.lists.iter().filter_map(|r| r.script.as_ref()).all(|list| {
+        self.lists.iter().filter_map(|r| r.element.as_ref()).all(|list| {
             let is_strict = has(list, "'strict-dynamic'");
             has_nonce(list, nonce) || is_strict && by_script || !is_strict && allows(list, url, own)
         })
     }
 
     pub fn allows_inline(&self, text: &str, nonce: Option<&str>) -> bool {
-        self.lists.iter().filter_map(|r| r.script.as_ref()).all(|list| {
+        self.allows_written(|r| r.element.as_ref(), text, nonce)
+    }
+
+    pub fn allows_handlers(&self) -> bool {
+        self.allows_written(|r| r.handler.as_ref(), "", None)
+    }
+
+    fn allows_written(&self, pick: fn(&Rules) -> Option<&Vec<String>>, text: &str, nonce: Option<&str>) -> bool {
+        self.lists.iter().filter_map(pick).all(|list| {
             let is_keyed = |s: &String| s.starts_with("'nonce-") || s.starts_with("'sha");
             let is_open = has(list, "'unsafe-inline'") && !list.iter().any(is_keyed);
             is_open || has_nonce(list, nonce) || list.iter().any(|s| is_hash_of(s, text.as_bytes()))
         })
-    }
-
-    pub fn allows_handlers(&self) -> bool {
-        self.allows_inline("", None)
     }
 
     pub fn allows_eval(&self) -> bool {
@@ -271,6 +281,17 @@ mod tests {
         ));
         assert!(!matches_integrity(&format!("{good} {bad}"), body));
         assert!(!matches_integrity(&good, b"let x = 2;"));
+    }
+
+    #[test]
+    fn elements_handlers_and_eval_follow_their_own_lists() {
+        let split = policy("script-src 'unsafe-eval'; script-src-elem 'nonce-n'; script-src-attr 'unsafe-inline'");
+        assert!(split.allows_eval());
+        assert!(split.allows_handlers());
+        assert!(split.allows_inline("x", Some("n")));
+        assert!(!split.allows_inline("x", None));
+        let plain = policy("script-src 'unsafe-inline'");
+        assert!(plain.allows_inline("x", None) && plain.allows_handlers() && !plain.allows_eval());
     }
 
     #[test]
