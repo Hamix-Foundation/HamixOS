@@ -52,6 +52,25 @@ pub fn list(vm: &mut Machine, page: &mut Page, nodes: Vec<NodeId>) -> Outcome {
     Ok(array.into())
 }
 
+fn child_list(vm: &mut Machine, page: &mut Page, node: NodeId) -> Outcome {
+    let is_tracked = page.document.is_connected(node);
+    let version = page.document.version;
+    if let Some(web) = &mut page.web {
+        if web.child_lists.0 != version {
+            web.child_lists = (version, Default::default());
+        }
+        if let Some(known) = web.child_lists.1.get(&node).filter(|_| is_tracked) {
+            return Ok(known.clone());
+        }
+    }
+    let nodes = page.document.children(node).collect();
+    let made = list(vm, page, nodes)?;
+    if let Some(web) = page.web.as_mut().filter(|_| is_tracked) {
+        web.child_lists.1.insert(node, made.clone());
+    }
+    Ok(made)
+}
+
 fn elements(document: &Document, nodes: impl Iterator<Item = NodeId>) -> Vec<NodeId> {
     nodes.filter(|n| document.element(*n).is_some()).collect()
 }
@@ -430,8 +449,7 @@ pub fn install_nodes(vm: &mut Machine, on: Obj) {
         "childNodes",
         |vm, page, call| {
             let node = this(vm, &call)?;
-            let nodes = page.document.children(node).collect();
-            list(vm, page, nodes)
+            child_list(vm, page, node)
         },
         None,
     );

@@ -99,6 +99,7 @@ pub enum Effect {
 
 pub struct Web {
     wrappers: QuickMap<NodeId, Obj>,
+    pub child_lists: (u64, QuickMap<NodeId, Value>),
     shapes: QuickMap<String, Obj>,
     hooks: Value,
     timers: BTreeMap<u32, Timer>,
@@ -159,6 +160,7 @@ impl Host for Page {
                 .map(|o| Value::Object(*o)),
         );
         out.extend(web.calls.values().cloned());
+        out.extend(web.child_lists.1.values().cloned());
         out.extend(web.frame.clone());
         for timer in web.timers.values() {
             out.push(timer.callback.clone());
@@ -188,6 +190,7 @@ impl Web {
     fn new(policy: Policy) -> Self {
         Self {
             wrappers: QuickMap::default(),
+            child_lists: (0, QuickMap::default()),
             shapes: QuickMap::default(),
             hooks: Value::Undefined,
             timers: BTreeMap::new(),

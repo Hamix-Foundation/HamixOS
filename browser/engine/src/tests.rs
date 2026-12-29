@@ -1526,3 +1526,17 @@ fn a_click_from_a_script_toggles_a_box_before_it_returns() {
     ];
     assert_eq!(log, expected);
 }
+
+#[test]
+fn a_list_of_children_is_one_object_until_the_tree_changes() {
+    let log = scripted(
+        "<body><div id=d><a></a><b></b></div><script>const d = document.getElementById('d'), first = d.childNodes; \
+         console.log(first === d.childNodes, first.length); d.appendChild(document.createElement('i')); \
+         console.log(first === d.childNodes, d.childNodes.length); d.firstChild.remove(); console.log(d.childNodes[0].localName); \
+         const loose = document.createElement('div'); const none = loose.childNodes.length; loose.append('x'); \
+         console.log(none, loose.childNodes.length)</script>",
+        &[],
+        Duration::from_secs(5),
+    );
+    assert_eq!(log, ["true 2", "false 3", "b", "0 1"]);
+}
