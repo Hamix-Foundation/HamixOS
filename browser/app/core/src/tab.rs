@@ -3,7 +3,8 @@ use alloc::vec::Vec;
 
 use core::cell::Cell;
 use hxweb_scene::{
-    Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, picture_places, whole,
+    Bitmap, Item, Layer, Offsets, Picture, Rect, Scene, Sketch, Sketches, View, changes, picture_places, sticky_shift,
+    whole,
 };
 use hxweb_wire::{Allowed, Command, Key, Notice, Order, Pointer, Report};
 
@@ -554,11 +555,8 @@ impl<L: Link> Tab<L> {
                     spots.push((shift, window));
                     match layer {
                         Layer::Fixed => shift = window,
-                        Layer::Sticky { top, from, limit } => {
-                            shift.1 -= (shift.1 - window.1)
-                                .saturating_add(*top)
-                                .saturating_sub(*from)
-                                .clamp(0, *limit);
+                        Layer::Sticky { top, from, least, most } => {
+                            shift.1 -= sticky_shift(shift.1 - window.1, *top, *from, (*least, *most));
                         }
                         Layer::Scroller { id, area, content } => {
                             let room = content.saturating_sub(area.height) as i32;

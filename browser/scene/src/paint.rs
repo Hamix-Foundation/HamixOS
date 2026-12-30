@@ -135,8 +135,8 @@ impl Cut {
     }
 }
 
-pub fn sticky_shift(position: i32, top: i32, from: i32, limit: i32) -> i32 {
-    position.saturating_add(top).saturating_sub(from).clamp(0, limit)
+pub fn sticky_shift(position: i32, top: i32, from: i32, (least, most): (i32, i32)) -> i32 {
+    position.saturating_add(top).saturating_sub(from).clamp(least, most)
 }
 
 fn rounded(area: Rect, corners: Radii) -> Shape {
@@ -259,11 +259,11 @@ impl Painter<'_> {
                     window,
                     origin,
                 },
-                Item::PushLayer(Layer::Sticky { top, from, limit }) => {
+                Item::PushLayer(Layer::Sticky { top, from, least, most }) => {
                     let position = origin.1.saturating_sub(shift.1);
                     Level {
                         clip,
-                        shift: (shift.0, shift.1 + sticky_shift(position, *top, *from, *limit)),
+                        shift: (shift.0, shift.1 + sticky_shift(position, *top, *from, (*least, *most))),
                         alpha,
                         window,
                         origin,

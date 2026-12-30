@@ -1766,3 +1766,19 @@ fn a_captured_pointer_stays_with_its_element() {
     let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
     engine.expect("a thread").join().expect("the page works");
 }
+
+#[test]
+fn a_bottom_sticky_box_rises_into_view() {
+    let mut changed = page(
+        "<body style='margin:0'><div style='display:flex'><nav style='position:sticky;bottom:0;align-self:flex-end'>\
+         <div id=low style='width:50px;height:40px'></div></nav><div style='height:2000px'></div></div>",
+    );
+    changed.update();
+    let painted = &changed.painted;
+    let low = changed.document.by_id("low").expect("box");
+    let found = |top: i32, y: f32| painted.find(10.0, y, top, &|_| 0).map(|hit| hit.0);
+    let bottom = changed.medium.height - 1.0;
+    assert_eq!(found(0, bottom), Some(low));
+    assert_eq!(found(500, bottom), Some(low));
+    assert_ne!(found(0, 1.0), Some(low));
+}

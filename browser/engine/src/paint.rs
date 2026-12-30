@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use hxdraw::{Color, Radii, Rect};
-use hxweb_scene::{Blend, Fill, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil};
+use hxweb_scene::{
+    Blend, Fill, Group, Item, Layer, MAX_BLUR, Matrix, Scene, Shade, Stop, TextRun, Tile, Veil, sticky_shift,
+};
 
 use crate::controls::{self, ControlKind};
 use crate::css::{
@@ -93,6 +95,7 @@ pub struct Canvas<'a> {
     clips: usize,
     fixed: usize,
     extent: f32,
+    view_height: f32,
     canvas_source: Option<FrameId>,
 }
 
@@ -251,6 +254,7 @@ impl<'a> Canvas<'a> {
             clips: 0,
             fixed: 0,
             extent: 0.0,
+            view_height: 0.0,
             canvas_source: None,
         }
     }
@@ -260,6 +264,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn run(mut self, width: f32, height: f32) -> Painted {
+        self.view_height = height;
         self.out
             .spaces
             .push((0, Space::Clip(Rect::default(), Radii::default())));
@@ -397,15 +402,23 @@ impl<'a> Canvas<'a> {
     }
 
     fn sticky_of(&self, frame: &Frame) -> Option<Space> {
-        let Size::Fixed(top) = frame.style.top else {
-            return None;
-        };
         let parent = self.frame(frame.parent?);
-        let limit = parent.place.y + parent.height - frame.place.y - frame.height;
-        (limit > 0.5).then_some(Space::Layer(Layer::Sticky {
-            top: top.px.round() as i32,
-            from: frame.place.y.round() as i32,
-            limit: limit.round() as i32,
+        let (top, from, up, down) = match (frame.style.top, frame.style.bottom) {
+            (Size::Fixed(top), _) => {
+                let down = parent.place.y + parent.height - frame.place.y - frame.height;
+                (top.px, frame.place.y, 0.0, down)
+            }
+            (_, Size::Fixed(bottom)) => {
+                let from = frame.place.y + frame.height + bottom.px - self.view_height;
+                (0.0, from, frame.place.y - parent.place.y, 0.0)
+            }
+            _ => return None,
+        };
+        (up.max(down) > 0.5).then_some(Space::Layer(Layer::Sticky {
+            top: top.round() as i32,
+            from: from.round() as i32,
+            least: -(up.max(0.0).round() as i32),
+            most: down.max(0.0).round() as i32,
         }))
     }
 
@@ -2017,9 +2030,10 @@ impl Painted {
             Space::Layer(Layer::Sticky {
                 top: stick,
                 from,
-                limit,
+                least,
+                most,
             }) => {
-                let shift = (top + stick - from).clamp(0, limit);
+                let shift = sticky_shift(top, stick, from, (least, most));
                 Some((px, py - shift as f32))
             }
             Space::Layer(Layer::Scroller { id, area, content } | Layer::Frame { id, area, content }) => {

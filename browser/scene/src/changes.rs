@@ -97,8 +97,13 @@ fn mark(scene: &Scene, changed: &[bool], view: View, offsets: &Offsets, out: &mu
                 forced,
                 ..top
             },
-            Item::PushLayer(Layer::Sticky { top: edge, from, limit }) => {
-                let by = sticky_shift(top.origin.1 - dy, *edge, *from, *limit);
+            Item::PushLayer(Layer::Sticky {
+                top: edge,
+                from,
+                least,
+                most,
+            }) => {
+                let by = sticky_shift(top.origin.1 - dy, *edge, *from, (*least, *most));
                 Level {
                     matrix: top.matrix.then(Matrix::shift(0.0, by as f32)),
                     forced,

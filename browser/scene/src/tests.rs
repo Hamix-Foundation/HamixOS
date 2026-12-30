@@ -54,7 +54,8 @@ fn a_scene_survives_the_wire() {
         Item::PushLayer(Layer::Sticky {
             top: 1,
             from: 2,
-            limit: 3,
+            least: 0,
+            most: 3,
         }),
         solid(Rect::new(1, 2, 3, 4), RED),
         Item::Text(TextRun {
@@ -108,7 +109,8 @@ fn sticky_layers_stop_at_their_limit() {
         Item::PushLayer(Layer::Sticky {
             top: 0,
             from: 5,
-            limit: 10,
+            least: 0,
+            most: 10,
         }),
         solid(Rect::new(0, 5, 20, 5), RED),
         Item::Pop,

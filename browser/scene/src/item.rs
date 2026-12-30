@@ -142,7 +142,7 @@ pub struct TextRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Fixed,
-    Sticky { top: i32, from: i32, limit: i32 },
+    Sticky { top: i32, from: i32, least: i32, most: i32 },
     Scroller { id: u32, area: Rect, content: u32 },
     Frame { id: u32, area: Rect, content: u32 },
 }
@@ -388,9 +388,9 @@ impl Item {
                 write_corners(w, corners);
             }
             Self::PushLayer(Layer::Fixed) => w.byte(7),
-            Self::PushLayer(Layer::Sticky { top, from, limit }) => {
+            Self::PushLayer(Layer::Sticky { top, from, least, most }) => {
                 w.byte(8);
-                [top, from, limit].into_iter().for_each(|v| w.signed(*v));
+                [top, from, least, most].into_iter().for_each(|v| w.signed(*v));
             }
             Self::PushLayer(Layer::Scroller { id, area, content }) => {
                 w.byte(9);
@@ -493,7 +493,8 @@ impl Item {
             8 => Self::PushLayer(Layer::Sticky {
                 top: r.coordinate()?,
                 from: r.coordinate()?,
-                limit: r.coordinate().filter(|v| *v >= 0)?,
+                least: r.coordinate().filter(|v| *v <= 0)?,
+                most: r.coordinate().filter(|v| *v >= 0)?,
             }),
             9 => Self::PushLayer(Layer::Scroller {
                 id: r.number()?,
