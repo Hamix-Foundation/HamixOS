@@ -5,6 +5,7 @@ use hxdriver::dma::Page;
 use hxdriver::pci::Function;
 use hxdriver::virtio::{DESC_NEXT, DESC_WRITE, Queue, Transport};
 use hxproto::device::Client;
+use hxrt::time::{monotonic_ns, sleep_ns};
 
 pub use hxdriver::virtio::{NO_VECTOR, VENDOR};
 
@@ -34,7 +35,8 @@ const STREAMS_MAX: u32 = 16;
 const REQUEST_AT: usize = 0;
 const RESPONSE_AT: usize = 256;
 const RESPONSE_BYTES: usize = 4 + INFO_BYTES * STREAMS_MAX as usize;
-const CONTROL_SPINS: u32 = 50_000_000;
+const CONTROL_PATIENCE_NS: u64 = 10_000_000_000;
+const CONTROL_PAUSE_NS: u64 = 100_000;
 
 const XFER_AT: usize = 0;
 const STATUS_AT: usize = 32;
@@ -144,14 +146,15 @@ impl VirtioSound {
         self.control.offer(0);
         self.control.publish();
         self.transport.kick(&self.control);
-        for _ in 0..CONTROL_SPINS {
+        let deadline = monotonic_ns() + CONTROL_PATIENCE_NS;
+        while monotonic_ns() < deadline {
             if self.control.used().is_some() {
                 return match self.request.read::<u32>(RESPONSE_AT) {
                     STATUS_OK => Ok(()),
                     _ => Err(DeviceError::Malformed),
                 };
             }
-            core::hint::spin_loop();
+            sleep_ns(CONTROL_PAUSE_NS).map_err(|_| DeviceError::Unresponsive)?;
         }
         Err(DeviceError::Unresponsive)
     }
