@@ -2873,7 +2873,7 @@
     createNodeIterator(root, show = -1, filter = null) { return new TreeWalker(root, show, filter, true); }
     importNode(node, deep) { return grown(node.cloneNode(deep)); }
     adoptNode(node) {
-      node.remove();
+      if (node.parentNode) node.parentNode.removeChild(node);
       return node;
     }
     hasFocus() { return true; }

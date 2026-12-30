@@ -1704,3 +1704,18 @@ fn a_missing_variable_unsets_the_property() {
     );
     assert!(log.iter().any(|l| l == "14px,14px,400,0px,14px,14px"), "{log:?}");
 }
+
+#[test]
+fn a_streamed_template_replaces_its_placeholder() {
+    let log = scripted(
+        "<body><div id=here></div><template><p>streamed</p></template><script>\
+         const part = document.adoptNode(document.querySelector('template').content);\
+         customElements.upgrade(part);\
+         document.getElementById('here').replaceWith(part);\
+         console.log(document.body.querySelector('p').textContent)\
+         </script>",
+        &[],
+        Duration::from_millis(400),
+    );
+    assert!(log.iter().any(|l| l == "streamed"), "{log:?}");
+}
