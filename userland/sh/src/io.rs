@@ -117,7 +117,10 @@ impl FdTable {
 
     pub fn install(&self) -> hxposix::Result<()> {
         let pairs: Vec<(Fd, Fd)> = self.slots.iter().map(|(&n, h)| (n, h.raw())).collect();
-        let base = pairs.iter().map(|&(n, raw)| n.max(raw)).max().unwrap_or(0) + 1;
+        let base = pairs
+            .iter()
+            .map(|&(n, raw)| n.max(raw))
+            .fold(INHERITED_LIMIT, |base, taken| base.max(taken + 1));
         let mut temporary = Vec::new();
         for &(_, raw) in &pairs {
             temporary.push(fd::duplicate(raw, base)?);

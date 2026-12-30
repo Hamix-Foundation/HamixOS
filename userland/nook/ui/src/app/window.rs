@@ -8,7 +8,7 @@ use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, LayoutNumber};
 use hxproto::window::{
     BUTTONS, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event, FOCUS_IN,
-    FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, WHEEL,
+    FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LEAVE, MOTION, WHEEL,
 };
 
 use super::filedialog::{FileChoice, FileDialog, FileMode};
@@ -237,6 +237,7 @@ pub struct AppWindow<'c> {
     resize: Option<Resize>,
     resizable: bool,
     restore: Option<Rect>,
+    before_fullscreen: Option<Rect>,
     keys: Keymap,
     look: Look,
     back: Vec<u32>,
@@ -417,6 +418,7 @@ impl<'c> AppWindow<'c> {
             resize: None,
             resizable,
             restore: None,
+            before_fullscreen: None,
             keys: Keymap::default(),
             look,
             back: Vec::new(),
@@ -1188,7 +1190,7 @@ impl<'c> AppWindow<'c> {
     }
 
     fn edges_at(&self, x: i32, y: i32) -> Edges {
-        if !self.resizable || self.restore.is_some() {
+        if !self.resizable || self.restore.is_some() || self.is_fullscreen() {
             return Edges::default();
         }
         let f = self.area;
@@ -1314,6 +1316,36 @@ impl<'c> AppWindow<'c> {
             });
             self.update_cursor(x, y);
         }
+    }
+
+    pub const fn is_fullscreen(&self) -> bool {
+        self.before_fullscreen.is_some()
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool) -> Result<(), WindowError> {
+        if fullscreen == self.is_fullscreen() {
+            return Ok(());
+        }
+        let target = match self.before_fullscreen.take() {
+            Some(previous) => previous,
+            None => {
+                let screen = self.connection.screen()?;
+                let margin = self.margin();
+                self.before_fullscreen = Some(self.outer());
+                Rect::new(
+                    -(margin as i32),
+                    -(margin as i32),
+                    screen.width + 2 * margin,
+                    screen.height + 2 * margin,
+                )
+            }
+        };
+        if let Some(bar) = self.titlebar.as_ref().map(|t| t.bar) {
+            self.ui.set_hidden(bar, fullscreen);
+        }
+        self.ui.set_class(ROOT, "fullscreen", fullscreen);
+        self.set_layer(if fullscreen { LAYER_PANEL } else { LAYER_NORMAL })?;
+        self.reshape(target)
     }
 
     pub fn toggle_maximize(&mut self) -> Option<Response> {

@@ -6,6 +6,26 @@ use hxweb_wire::{Url, encode_form};
 pub const START: &str = "about:start";
 pub const SEARCH: &str = "https://html.duckduckgo.com/html/?q=";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    Own,
+    Secure,
+    Open,
+    Failed,
+}
+
+pub fn trust(url: &str) -> Trust {
+    match url.split_once(':') {
+        Some(("https", _)) => Trust::Secure,
+        Some(("http", _)) => Trust::Open,
+        _ => Trust::Own,
+    }
+}
+
+pub fn is_web(url: &str) -> bool {
+    trust(url) != Trust::Own
+}
+
 fn is_host(text: &str) -> bool {
     let host = text.split(['/', '?', '#']).next().unwrap_or("");
     let (name, port) = host.split_once(':').unwrap_or((host, ""));

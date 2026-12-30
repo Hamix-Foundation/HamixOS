@@ -1,4 +1,5 @@
 use hxdraw::{Color, Rect};
+use nook_browser_core::Found;
 
 use crate::brush::{Brush, SMALL, TEXT_SIZE, middle, text_width};
 use crate::field::Field;
@@ -22,9 +23,7 @@ pub enum FinderPart {
 #[derive(Default)]
 pub struct Finder {
     pub field: Field,
-    pub places: Vec<Rect>,
-    pub chosen: usize,
-    pub drawn: u64,
+    pub found: Found,
 }
 
 impl Finder {
@@ -65,18 +64,9 @@ impl Finder {
         Rect::new(field.x + 8, field.y, field.width.saturating_sub(84), field.height)
     }
 
-    pub fn step(&mut self, forward: bool) {
-        let count = self.places.len().max(1);
-        self.chosen = (self.chosen + if forward { 1 } else { count - 1 }) % count;
-    }
-
-    pub fn start_from(&mut self, top: i32) {
-        self.chosen = self.places.iter().position(|p| p.y >= top).unwrap_or(0);
-    }
-
     pub fn draw_places(&self, brush: &mut Brush, place: impl Fn(Rect) -> Rect) {
-        for (index, found) in self.places.iter().enumerate() {
-            brush.fill(place(*found), if index == self.chosen { CHOSEN } else { FOUND });
+        for (index, found) in self.found.places.iter().enumerate() {
+            brush.fill(place(*found), if index == self.found.chosen { CHOSEN } else { FOUND });
         }
     }
 
@@ -90,14 +80,9 @@ impl Finder {
         brush.ring(field, 3, theme.accent);
         self.field
             .draw(brush, theme, self.text_area(width, top), TEXT_SIZE, true);
-        let is_empty = self.field.text().is_empty();
-        let count = match (is_empty, self.places.len()) {
-            (true, _) => String::new(),
-            (false, 0) => String::from("nothing"),
-            (false, count) => format!("{} of {count}", self.chosen + 1),
-        };
+        let count = self.found.summary(self.field.text());
         let left = field.right() as f32 - 8.0 - text_width(brush.faces(), &count, SMALL);
-        let color = if self.places.is_empty() {
+        let color = if self.found.places.is_empty() {
             theme.danger
         } else {
             theme.muted

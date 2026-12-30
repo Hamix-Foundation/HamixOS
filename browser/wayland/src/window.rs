@@ -8,25 +8,26 @@ use hxdraw::{Damage, Image, ImageMut, Rect};
 use hxkeymap::Key;
 use hxweb_scene::{Scale, Typefaces};
 use hxweb_wire::{Command, Key as PageKey, Modifiers, Pointer};
-use nook_browser_core::{Canvas, Life, Pick, SEARCH, START, Save, Tab, resolve, shown};
+use nook_browser_core::{
+    Canvas, Life, Looks, Offers, PLAIN_ZOOM, Pick, Row, START, Save, Switch, Tab, Task, Trust, commands, is_web, shown,
+    trust,
+};
 
 use crate::Event;
 use crate::brush::{Brush, TEXT_SIZE};
 use crate::card::{self, Answer, Card, Subject};
-use crate::chrome::{self, Label, Look, PLAIN_ZOOM, Part, SCROLL_WIDTH, Suggestion, Trust};
-use crate::commands::{self, Switch, Task};
+use crate::chrome::{self, Label, Look, Part, SCROLL_WIDTH};
 use crate::display::{Display, Input, Scroll, Shape, Stance};
 use crate::engine::Engine;
 use crate::field::{Field, Held};
 use crate::finder::{Finder, FinderPart};
 use crate::host::Host;
-use crate::icons::Icon;
 use crate::keyboard::{Keyboard, Press};
-use crate::menu::{Menu, Outcome, Row};
+use crate::menu::{Menu, Outcome};
 use crate::picker::{self, Choice, Mode, Picker};
 use crate::sheet::Sheet;
 use crate::shelf::Shelf;
-use crate::theme::Theme;
+use crate::theme::{ACCENTS, Theme};
 
 const TITLE: &str = "Nook Browser";
 const FIRST_SIZE: (u32, u32) = (1240, 820);
@@ -49,7 +50,6 @@ const THUMB_LEAST: u32 = 28;
 const EDGE: i32 = 5;
 const HIDDEN_AFTER: Duration = Duration::from_secs(2);
 const LONGEST_STEP: f32 = 0.05;
-const MAX_SUGGESTIONS: usize = 7;
 const MAX_CLOSED: usize = 20;
 const MAX_SAVED: usize = 50;
 const LOOK_CHECK: Duration = Duration::from_secs(1);
@@ -81,13 +81,6 @@ struct Dialog {
 struct Repeated {
     key: Key,
     next: Instant,
-}
-
-#[derive(Default)]
-struct Offers {
-    rows: Vec<Suggestion>,
-    chosen: Option<usize>,
-    typed: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,14 +156,6 @@ const fn page_key(key: Key) -> Option<PageKey> {
     })
 }
 
-fn trust(url: &str) -> Trust {
-    match url.split_once(':') {
-        Some(("https", _)) => Trust::Secure,
-        Some(("http", _)) => Trust::Open,
-        _ => Trust::Own,
-    }
-}
-
 fn watch_look(look: fn() -> Theme, events: Sender<Event>) {
     std::thread::spawn(move || {
         let mut before = look();
@@ -182,10 +167,6 @@ fn watch_look(look: fn() -> Theme, events: Sender<Event>) {
             }
         }
     });
-}
-
-fn is_web(url: &str) -> bool {
-    trust(url) != Trust::Own
 }
 
 fn show_file(opener: &str, path: &str) -> io::Result<()> {
@@ -266,11 +247,11 @@ impl Window {
         self.sheets.get(self.current).map_or(START, |s| &s.tab.url)
     }
 
-    const fn shows_marks(&self) -> bool {
+    fn shows_marks(&self) -> bool {
         self.shelf.settings.shows_bookmarks && !self.shelf.bookmarks.is_empty()
     }
 
-    const fn top(&self) -> i32 {
+    fn top(&self) -> i32 {
         chrome::height(self.shows_marks(), self.stance.is_fullscreen) as i32
     }
 
@@ -866,13 +847,12 @@ impl Window {
         let Some(area) = self.current_look().map(|l| l.area(Part::MainMenu)) else {
             return;
         };
-        let rows = commands::main_menu(
-            &self.shelf,
-            self.url(),
-            !self.closed.is_empty(),
-            &self.saved,
-            self.system.is_some(),
-        );
+        let accents = ACCENTS.map(|(name, _)| name);
+        let looks = Looks {
+            has_system: self.system.is_some(),
+            accents: &accents,
+        };
+        let rows = commands::main_menu(&self.shelf, self.url(), !self.closed.is_empty(), &self.saved, looks);
         let at = if self.stance.is_fullscreen {
             8
         } else {
@@ -1110,10 +1090,9 @@ impl Window {
         let (Some(finder), Some(sheet)) = (&mut self.finder, self.sheets.get_mut(self.current)) else {
             return;
         };
-        finder.places = sheet.tab.find(self.faces, finder.field.text());
-        finder.drawn = sheet.tab.drawn;
+        let wanted = finder.field.text();
+        finder.found.search(&sheet.tab, self.faces, wanted, is_fresh);
         if is_fresh {
-            finder.start_from(sheet.tab.top);
             self.show_found();
         }
         self.turned();
@@ -1123,18 +1102,15 @@ impl Window {
         let (Some(finder), Some(sheet)) = (&self.finder, self.sheets.get_mut(self.current)) else {
             return;
         };
-        if let Some(place) = finder.places.get(finder.chosen) {
-            let (top, tall) = (sheet.tab.goal, sheet.size.1 as i32);
-            if place.y < top + 60 || place.bottom() as i32 > top + tall - 60 {
-                sheet.scroll_by(place.y - tall / 3 - top);
-            }
+        if let Some(step) = finder.found.step_to_show(&sheet.tab, sheet.size.1) {
+            sheet.scroll_by(step);
         }
         self.turned();
     }
 
     fn step_found(&mut self, forward: bool) {
         if let Some(finder) = &mut self.finder {
-            finder.step(forward);
+            finder.found.step(forward);
         }
         self.show_found();
     }
@@ -1305,69 +1281,19 @@ impl Window {
     }
 
     fn suggest(&mut self) {
-        let typed = self.field.text().trim().to_string();
-        let mut rows = Vec::new();
-        if !typed.is_empty() {
-            let url = resolve(&typed);
-            let is_address = !url.starts_with(SEARCH);
-            rows.push(Suggestion {
-                icon: if is_address { Icon::Page } else { Icon::Search },
-                title: typed.clone(),
-                url: if is_address {
-                    "Open this address"
-                } else {
-                    "Search with DuckDuckGo"
-                }
-                .into(),
-            });
-            let found = self.shelf.suggest(&typed, MAX_SUGGESTIONS);
-            rows.extend(found.into_iter().map(|page| Suggestion {
-                icon: if self.shelf.is_marked(&page.url) {
-                    Icon::Star
-                } else {
-                    Icon::Clock
-                },
-                title: if page.title.trim().is_empty() {
-                    shown(&page.url)
-                } else {
-                    page.title
-                },
-                url: page.url,
-            }));
-        }
-        self.offers = Offers {
-            rows,
-            chosen: None,
-            typed,
-        };
+        self.offers = Offers::new(&self.shelf, self.field.text());
         self.turned();
     }
 
     fn step_offer(&mut self, is_down: bool) {
-        let count = self.offers.rows.len();
-        if count == 0 {
-            return;
+        if let Some(text) = self.offers.step(is_down) {
+            self.field.set(&text);
+            self.turned();
         }
-        let next = match (self.offers.chosen, is_down) {
-            (None, true) => usize::from(count > 1),
-            (None, false) => count - 1,
-            (Some(at), true) => (at + 1) % count,
-            (Some(at), false) => (at + count - 1) % count,
-        };
-        self.offers.chosen = Some(next);
-        match next {
-            0 => self.field.set(&self.offers.typed),
-            next => self.field.set(&shown(&self.offers.rows[next].url)),
-        }
-        self.turned();
     }
 
     fn accept_address(&mut self, in_new_tab: bool) -> io::Result<()> {
-        let url = match self.offers.chosen {
-            Some(at @ 1..) if at < self.offers.rows.len() => self.offers.rows[at].url.clone(),
-            Some(0) => resolve(&self.offers.typed),
-            _ => resolve(self.field.text()),
-        };
+        let url = self.offers.accept(self.field.text());
         if in_new_tab {
             self.type_address(false);
             return self.new_tab(&url, true);
@@ -1573,7 +1499,7 @@ impl Window {
         let is_outdated = |finder: &Finder| {
             self.sheets
                 .get(self.current)
-                .is_some_and(|s| s.tab.drawn != finder.drawn)
+                .is_some_and(|s| finder.found.is_outdated(&s.tab))
         };
         if self.finder.as_ref().is_some_and(is_outdated) {
             self.search(false);

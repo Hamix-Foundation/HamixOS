@@ -1,11 +1,100 @@
-use nook_browser_core::START;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 
-use crate::icons::Icon;
-use crate::menu::Row;
+use crate::address::START;
+use crate::icon::Icon;
 use crate::shelf::{Page, Settings, Shelf};
-use crate::theme::ACCENTS;
 
 const MAX_LISTED: usize = 18;
+
+pub const SHORTCUTS: [(&str, &str); 15] = [
+    ("Ctrl T | Ctrl W", "Open a tab, close a tab"),
+    ("Ctrl Shift T", "Open the closed tab again"),
+    ("Ctrl Tab | Ctrl 1–9", "Go to another tab"),
+    ("Ctrl L", "Type an address"),
+    ("Ctrl F | F3", "Find in the page, find the next place"),
+    ("Ctrl R | F5", "Load the page again"),
+    ("Alt ← | Alt →", "Go back and forward"),
+    ("Alt Home", "Open the start page"),
+    ("Ctrl D", "Add or remove a bookmark"),
+    ("Ctrl Shift B", "Show or hide the bookmarks bar"),
+    ("Ctrl + | − | 0", "Change the size of the page"),
+    ("F11", "Fill the whole screen"),
+    ("F10", "Open the menu"),
+    ("Middle button", "Open a link in a new tab, close a tab"),
+    ("Ctrl Q", "Quit"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action<T> {
+    Do(T),
+    Open(Vec<Row<T>>),
+    Line,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row<T> {
+    pub label: String,
+    pub hint: &'static str,
+    pub icon: Option<Icon>,
+    pub is_enabled: bool,
+    pub is_checked: Option<bool>,
+    pub action: Action<T>,
+}
+
+impl<T> Row<T> {
+    pub fn new(label: &str, action: T) -> Self {
+        Self::with(label, Action::Do(action))
+    }
+
+    fn with(label: &str, action: Action<T>) -> Self {
+        Self {
+            label: label.into(),
+            hint: "",
+            icon: None,
+            is_enabled: true,
+            is_checked: None,
+            action,
+        }
+    }
+
+    pub fn list(label: &str, rows: Vec<Self>) -> Self {
+        let is_enabled = !rows.is_empty();
+        Self::with(label, Action::Open(rows)).enabled(is_enabled)
+    }
+
+    pub fn line() -> Self {
+        Self::with("", Action::Line)
+    }
+
+    pub const fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    pub const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub const fn enabled(mut self, is_enabled: bool) -> Self {
+        self.is_enabled = is_enabled;
+        self
+    }
+
+    pub const fn checked(mut self, is_checked: bool) -> Self {
+        self.is_checked = Some(is_checked);
+        self.icon = if is_checked { Some(Icon::Check) } else { None };
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Looks<'a> {
+    pub has_system: bool,
+    pub accents: &'a [&'a str],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
@@ -79,15 +168,21 @@ fn pages<'a>(pages: impl Iterator<Item = &'a Page>) -> Vec<Row<Task>> {
         .collect()
 }
 
-fn settings(shelf: &Shelf, has_system_theme: bool) -> Vec<Row<Task>> {
+fn settings(shelf: &Shelf, looks: Looks) -> Vec<Row<Task>> {
     let mut settings = shelf.settings;
-    let is_own = !has_system_theme || !settings.follows_system;
+    let is_own = !looks.has_system || !settings.follows_system;
     let mut row = |label: &str, which: Switch| {
         let is_on = *switch(&mut settings, which);
         Row::new(label, Task::Toggle(which)).checked(is_on)
     };
-    let mut rows = vec![
-        row("Dark Interface", Switch::Dark).enabled(is_own),
+    let mut rows = Vec::new();
+    if looks.has_system {
+        rows.push(row("Same Look as the System", Switch::SystemTheme));
+    }
+    if !looks.accents.is_empty() {
+        rows.push(row("Dark Interface", Switch::Dark).enabled(is_own));
+    }
+    rows.extend([
         row("Dark Pages", Switch::DarkPages),
         row("Bookmarks Bar", Switch::MarksBar).hint("Ctrl+Shift+B"),
         Row::line(),
@@ -95,26 +190,18 @@ fn settings(shelf: &Shelf, has_system_theme: bool) -> Vec<Row<Task>> {
         row("Style Sheets", Switch::Styles),
         row("Images", Switch::Images),
         row("Web Fonts", Switch::Fonts),
-        Row::line(),
-    ];
-    let accents = ACCENTS.iter().enumerate();
-    let accents =
-        accents.map(|(index, (name, _))| Row::new(name, Task::Accent(index)).checked(index == shelf.settings.accent));
-    rows.push(Row::list("Accent Colour", accents.collect()).enabled(is_own));
-    if has_system_theme {
-        let follow = Row::new("Same Look as the System", Task::Toggle(Switch::SystemTheme));
-        rows.insert(0, follow.checked(!is_own));
+    ]);
+    if !looks.accents.is_empty() {
+        let accents = looks.accents.iter().enumerate();
+        let accents =
+            accents.map(|(index, name)| Row::new(name, Task::Accent(index)).checked(index == shelf.settings.accent));
+        rows.push(Row::line());
+        rows.push(Row::list("Accent Colour", accents.collect()).enabled(is_own));
     }
     rows
 }
 
-pub fn main_menu(
-    shelf: &Shelf,
-    url: &str,
-    has_closed: bool,
-    saved: &[String],
-    has_system_theme: bool,
-) -> Vec<Row<Task>> {
+pub fn main_menu(shelf: &Shelf, url: &str, has_closed: bool, saved: &[String], looks: Looks) -> Vec<Row<Task>> {
     let is_page = url != START;
     let mark = if shelf.is_marked(url) {
         "Remove This Bookmark"
@@ -155,7 +242,7 @@ pub fn main_menu(
         Row::new("Actual Size", Task::PlainZoom).hint("Ctrl+0"),
         Row::new("Full Screen", Task::FullScreen).hint("F11"),
         Row::line(),
-        Row::list("Settings", settings(shelf, has_system_theme)),
+        Row::list("Settings", settings(shelf, looks)),
         Row::list(
             "Help",
             vec![

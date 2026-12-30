@@ -1,4 +1,5 @@
 use hxdraw::Rect;
+use nook_browser_core::SHORTCUTS;
 
 use crate::brush::{Brush, SMALL, TEXT_SIZE, middle, text_width};
 use crate::icons::Icon;
@@ -26,24 +27,6 @@ const FACT_NAME: u32 = 130;
 const NAME: &str = "Nook Browser";
 const SOURCE: &str = "github.com/Hamix-Foundation/HamixOS";
 const SOURCE_ADDRESS: &str = "https://github.com/Hamix-Foundation/HamixOS";
-
-const KEYS: [(&str, &str); 15] = [
-    ("Ctrl T | Ctrl W", "Open a tab, close a tab"),
-    ("Ctrl Shift T", "Open the closed tab again"),
-    ("Ctrl Tab | Ctrl 1–9", "Go to another tab"),
-    ("Ctrl L", "Type an address"),
-    ("Ctrl F | F3", "Find in the page, find the next place"),
-    ("Ctrl R | F5", "Load the page again"),
-    ("Alt ← | Alt →", "Go back and forward"),
-    ("Alt Home", "Open the start page"),
-    ("Ctrl D", "Add or remove a bookmark"),
-    ("Ctrl Shift B", "Show or hide the bookmarks bar"),
-    ("Ctrl + | − | 0", "Change the size of the page"),
-    ("F11", "Fill the whole screen"),
-    ("F10", "Open the menu"),
-    ("Middle button", "Open a link in a new tab, close a tab"),
-    ("Ctrl Q", "Quit"),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
@@ -150,7 +133,7 @@ impl Card {
 
     const fn wanted(&self) -> (u32, u32) {
         match self.subject {
-            Subject::Keys => (KEYS_WIDTH, TITLE_BAR + KEYS.len() as u32 * KEYS_ROW + PADDING),
+            Subject::Keys => (KEYS_WIDTH, TITLE_BAR + SHORTCUTS.len() as u32 * KEYS_ROW + PADDING),
             Subject::About => ABOUT,
         }
     }
@@ -219,7 +202,7 @@ impl Card {
         let heading = Rect::new(left, panel.y, panel.width - 80, TITLE_BAR);
         brush.label("Keyboard Shortcuts", heading, TITLE_SIZE, theme.text);
         let half = (panel.width - 2 * PADDING) * 4 / 10;
-        for (index, (keys, meaning)) in KEYS.iter().enumerate() {
+        for (index, (keys, meaning)) in SHORTCUTS.iter().enumerate() {
             let y = panel.y + (TITLE_BAR + index as u32 * KEYS_ROW) as i32;
             let row = Rect::new(left, y, half, KEYS_ROW);
             draw_caps(brush, theme, keys, row);

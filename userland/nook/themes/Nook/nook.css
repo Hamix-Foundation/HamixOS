@@ -723,6 +723,25 @@ textview, entry { cursor: text; }
 window.browser box.content { padding: 0; gap: 0; }
 window.browser toolbar { gap: 3px; }
 window.browser toolbar entry { min-height: 28px; margin: 0 4px; }
+window.browser entry.find { width: 260px; min-height: 28px; }
+image.site { icon-size: 15px; margin: 0 0 0 6px; color: var(--muted); }
+image.site.unsafe { color: var(--danger); }
+button.tool.marked, button.tool.marked:hover { icon-color: var(--accent); }
+.toolbar button.zoom, toolbar button.zoom { min-width: 46px; min-height: 26px; padding: 0 6px; font-size: 12px; }
+box.marks, box.find-bar { gap: 3px; padding: 3px 8px; background: var(--title-bg); border-bottom: 1px solid var(--border); }
+box.find-bar button.tool { min-width: 28px; min-height: 28px; padding: 0; margin: 0; }
+button.mark {
+  min-width: 34px;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  icon-size: 13px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+button.mark:hover { background: var(--flat-hover-bg); }
+window.fullscreen { border: none; border-radius: 0; box-shadow: none; }
 box.page-tabs { gap: 2px; margin: 6px 0; }
 item.page-tab {
   width: 190px;

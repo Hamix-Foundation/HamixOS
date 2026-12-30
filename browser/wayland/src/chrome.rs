@@ -1,5 +1,6 @@
 use hxdraw::{Color, Rect};
 use hxweb_scene::Typefaces;
+use nook_browser_core::{Offer, PLAIN_ZOOM, Trust};
 
 use crate::brush::{Brush, SMALL, TEXT_SIZE, middle, text_width};
 use crate::field::Field;
@@ -28,7 +29,6 @@ const ZOOM_WIDTH: u32 = 46;
 const MARK_MOST: u32 = 170;
 const HINT_TALL: u32 = 24;
 const SUGGESTION: u32 = 32;
-pub const PLAIN_ZOOM: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -50,25 +50,10 @@ pub enum Part {
     Handle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trust {
-    Own,
-    Secure,
-    Open,
-    Failed,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub title: String,
     pub is_loading: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Suggestion {
-    pub icon: Icon,
-    pub title: String,
-    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,7 +443,7 @@ impl Look {
         (area.contains(x, y) && (0..count as i32).contains(&row)).then_some(row as usize)
     }
 
-    pub fn draw_suggestions(&self, brush: &mut Brush, theme: &Theme, rows: &[Suggestion], chosen: Option<usize>) {
+    pub fn draw_suggestions(&self, brush: &mut Brush, theme: &Theme, rows: &[Offer], chosen: Option<usize>) {
         let area = self.suggestion_rows(rows.len());
         brush.shadow(area, RADIUS, 18);
         brush.round(area, RADIUS, theme.popover);

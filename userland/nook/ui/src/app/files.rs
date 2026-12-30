@@ -69,10 +69,18 @@ pub fn read_file(path: &str) -> Option<String> {
 }
 
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), FileError> {
+    write_as(path, bytes, FILE_MODE)
+}
+
+pub fn write_private_file(path: &str, bytes: &[u8]) -> Result<(), FileError> {
+    write_as(path, bytes, PRIVATE_MODE)
+}
+
+fn write_as(path: &str, bytes: &[u8], mode: u16) -> Result<(), FileError> {
     let flags = vfs::WRITE | vfs::CREATE | vfs::TRUNCATE;
     let file = vfs_root()
         .ok_or(FileError::NoService)?
-        .open_path(path, flags, FILE_MODE)
+        .open_path(path, flags, mode)
         .map_err(|_| FileError::Open)?;
     let written = file.write_all(bytes);
     let _ = file.release();
@@ -80,6 +88,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), FileError> {
 }
 
 const DIRECTORY_MODE: u16 = 0o755;
+const PRIVATE_MODE: u16 = 0o600;
 
 pub fn is_directory(path: &str) -> bool {
     vfs_root()

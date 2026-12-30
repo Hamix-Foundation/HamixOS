@@ -12,6 +12,8 @@ const WORKERS: u64 = 4;
 const ROUNDS: u64 = 1000;
 const NAP: Duration = Duration::from_millis(20);
 const DIR: &str = "/tmp/hxstd";
+const CHILD_NAPS: [&str; 2] = ["2", "1"];
+const CHILDREN_BUDGET: Duration = Duration::from_secs(10);
 const HELPER: &str = "/bin/hxlibc-test";
 const LIMIT_REACHED: i32 = 35;
 const SELF: &str = "/bin/hxstd-test";
@@ -130,6 +132,27 @@ fn waiting() -> Check {
     let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     ensure(since_epoch.is_ok_and(|d| d.as_secs() > 0), "system time")?;
     println!("hxstd-test: waiting ok");
+    Ok(())
+}
+
+fn waiting_for_children() -> Check {
+    let naps: Vec<_> = CHILD_NAPS
+        .iter()
+        .map(|nap| {
+            let waiter = std::thread::spawn(move || Command::new("/bin/sleep").arg(nap).status());
+            std::thread::sleep(NAP);
+            waiter
+        })
+        .collect();
+    let started = Instant::now();
+    while naps.iter().any(|n| !n.is_finished()) {
+        ensure(
+            started.elapsed() < CHILDREN_BUDGET,
+            "each thread hears about its own child",
+        )?;
+        std::thread::sleep(NAP);
+    }
+    println!("hxstd-test: threads waiting for children ok");
     Ok(())
 }
 
@@ -314,11 +337,12 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("exec") {
         replace_self();
     }
-    let checks: [Named; 9] = [
+    let checks: [Named; 10] = [
         ("environment", environment),
         ("threads", threads),
         ("channels", channels),
         ("waiting", waiting),
+        ("waiting for children", waiting_for_children),
         ("thread locals", thread_locals),
         ("files", files),
         ("processes", processes),

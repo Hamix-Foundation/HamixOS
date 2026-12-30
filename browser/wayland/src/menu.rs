@@ -1,6 +1,7 @@
 use hxdraw::Rect;
 use hxkeymap::Key;
 use hxweb_scene::Typefaces;
+use nook_browser_core::{Action, Row};
 
 use crate::brush::{Brush, SMALL, TEXT_SIZE, text_width};
 use crate::icons::Icon;
@@ -16,73 +17,12 @@ const RADIUS: u32 = 4;
 const SHADOW: u32 = 18;
 const OVERLAP: i32 = 3;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Action<T> {
-    Do(T),
-    Open(Vec<Row<T>>),
-    Line,
+const fn height<T>(row: &Row<T>) -> u32 {
+    if matches!(row.action, Action::Line) { LINE } else { ROW }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row<T> {
-    label: String,
-    hint: &'static str,
-    icon: Option<Icon>,
-    is_enabled: bool,
-    action: Action<T>,
-}
-
-impl<T> Row<T> {
-    pub fn new(label: &str, action: T) -> Self {
-        Self::with(label, Action::Do(action))
-    }
-
-    fn with(label: &str, action: Action<T>) -> Self {
-        Self {
-            label: label.into(),
-            hint: "",
-            icon: None,
-            is_enabled: true,
-            action,
-        }
-    }
-
-    pub fn list(label: &str, rows: Vec<Self>) -> Self {
-        let is_enabled = !rows.is_empty();
-        Self::with(label, Action::Open(rows)).enabled(is_enabled)
-    }
-
-    pub fn line() -> Self {
-        Self::with("", Action::Line)
-    }
-
-    pub const fn hint(mut self, hint: &'static str) -> Self {
-        self.hint = hint;
-        self
-    }
-
-    pub const fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    pub const fn enabled(mut self, is_enabled: bool) -> Self {
-        self.is_enabled = is_enabled;
-        self
-    }
-
-    pub const fn checked(mut self, is_checked: bool) -> Self {
-        self.icon = if is_checked { Some(Icon::Check) } else { None };
-        self
-    }
-
-    const fn height(&self) -> u32 {
-        if matches!(self.action, Action::Line) { LINE } else { ROW }
-    }
-
-    fn is_choice(&self) -> bool {
-        self.is_enabled && !matches!(self.action, Action::Line)
-    }
+const fn is_choice<T>(row: &Row<T>) -> bool {
+    row.is_enabled && !matches!(row.action, Action::Line)
 }
 
 struct Level<T> {
@@ -98,7 +38,7 @@ impl<T> Level<T> {
             text_width(faces, &row.label, TEXT_SIZE) as u32 + hint as u32 + 72
         };
         let wide = rows.iter().map(width).max().unwrap_or(0).clamp(LEAST, MOST);
-        let tall = rows.iter().map(Row::height).sum::<u32>() + 2 * PADDING;
+        let tall = rows.iter().map(height).sum::<u32>() + 2 * PADDING;
         Self {
             rows,
             area: Rect::sized(wide, tall),
@@ -115,15 +55,15 @@ impl<T> Level<T> {
     fn places(&self) -> impl Iterator<Item = (Rect, &Row<T>)> {
         let mut y = self.area.y + PADDING as i32;
         self.rows.iter().map(move |row| {
-            let place = Rect::new(self.area.x, y, self.area.width, row.height());
-            y += row.height() as i32;
+            let place = Rect::new(self.area.x, y, self.area.width, height(row));
+            y += height(row) as i32;
             (place, row)
         })
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
         self.places()
-            .position(|(place, row)| place.contains(x, y) && row.is_choice())
+            .position(|(place, row)| place.contains(x, y) && is_choice(row))
     }
 }
 
@@ -231,7 +171,7 @@ impl<T: Clone> Menu<T> {
             None => 0,
         };
         let steps = (1..=count).map(|step| if is_down { from + step } else { from + count - step } % count);
-        level.chosen = steps.into_iter().find(|at| level.rows[*at].is_choice());
+        level.chosen = steps.into_iter().find(|at| is_choice(&level.rows[*at]));
     }
 
     pub fn key(&mut self, key: Key, faces: &Typefaces) -> Outcome<T> {

@@ -619,19 +619,14 @@ impl<L: Link> Tab<L> {
         }
     }
 
-    pub fn thumb(&self, view: Rect, width: u32, least: u32) -> Option<Rect> {
-        let limit = self.limit(view.height);
+    pub fn thumb(&self, track: Rect, page: u32, least: u32) -> Option<Rect> {
+        let limit = self.limit(page);
         if limit <= 0 {
             return None;
         }
-        let shown = u64::from(view.height) * u64::from(view.height) / u64::from(self.scene.height);
-        let length = (shown as u32).max(least).min(view.height);
-        let travel = u64::from(view.height - length) * self.top.max(0) as u64 / limit as u64;
-        Some(Rect::new(
-            view.right() as i32 - width as i32,
-            view.y + travel as i32,
-            width,
-            length,
-        ))
+        let shown = u64::from(track.height) * u64::from(page) / u64::from(self.scene.height);
+        let length = (shown as u32).max(least).min(track.height);
+        let travel = u64::from(track.height - length) * self.top.max(0) as u64 / limit as u64;
+        Some(Rect::new(track.x, track.y + travel as i32, track.width, length))
     }
 }

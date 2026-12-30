@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -89,8 +90,51 @@ impl<'a> Line<'a> {
     }
 }
 
+#[derive(Default)]
+pub struct Found {
+    pub places: Vec<Rect>,
+    pub chosen: usize,
+    drawn: u64,
+}
+
+impl Found {
+    pub fn step(&mut self, forward: bool) {
+        let count = self.places.len().max(1);
+        self.chosen = (self.chosen + if forward { 1 } else { count - 1 }) % count;
+    }
+
+    pub fn search<L: Link>(&mut self, tab: &Tab<L>, faces: &Typefaces, wanted: &str, is_fresh: bool) {
+        self.places = tab.find(faces, wanted);
+        self.drawn = tab.drawn;
+        if is_fresh {
+            self.chosen = self.places.iter().position(|p| p.y >= tab.top).unwrap_or(0);
+        }
+        self.chosen = self.chosen.min(self.places.len().saturating_sub(1));
+    }
+
+    pub const fn is_outdated<L>(&self, tab: &Tab<L>) -> bool {
+        self.drawn != tab.drawn
+    }
+
+    pub fn step_to_show<L>(&self, tab: &Tab<L>, height: u32) -> Option<i32> {
+        const EDGE: i32 = 60;
+        let place = self.places.get(self.chosen)?;
+        let (top, tall) = (tab.goal, height as i32);
+        let is_hidden = place.y < top + EDGE || place.bottom() as i32 > top + tall - EDGE;
+        is_hidden.then_some(place.y - tall / 3 - top)
+    }
+
+    pub fn summary(&self, wanted: &str) -> String {
+        match (wanted.is_empty(), self.places.len()) {
+            (true, _) => String::new(),
+            (false, 0) => String::from("nothing"),
+            (false, count) => format!("{} of {count}", self.chosen + 1),
+        }
+    }
+}
+
 impl<L: Link> Tab<L> {
-    pub fn find(&self, faces: &Typefaces, wanted: &str) -> Vec<Rect> {
+    fn find(&self, faces: &Typefaces, wanted: &str) -> Vec<Rect> {
         let wanted = lowered(wanted);
         let mut found = Vec::new();
         if wanted.trim().is_empty() {

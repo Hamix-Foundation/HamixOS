@@ -1054,6 +1054,52 @@ fn film_plays(machine: &mut Machine, arch: Arch, site: &str, visits: &crate::bro
     Err("the film did not play".into())
 }
 
+const ZOOMED_PICTURE: usize = 75 * 75;
+
+fn page_fills_the_screen(machine: &mut Machine, dump: &Path, wanted: bool) -> Result<(), String> {
+    let (r, g, b) = crate::browser::PAGE_COLOR;
+    let started = Instant::now();
+    while started.elapsed() < STEP_BUDGET {
+        let image = dump_screen(machine, dump, None)?;
+        let is_page = image.at(1, image.height() - 2) == Colour(r, g, b);
+        if is_page == wanted {
+            return Ok(());
+        }
+        std::thread::sleep(PICTURE_STEP);
+    }
+    Err(format!("the page fills the screen: {}, wanted {wanted}", !wanted))
+}
+
+fn window_tools(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    machine.press("ctrl-d")?;
+    for _ in 0..2 {
+        machine.press("ctrl-equal")?;
+    }
+    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    appears(machine, dump, Colour(r, g, b), ZOOMED_PICTURE, "the larger picture")?;
+    machine.press("ctrl-f")?;
+    type_text(machine, "ham")?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("browser-find")?;
+    machine.press("esc")?;
+    machine.press("ctrl-0")?;
+    machine.press("f11")?;
+    page_fills_the_screen(machine, dump, true)?;
+    machine.snapshot("browser-fullscreen")?;
+    machine.press("f11")?;
+    page_fills_the_screen(machine, dump, false)?;
+    machine.press("ctrl-l")?;
+    type_text(machine, "10")?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("browser-offers")?;
+    machine.press("esc")?;
+    machine.press("esc")?;
+    machine.press("f10")?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("browser-menu")?;
+    machine.press("esc")
+}
+
 fn browser(machine: &mut Machine, arch: Arch, (width, height): (usize, usize), dump: &Path) -> Result<(), String> {
     let (port, visits) = crate::browser::start()?;
     let site = format!("http://10.0.2.2:{port}/");
@@ -1061,6 +1107,7 @@ fn browser(machine: &mut Machine, arch: Arch, (width, height): (usize, usize), d
     open_page(machine, &site)?;
     picture_appears(machine, dump)?;
     machine.snapshot("browser")?;
+    window_tools(machine, dump)?;
     page_stays_painted(machine, dump)?;
     many_tabs(machine, &site)?;
     open_page(machine, &site)?;
@@ -1177,7 +1224,10 @@ fn dialogs(machine: &mut Machine, width: usize, height: usize) -> Result<(), Str
         machine,
         "nook-dialog save --dir /tmp --name picked.txt > /tmp/dialog-out\n",
     )?;
-    machine.expect("nook-dialog: file chooser in /tmp", STEP_BUDGET)?;
+    if let Err(e) = machine.expect("nook-dialog: file chooser in /tmp", STEP_BUDGET) {
+        machine.snapshot("file-dialog-failed")?;
+        return Err(e);
+    }
     std::thread::sleep(SETTLE);
     machine.snapshot("file-dialog")?;
     machine.press("ret")?;
@@ -2114,6 +2164,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         ("swapinfo -h", "\ncompressed".to_string()),
         ("/bin/hxstd-test", "HXSTD-TEST: PASS".to_string()),
         ("nosuch", "sh: nosuch: not found".to_string()),
+        ("sh -c 'exec echo replaced'", "\nreplaced".to_string()),
         (
             "cd; echo n=$((6 * 7)) $(echo nested) ${HOME}",
             "\nn=42 nested /root".to_string(),

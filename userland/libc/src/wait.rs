@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use hxproto::proc::signal::{SIGCHLD, SIGKILL};
@@ -6,11 +7,14 @@ use hxproto::proc::{
     STOPPED,
 };
 
+use hxrt::ipc::Notification;
+use hxrt::sys::abi::CPtr;
+
 use crate::errno::{self, EINTR, EINVAL, Errno};
 use crate::interrupt::{self, Attention};
 use crate::resource::Rusage;
 use crate::signal::SigInfo;
-use crate::state;
+use crate::{pthread, state};
 
 pub const WNOHANG: c_int = 1;
 pub const WUNTRACED: c_int = 2;
@@ -34,6 +38,74 @@ pub(crate) fn encode(how: u8, code: i64) -> c_int {
         STOPPED => ((code & SIGNAL_MASK) as c_int) << 8 | STOPPED_STATUS,
         CONTINUED => CONTINUED_STATUS,
         _ => c_int::from(SIGKILL),
+    }
+}
+
+#[thread_local]
+static SEAT: u8 = 0;
+
+struct Waiter {
+    seat: usize,
+    seen: u64,
+}
+
+#[derive(Default)]
+pub struct Waiters {
+    waiting: Vec<Waiter>,
+    wakes: u64,
+}
+
+impl Waiters {
+    fn enter(&mut self, seat: usize) {
+        self.leave(seat);
+        let seen = self.wakes;
+        self.waiting.push(Waiter { seat, seen });
+    }
+
+    fn leave(&mut self, seat: usize) -> Option<Waiter> {
+        let at = self.waiting.iter().position(|w| w.seat == seat)?;
+        Some(self.waiting.swap_remove(at))
+    }
+
+    fn leave_awake(&mut self, seat: usize) -> bool {
+        if self.leave(seat).is_some_and(|w| w.seen == self.wakes) {
+            self.wakes += 1;
+        }
+        self.waiting.iter().any(|w| w.seen < self.wakes)
+    }
+}
+
+struct Seat {
+    seat: usize,
+    events: CPtr,
+}
+
+impl Seat {
+    fn take(events: CPtr) -> Result<Self, Errno> {
+        let seat = &raw const SEAT as usize;
+        state::lock()?.processes()?.waiters.enter(seat);
+        Ok(Self { seat, events })
+    }
+
+    fn sleep(self) {
+        let _ = hxrt::sys::wait_interruptible(self.events);
+        let others_missed_it = state::lock()
+            .and_then(|mut s| Ok(s.processes()?.waiters.leave_awake(self.seat)))
+            .unwrap_or(false);
+        if others_missed_it {
+            Notification(self.events).signal();
+        }
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        if let Ok(mut s) = state::lock()
+            && let Ok(p) = s.processes()
+        {
+            p.waiters.leave(self.seat);
+        }
     }
 }
 
@@ -89,6 +161,10 @@ fn next_report(wanted: Target, options: c_int) -> Result<Option<ChildReport>, Er
     let mut before = interrupt::caught();
     let _attention = Attention::on(events);
     loop {
+        let seat = match options & WNOHANG {
+            0 => Some(Seat::take(events)?),
+            _ => None,
+        };
         match client.report_child(pid, group, reported(options), keep)? {
             Some(report) => {
                 if ended(&report) && !keep {
@@ -96,10 +172,14 @@ fn next_report(wanted: Target, options: c_int) -> Result<Option<ChildReport>, Er
                 }
                 return Ok(Some(report));
             }
-            None if options & WNOHANG != 0 => return Ok(None),
             None => {
-                if !interrupt::since(before) {
-                    let _ = hxrt::sys::wait_interruptible(events);
+                let Some(seat) = seat else {
+                    return Ok(None);
+                };
+                if interrupt::caught() == before && !pthread::cancel_pending() {
+                    seat.sleep();
+                } else {
+                    drop(seat);
                 }
                 if interrupt::fails_since(&mut before) {
                     return Err(Errno(EINTR));

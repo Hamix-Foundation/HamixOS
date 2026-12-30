@@ -1,11 +1,9 @@
 use hxdraw::Rect;
 use hxweb_wire::Command;
-use nook_browser_core::Tab;
+use nook_browser_core::{PLAIN_ZOOM, Tab, next_zoom};
 
-use crate::chrome::PLAIN_ZOOM;
 use crate::engine::Engine;
 
-const ZOOMS: [u32; 15] = [30, 50, 67, 80, 90, 100, 110, 120, 133, 150, 170, 200, 240, 300, 400];
 const GLIDE: f32 = 0.045;
 const FRICTION: f32 = 3.6;
 const SLOWEST: f32 = 40.0;
@@ -39,11 +37,7 @@ impl Sheet {
     }
 
     pub fn change_zoom(&mut self, is_larger: bool) {
-        let next = match is_larger {
-            true => ZOOMS.iter().find(|z| **z > self.zoom),
-            false => ZOOMS.iter().rfind(|z| **z < self.zoom),
-        };
-        self.zoom = next.copied().unwrap_or(self.zoom);
+        self.zoom = next_zoom(self.zoom, is_larger);
     }
 
     pub fn resize_command(&self) -> Command {
@@ -140,15 +134,7 @@ impl Sheet {
     }
 
     pub fn thumb(&self, track: Rect, least: u32) -> Option<Rect> {
-        let limit = u64::from(self.limit().unsigned_abs());
-        if limit == 0 {
-            return None;
-        }
-        let whole = u64::from(self.tab.scene.height).max(1);
-        let length = (u64::from(track.height) * u64::from(self.size.1) / whole) as u32;
-        let length = length.max(least).min(track.height);
-        let travel = u64::from(track.height - length) * self.tab.top.max(0) as u64 / limit;
-        Some(Rect::new(track.x, track.y + travel as i32, track.width, length))
+        self.tab.thumb(track, self.size.1, least)
     }
 
     pub fn drag_to(&mut self, track: Rect, thumb: Rect, y: i32) {

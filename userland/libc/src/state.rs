@@ -74,6 +74,7 @@ pub struct Processes {
     pub service: CPtr,
     pub events: CPtr,
     pub children: Vec<Child>,
+    pub waiters: crate::wait::Waiters,
 }
 
 pub struct State {
@@ -264,6 +265,7 @@ impl State {
                 service: client.endpoint().0,
                 events: events.0,
                 children: Vec::new(),
+                waiters: crate::wait::Waiters::default(),
             });
         }
         self.processes.as_mut().ok_or(Errno(ENOSYS))

@@ -1,37 +1,6 @@
 use hxdraw::{Path, Transform};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Back,
-    Forward,
-    Reload,
-    Close,
-    Plus,
-    Minimize,
-    Maximize,
-    Restore,
-    Dots,
-    Star,
-    StarFilled,
-    Lock,
-    Warning,
-    Search,
-    Check,
-    More,
-    Up,
-    Down,
-    Folder,
-    File,
-    Page,
-    Clock,
-    Home,
-    Desktop,
-    Download,
-    Music,
-    Picture,
-    Film,
-    Disk,
-}
+pub use nook_browser_core::Icon;
 
 pub const GRID: f32 = 16.0;
 const STROKE: f32 = 1.4;

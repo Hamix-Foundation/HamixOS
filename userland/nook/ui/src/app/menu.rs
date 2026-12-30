@@ -24,6 +24,7 @@ pub struct Action {
     pub label: String,
     pub command: u32,
     pub shortcut: Option<char>,
+    pub hint: String,
     pub icon: Option<Icon>,
     pub enabled: bool,
     pub checked: Option<bool>,
@@ -43,6 +44,7 @@ impl MenuItem {
             label: String::from(label),
             command,
             shortcut: None,
+            hint: String::new(),
             icon: None,
             enabled: true,
             checked: None,
@@ -58,7 +60,14 @@ impl MenuItem {
     }
 
     pub fn shortcut(self, key: char) -> Self {
-        self.with(|a| a.shortcut = Some(key.to_ascii_lowercase()))
+        self.with(|a| {
+            a.shortcut = Some(key.to_ascii_lowercase());
+            a.hint = format!("Ctrl+{}", key.to_ascii_uppercase());
+        })
+    }
+
+    pub fn hint(self, hint: &str) -> Self {
+        self.with(|a| a.hint = hint.into())
     }
 
     pub fn icon(self, icon: &Icon) -> Self {
@@ -124,10 +133,6 @@ impl Menu {
     pub(crate) fn action_mut(&mut self, command: u32) -> Option<&mut Action> {
         self.items.iter_mut().find_map(|item| item.action_mut(command))
     }
-}
-
-pub fn shortcut_label(key: char) -> String {
-    format!("Ctrl+{}", key.to_ascii_uppercase())
 }
 
 pub enum Choice {
@@ -253,8 +258,8 @@ impl<'c> PopupMenu<'c> {
                         ui.add(row, slot.class("menu-icon"));
                     }
                     ui.add(row, Spec::label(&action.label).grow(1));
-                    if let Some(key) = action.shortcut {
-                        ui.add(row, Spec::label(&shortcut_label(key)).class("accel"));
+                    if !action.hint.is_empty() {
+                        ui.add(row, Spec::label(&action.hint).class("accel"));
                     }
                     (row, Entry::Command(action.command))
                 }
