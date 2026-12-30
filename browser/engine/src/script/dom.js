@@ -824,9 +824,16 @@
       return animation;
     }
     getAnimations() { return [...running].filter((animation) => animation.effect && animation.effect.target === this); }
-    setPointerCapture() {}
-    releasePointerCapture() {}
-    hasPointerCapture() { return false; }
+    setPointerCapture() {
+      native.capture(this, true);
+      queueMicrotask(() => this.dispatchEvent(new PointerEvent("gotpointercapture", { bubbles: true })));
+    }
+    releasePointerCapture() {
+      if (!native.capture(this)) return;
+      native.capture(this, false);
+      queueMicrotask(() => this.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true })));
+    }
+    hasPointerCapture() { return native.capture(this); }
     focus() { native.focus(this); }
     blur() { if (document.activeElement === this) native.focus(null); }
     click() {
@@ -938,9 +945,6 @@
       Object.defineProperty(this, INTERNALS, { value: true });
       return new ElementInternals(TOKEN, this);
     }
-    showPopover() {}
-    hidePopover() {}
-    togglePopover() {}
   }
   mix(HTMLElement, styled);
   const INTERNALS = Symbol();

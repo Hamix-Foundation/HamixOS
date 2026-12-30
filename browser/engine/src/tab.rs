@@ -1017,7 +1017,7 @@ impl Tab {
             Pointer::Move | Pointer::Leave => {
                 self.hover(found);
                 let details = self.mouse(place, modifiers);
-                let node = found.map(|f| f.0);
+                let node = self.captured().or(found.map(|f| f.0));
                 for kind in ["pointermove", "mousemove"] {
                     self.fire_heard(node, kind, &details);
                 }
@@ -1029,6 +1029,7 @@ impl Tab {
                 self.is_held = true;
                 let details = self.mouse(place, modifiers);
                 let node = found.map(|f| f.0);
+                self.release_capture();
                 self.fire_heard(node, "pointerdown", &details);
                 if self.fire_heard(node, "mousedown", &details) {
                     self.press(found, place, modifiers);
@@ -1039,14 +1040,16 @@ impl Tab {
             Pointer::Release => {
                 self.is_held = false;
                 let details = self.mouse(place, modifiers);
+                let released = self.captured().or(found.map(|f| f.0));
                 for kind in ["pointerup", "mouseup"] {
-                    self.fire_heard(found.map(|f| f.0), kind, &details);
+                    self.fire_heard(released, kind, &details);
                 }
+                self.release_capture();
                 let pressed = self.page.as_ref().and_then(|p| p.state.pressed);
                 let pressed = pressed.filter(|_| !self.marking.has_dragged);
                 self.marking.drag = None;
                 self.restate(|s| s.pressed = None);
-                if let (Some(pressed), Some((released, ..)), Some(page)) = (pressed, found, &self.page) {
+                if let (Some(pressed), Some(released), Some(page)) = (pressed, released, &self.page) {
                     let common = page
                         .document
                         .flat_ancestors(pressed)
@@ -1056,6 +1059,19 @@ impl Tab {
                     }
                 }
             }
+        }
+    }
+
+    fn captured(&self) -> Option<NodeId> {
+        self.page.as_ref()?.web.as_ref()?.captured
+    }
+
+    fn release_capture(&mut self) {
+        let Some(web) = self.page.as_mut().and_then(|p| p.web.as_mut()) else {
+            return;
+        };
+        if let Some(node) = web.captured.take() {
+            self.fire_heard(Some(node), "lostpointercapture", &[("bubbles", true.into())]);
         }
     }
 

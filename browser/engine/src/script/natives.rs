@@ -957,6 +957,19 @@ const NATIVES: &[Method] = &[
             None => Ok(Value::Null),
         }
     }),
+    ("capture", 2, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let is_wanted = vm.arg(&call, 1);
+        let Some(web) = &mut page.web else {
+            return Ok(false.into());
+        };
+        match is_wanted {
+            Value::Bool(true) => web.captured = Some(node),
+            Value::Bool(false) if web.captured == Some(node) => web.captured = None,
+            _ => {}
+        }
+        Ok((web.captured == Some(node)).into())
+    }),
     ("under", 2, |vm, page, call| {
         let x = vm.number_arg(page, &call, 0)? as f32;
         let y = vm.number_arg(page, &call, 1)? as f32;

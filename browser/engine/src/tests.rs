@@ -1736,3 +1736,33 @@ fn an_element_is_found_under_a_point() {
     );
     assert!(log.iter().any(|l| l == "SPAN under host P  under,BODY,HTML"), "{log:?}");
 }
+
+#[test]
+fn a_captured_pointer_stays_with_its_element() {
+    let work = || {
+        let mut tab = opened(
+            "<body style='margin:0'><div id=knob style='height:40px'></div><div style='height:40px'></div><script>\
+             const knob = document.getElementById('knob'), heard = [];\
+             knob.onpointerdown = (e) => knob.setPointerCapture(e.pointerId);\
+             for (const kind of ['pointermove', 'pointerup', 'click', 'lostpointercapture'])\
+               knob.addEventListener(kind, () => heard.push(kind + knob.hasPointerCapture(1)));\
+             addEventListener('keydown', () => console.log(heard.join()))</script>",
+        );
+        mouse(&mut tab, Pointer::Press, (5.0, 5.0), false);
+        mouse(&mut tab, Pointer::Move, (5.0, 60.0), false);
+        mouse(&mut tab, Pointer::Release, (5.0, 60.0), false);
+        settle(&mut tab);
+        tab.take_reports();
+        press(&mut tab, Key::Enter);
+        let logged = tab.take_reports().into_iter().find_map(|r| match r {
+            Report::Log(text) => Some(text),
+            _ => None,
+        });
+        assert_eq!(
+            logged.as_deref(),
+            Some("pointermovetrue,pointeruptrue,lostpointercapturefalse,clickfalse")
+        );
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the page works");
+}
