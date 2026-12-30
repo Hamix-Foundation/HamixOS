@@ -1366,6 +1366,7 @@ impl Page {
             FrameId(0),
             &self.looks,
             self.selection.filter(|s| s.is_within(&self.frames)),
+            &self.painted,
         );
         self.painted = canvas.run(self.medium.width, self.medium.height);
         for (film, room) in std::mem::take(&mut self.painted.films) {

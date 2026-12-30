@@ -59,8 +59,20 @@ pub struct Painted {
     pub caret: Option<Bounds>,
     pub films: Vec<(u32, (u32, u32))>,
     pub spots: Vec<Spot>,
+    items: usize,
 }
 
+impl Painted {
+    pub fn with_room_of(last: &Self) -> Self {
+        let mut own = Self::default();
+        own.scene.items.reserve(last.items + last.items / SPARE_SHARE);
+        own.hits.reserve(last.hits.len() + last.hits.len() / SPARE_SHARE);
+        own.spots.reserve(last.spots.len() + last.spots.len() / SPARE_SHARE);
+        own
+    }
+}
+
+const SPARE_SHARE: usize = 16;
 const HIGHLIGHT: Color = Color::rgb(0xb3, 0xd4, 0xfc);
 
 fn fitted(style: &Style, fit: ObjectFit, natural: (f32, f32), area: &Bounds) -> Bounds {
@@ -239,6 +251,7 @@ impl<'a> Canvas<'a> {
         root: FrameId,
         looks: &'a Looks,
         selection: Option<Selection>,
+        last: &Painted,
     ) -> Self {
         Self {
             document,
@@ -250,7 +263,7 @@ impl<'a> Canvas<'a> {
             root,
             looks,
             selection: selection.map(Selection::range),
-            out: Painted::default(),
+            out: Painted::with_room_of(last),
             space: 0,
             clips: 0,
             fixed: 0,
@@ -282,6 +295,7 @@ impl<'a> Canvas<'a> {
             .clamp(0.0, 1.6e7)
             .ceil() as u32;
         out.scene.background = background;
+        out.items = out.scene.items.len();
         out
     }
 
@@ -655,20 +669,23 @@ impl<'a> Canvas<'a> {
             self.lines(id);
             return;
         }
-        let items = frame.is_flex() || frame.is_grid();
-        let mut children: Vec<FrameId> = frame.children.clone();
-        if items {
+        let is_left = |this: &Self, child: FrameId| {
+            let frame = this.frame(child);
+            this.is_deferred(frame) || frame.is_floating()
+        };
+        if frame.is_flex() || frame.is_grid() {
+            let mut children = frame.children.clone();
             children.sort_by_key(|c| self.frame(*c).style.order);
-        }
-        for child in children {
-            let child_frame = self.frame(child);
-            if self.is_deferred(child_frame) || child_frame.is_floating() {
-                continue;
+            for child in children {
+                if !is_left(self, child) {
+                    self.layer(child);
+                }
             }
-            match items {
-                true => self.layer(child),
-                false if self.is_atomic(child_frame) => {}
-                false => self.inlines(child),
+            return;
+        }
+        for child in &frame.children {
+            if !is_left(self, *child) && !self.is_atomic(self.frame(*child)) {
+                self.inlines(*child);
             }
         }
     }

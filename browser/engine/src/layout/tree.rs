@@ -11,6 +11,7 @@ use crate::motion::{Motions, Shown, Slot};
 use crate::resources::{Resources, chosen_source};
 use crate::svg::{Dresser, Looks};
 
+const SPARE_FRAMES: usize = 64;
 const MAX_DEPTH: usize = 500;
 const MAX_SPAN: u32 = 1000;
 const INFINITE_HEIGHT: f32 = 150.0;
@@ -122,12 +123,14 @@ pub fn build<'a>(
         display: Display::Block,
         ..Style::initial()
     });
+    let mut frames = Vec::with_capacity(past.as_ref().map_or(0, |p| p.frames.len()) + SPARE_FRAMES);
+    frames.push(Frame::new(None, style.clone(), Kind::Block));
     let mut builder = Builder {
         document,
         matcher,
         resources,
         motions,
-        frames: vec![Frame::new(None, style.clone(), Kind::Block)],
+        frames,
         looks: past
             .as_mut()
             .map_or_else(Looks::default, |p| std::mem::take(&mut p.looks)),
@@ -149,7 +152,9 @@ pub fn build<'a>(
     if builder.past.is_some() {
         builder.forget_unseen();
     }
-    builder.frames.shrink_to_fit();
+    if builder.past.is_none() {
+        builder.frames.shrink_to_fit();
+    }
     Tree {
         restless: builder.restless,
         rebuilt: builder.rebuilt,
