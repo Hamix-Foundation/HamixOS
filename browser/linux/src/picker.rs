@@ -4,13 +4,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hxdraw::{Color, ImageMut, Rect};
+use hxdraw::{Color, Rect};
 use hxkeymap::Key;
-use hxweb_scene::Typefaces;
 use hxweb_wire::{MAX_PICKED_BYTES, PickedFile};
 use nook_browser_core::kind_of_name;
 
-use crate::chrome::{self, BACKGROUND, FAINT, FIELD, FOCUS, HOVER, SELECTED, TEXT};
+use crate::brush::{Brush, SMALL, TEXT_SIZE, middle, text_width};
+use crate::field::{Field, Held};
+use crate::icons::Icon;
+use crate::theme::Theme;
 
 const PANEL: (u32, u32) = (680, 480);
 const MARGIN: i32 = 12;
@@ -25,7 +27,6 @@ const DIM: Color = Color(0x9900_0000);
 const MAX_ENTRIES: usize = 20_000;
 const MAX_FILES: usize = 4096;
 const MAX_DEPTH: usize = 16;
-const MAX_NAME: usize = 255;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -63,7 +64,7 @@ pub struct Picker {
     selected: BTreeSet<usize>,
     cursor: Option<usize>,
     first: usize,
-    name: String,
+    name: Field,
     shows_hidden: bool,
     is_confirming: bool,
     last_click: Option<(Instant, usize)>,
@@ -156,6 +157,8 @@ impl Picker {
             Mode::Save if downloads.is_dir() => downloads,
             _ => home,
         };
+        let mut name = Field::default();
+        name.set(suggested);
         let mut picker = Self {
             mode,
             folder: PathBuf::new(),
@@ -164,7 +167,7 @@ impl Picker {
             selected: BTreeSet::new(),
             cursor: None,
             first: 0,
-            name: suggested.into(),
+            name,
             shows_hidden: false,
             is_confirming: false,
             last_click: None,
@@ -229,7 +232,7 @@ impl Picker {
             self.selected = BTreeSet::from([index]);
         }
         if self.mode == Mode::Save && !entry.is_folder {
-            self.name.clone_from(&entry.name);
+            self.name.set(&entry.name);
         }
         self.cursor = Some(index);
         self.is_confirming = false;
@@ -260,7 +263,7 @@ impl Picker {
     }
 
     fn save(&mut self) -> Choice {
-        let name = self.name.trim();
+        let name = self.name.text().trim();
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             return Choice::Stay;
         }
@@ -334,7 +337,7 @@ impl Picker {
         self.first = self.first.saturating_add_signed(steps as isize).min(most);
     }
 
-    pub fn key(&mut self, key: Key, size: (u32, u32)) -> Choice {
+    pub fn key(&mut self, key: Key, held: Held, size: (u32, u32)) -> Choice {
         match key {
             Key::Escape => return Choice::Cancel,
             _ if self.opened.elapsed() < SETTLE => {}
@@ -350,15 +353,10 @@ impl Picker {
                 let files = self.entries.iter().enumerate().filter(|(_, e)| !e.is_folder);
                 self.selected = files.map(|(index, _)| index).collect();
             }
-            Key::Backspace if self.mode == Mode::Save => {
-                self.name.pop();
-                self.is_confirming = false;
+            key if self.mode == Mode::Save => {
+                self.is_confirming &= !self.name.key(key, held);
             }
             Key::Backspace => self.up(),
-            Key::Char(letter) if self.mode == Mode::Save && self.name.len() < MAX_NAME => {
-                self.name.push(letter);
-                self.is_confirming = false;
-            }
             _ => {}
         }
         Choice::Stay
@@ -382,53 +380,59 @@ impl Picker {
         }
     }
 
-    pub fn draw(&self, target: &mut ImageMut, faces: &Typefaces, size: (u32, u32)) {
+    pub fn draw(&self, brush: &mut Brush, theme: &Theme, size: (u32, u32)) {
         let panel = panel(size);
-        target.fill(Rect::sized(size.0, size.1), DIM);
-        target.fill(panel, BACKGROUND);
-        target.outline(panel, 1, HOVER);
-        let button = |target: &mut ImageMut, area: Rect, label: &str, color: Color| {
-            target.fill(area, color);
-            chrome::write(target, faces, label, (area.x + 16, area.y + 20), TEXT);
+        brush.fill(Rect::sized(size.0, size.1), DIM);
+        brush.shadow(panel, 6, 24);
+        brush.round(panel, 6, theme.bar);
+        brush.ring(panel, 6, theme.edge);
+        let button = |brush: &mut Brush, area: Rect, label: &str, is_main: bool| {
+            brush.round(area, 4, if is_main { theme.accent } else { theme.popover });
+            brush.ring(area, 4, theme.edge);
+            let width = text_width(brush.faces(), label, TEXT_SIZE);
+            let left = area.x as f32 + (area.width as f32 - width) / 2.0;
+            let color = if is_main { theme.accent_text } else { theme.text };
+            brush.text(label, (left, middle(area, TEXT_SIZE)), TEXT_SIZE, color);
         };
-        button(target, up_button(panel), "Up", HOVER);
-        let folder = self.folder.to_string_lossy();
-        let room = panel.width.saturating_sub(260) as f32;
-        let folder = chrome::fitted(faces, &folder, room, true);
-        chrome::write(target, faces, folder, (panel.x + 84, panel.y + 27), TEXT);
-        let title_at = (panel.right() as i32 - 130, panel.y + 27);
-        chrome::write(target, faces, self.title(), title_at, FAINT);
+        button(brush, up_button(panel), "Up", false);
+        let header = Rect::new(panel.x + 84, panel.y, panel.width.saturating_sub(230), HEADER);
+        brush.label(&self.folder.to_string_lossy(), header, TEXT_SIZE, theme.text);
+        let title = Rect::new(panel.right() as i32 - 130, panel.y, 120, HEADER);
+        brush.label(self.title(), title, SMALL, theme.muted);
         for (index, (label, place)) in self.places.iter().enumerate() {
             let row = place_row(panel, index);
             if *place == self.folder {
-                target.fill(row, HOVER);
+                brush.round(row, 3, theme.pressed);
             }
-            chrome::write(target, faces, label, (row.x + 8, row.y + 18), TEXT);
+            brush.icon(Icon::Folder, Rect::new(row.x + 6, row.y, 16, ROW), 14.0, theme.muted);
+            let text = Rect::new(row.x + 28, row.y, row.width - 32, ROW);
+            brush.label(label, text, TEXT_SIZE, theme.text);
         }
         let list = list_area(panel);
-        target.fill(list, FIELD);
+        brush.fill(list, theme.view);
+        brush.ring(list, 0, theme.edge);
         let rows = self.entries.iter().enumerate().skip(self.first);
         for (position, (index, entry)) in rows.take(Self::visible(size)).enumerate() {
             let y = list.y + position as i32 * ROW as i32;
-            if self.selected.contains(&index) {
-                target.fill(Rect::new(list.x, y, list.width, ROW), SELECTED);
+            let is_selected = self.selected.contains(&index);
+            if is_selected {
+                brush.fill(Rect::new(list.x + 1, y, list.width - 2, ROW), theme.accent);
             }
-            let mark = if entry.is_folder { "▸" } else { "" };
-            chrome::write(target, faces, mark, (list.x + 8, y + 18), FOCUS);
-            let name = chrome::fitted(faces, &entry.name, list.width.saturating_sub(36) as f32, false);
-            chrome::write(target, faces, name, (list.x + 24, y + 18), TEXT);
+            let color = if is_selected { theme.accent_text } else { theme.text };
+            let icon = if entry.is_folder { Icon::Folder } else { Icon::File };
+            brush.icon(icon, Rect::new(list.x + 8, y, 16, ROW), 14.0, color);
+            let text = Rect::new(list.x + 32, y, list.width.saturating_sub(40), ROW);
+            brush.label(&entry.name, text, TEXT_SIZE, color);
         }
         if self.mode == Mode::Save {
             let field = name_field(panel);
-            target.fill(field, FIELD);
-            target.outline(field, 1, FOCUS);
-            let name = chrome::fitted(faces, &self.name, field.width.saturating_sub(18) as f32, true);
-            let length = chrome::write(target, faces, name, (field.x + 8, field.y + 20), TEXT);
-            let caret = Rect::new(field.x + 9 + length as i32, field.y + 6, 1, field.height - 12);
-            target.fill(caret, TEXT);
+            brush.round(field, 4, theme.view);
+            brush.ring(field, 4, theme.accent);
+            let inside = Rect::new(field.x + 8, field.y, field.width.saturating_sub(16), field.height);
+            self.name.draw(brush, theme, inside, TEXT_SIZE, true);
         }
-        button(target, cancel_button(panel), "Cancel", HOVER);
-        button(target, accept_button(panel), self.verb(), SELECTED);
+        button(brush, cancel_button(panel), "Cancel", false);
+        button(brush, accept_button(panel), self.verb(), true);
     }
 }
 

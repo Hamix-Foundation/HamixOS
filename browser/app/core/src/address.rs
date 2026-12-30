@@ -4,7 +4,7 @@ use alloc::string::String;
 use hxweb_wire::{Url, encode_form};
 
 pub const START: &str = "about:start";
-const SEARCH: &str = "https://html.duckduckgo.com/html/?q=";
+pub const SEARCH: &str = "https://html.duckduckgo.com/html/?q=";
 
 fn is_host(text: &str) -> bool {
     let host = text.split(['/', '?', '#']).next().unwrap_or("");
@@ -13,6 +13,11 @@ fn is_host(text: &str) -> bool {
     let ending = name.rsplit('.').next().unwrap_or("");
     let is_named = name.contains('.') && !name.starts_with('.') && !ending.is_empty();
     is_port && (name == "localhost" || is_named)
+}
+
+fn is_this_computer(host: &str) -> bool {
+    let name = host.split([':', '/', '?', '#']).next().unwrap_or("");
+    name == "localhost" || name.starts_with("127.") && name.bytes().all(|b| b == b'.' || b.is_ascii_digit())
 }
 
 pub fn resolve(typed: &str) -> String {
@@ -25,6 +30,7 @@ pub fn resolve(typed: &str) -> String {
         return format!("{url}");
     }
     match !is_plain && is_host(typed) {
+        true if is_this_computer(typed) => format!("http://{typed}"),
         true => format!("https://{typed}"),
         false => format!("{SEARCH}{}", encode_form(typed)),
     }
@@ -52,4 +58,18 @@ pub fn shown(url: &str) -> String {
         rest = &rest[length..];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEARCH, resolve};
+
+    #[test]
+    fn typed_text_becomes_an_address_or_a_search() {
+        assert_eq!(resolve("example.com/a"), "https://example.com/a");
+        assert_eq!(resolve("localhost:8080"), "http://localhost:8080");
+        assert_eq!(resolve("127.0.0.1:80/x"), "http://127.0.0.1:80/x");
+        assert_eq!(resolve("127.example.com"), "https://127.example.com");
+        assert!(resolve("two words").starts_with(SEARCH));
+    }
 }

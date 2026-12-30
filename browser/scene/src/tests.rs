@@ -7,8 +7,8 @@ use hxdraw::{Color, ImageMut, Radii, Rect};
 
 use crate::codec::{Reader, Writer};
 use crate::{
-    Bitmap, Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Offsets, Painter, Scene, TextRun, Typefaces, View,
-    picture_places,
+    Bitmap, Fill, FontStyle, Group, Item, Layer, Layers, Matrix, Offsets, Painter, Scale, Scene, TextRun, Typefaces,
+    View, picture_places,
 };
 
 const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
@@ -293,4 +293,31 @@ fn a_scene_painted_in_strips_is_the_scene_painted_whole() {
     let whole = drawn(1);
     assert!(whole.iter().any(|p| *p != Color::WHITE.0));
     assert!(drawn(7) == whole);
+}
+
+#[test]
+fn a_scaled_scene_keeps_neighbours_together() {
+    let scale = Scale(1.25);
+    let left = Rect::new(3, 5, 7, 9);
+    let right = Rect::new(10, 5, 1, 9);
+    assert_eq!(scale.rect(left).right() as i32, scale.rect(right).x);
+    assert_eq!(scale.rect(Rect::new(0, 0, 1, 0)), Rect::new(0, 0, 1, 0));
+    let scene = Scene {
+        width: 100,
+        height: 40,
+        background: Color(0xffff_ffff),
+        items: alloc::vec![
+            Item::PushLayer(Layer::Fixed),
+            Item::PushClip(left, Radii::default()),
+            Item::Pop,
+            Item::Pop
+        ],
+    };
+    let larger = scene.scaled(Scale(2.0));
+    assert_eq!((larger.width, larger.height), (200, 80));
+    assert_eq!(
+        larger.items[1],
+        Item::PushClip(Rect::new(6, 10, 14, 18), Radii::default())
+    );
+    assert_eq!(scene.scaled(Scale(1.0)), scene);
 }

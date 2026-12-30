@@ -19,6 +19,7 @@ use crate::forms::submission;
 use crate::motion::{Happening, Slot};
 use crate::page::{Home, Page, WorkerJob, next_number};
 use crate::paint::Focus;
+use crate::resources::decode_data_url;
 use crate::script::Effect;
 use crate::script::policy::Policy;
 use crate::selection::{Caret, Drag, Marking, Selection, word_around};
@@ -121,7 +122,8 @@ fn explain(failure: Failure) -> &'static str {
 fn failure_page(url: &str, failure: Failure, detail: &str) -> String {
     format!(
         "<!DOCTYPE html><title>Page not opened</title><style>body{{font-family:sans-serif;max-width:34rem;\
-         margin:15vh auto;color:#333;background:#f7f7f7}}h1{{font-size:1.4rem}}small{{color:#777}}</style>\
+         margin:15vh auto;color:#333;background:#f7f7f7}}h1{{font-size:1.4rem}}small{{color:#777}}\
+         @media(prefers-color-scheme:dark){{body{{color:#e2e2de;background:#1e1e1e}}}}</style>\
          <h1>Page not opened</h1><p>{}<p><b>{}</b><p><small>{}</small>",
         explain(failure),
         escaped(url),
@@ -609,6 +611,7 @@ impl Tab {
         if let Some(place) = place {
             let html = failure_page(url, failure, detail);
             self.commit(Page::new(place, &html, self.medium, self.fonts, false));
+            self.reports.push(Report::Failed);
         }
     }
 
@@ -1571,6 +1574,10 @@ impl Tab {
             true => name_in(&url),
             false => given.to_string(),
         };
+        if let Some((_, bytes)) = decode_data_url(&url.to_string()) {
+            self.reports.push(Report::Save { name, bytes });
+            return;
+        }
         let from = Some(page.url.to_string());
         let mut request = Request::get(next_number(), Destination::Data, url.to_string(), from);
         request.referrer = page.referrer.unwrap_or_default();

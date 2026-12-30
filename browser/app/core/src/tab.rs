@@ -42,6 +42,8 @@ pub struct Tab<L> {
     failures: u32,
     pub seen: u64,
     pub scene: Scene,
+    pub has_failed: bool,
+    pub drawn: u64,
     pub pictures: Picture,
     pub pictured: u64,
     may_ask: Cell<bool>,
@@ -103,6 +105,8 @@ impl<L: Link> Tab<L> {
             failures: 0,
             seen: 0,
             scene: Scene::default(),
+            has_failed: false,
+            drawn: 0,
             pictures: Picture::new(),
             pictured: 0,
             may_ask: Cell::new(false),
@@ -351,7 +355,12 @@ impl<L: Link> Tab<L> {
                     self.loading = true;
                     news.chrome = true;
                 }
+                Report::Failed => {
+                    self.has_failed = true;
+                    news.chrome = true;
+                }
                 Report::Committed { url, same_document } => {
+                    self.has_failed &= same_document;
                     self.commit(url, same_document);
                     self.is_fresh |= !same_document;
                     news.chrome = true;
@@ -373,6 +382,7 @@ impl<L: Link> Tab<L> {
                         self.mark_changes(&scene, height);
                     }
                     self.scene = scene;
+                    self.drawn += 1;
                     news.scene = true;
                     let is_fresh = core::mem::take(&mut self.is_fresh);
                     if is_fresh || self.restore.is_some() {
@@ -545,7 +555,7 @@ impl<L: Link> Tab<L> {
         found
     }
 
-    fn walk(&self, mut visit: impl FnMut(&Item, (i32, i32))) {
+    pub(crate) fn walk(&self, mut visit: impl FnMut(&Item, (i32, i32))) {
         let mut spots = Vec::new();
         let (mut shift, mut window) = ((0, self.top), (0, 0));
         for item in &self.scene.items {

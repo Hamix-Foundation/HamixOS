@@ -1,12 +1,24 @@
+mod brush;
+mod card;
 mod chrome;
+mod commands;
 mod display;
 mod engine;
+mod field;
+mod finder;
+mod frame;
+mod icons;
+mod keyboard;
 mod memory;
+mod menu;
 mod picker;
 mod pipes;
 mod player;
 mod roles;
+mod sheet;
+mod shelf;
 mod socket;
+mod theme;
 mod training;
 mod window;
 

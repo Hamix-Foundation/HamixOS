@@ -246,6 +246,7 @@ pub enum Report {
         total: u32,
     },
     Finished,
+    Failed,
     ScrollTo(i32),
     ScrollPart(u32, i32),
     HoldsWheel(bool),
@@ -450,6 +451,7 @@ impl Report {
                 w.byte(0);
                 w.text(url);
             }
+            Self::Failed => w.byte(23),
             Self::Committed { url, same_document } => {
                 w.byte(1);
                 w.text(url);
@@ -607,6 +609,7 @@ impl Report {
             16 => Self::Drawn(Drawn::read(&mut r)?),
             17 => Self::Copied(r.text()?),
             18 => Self::Menu,
+            23 => Self::Failed,
             21 => Self::HoldsWheel(r.flag()?),
             22 => Self::Unwheeled {
                 x: r.coordinate()?,

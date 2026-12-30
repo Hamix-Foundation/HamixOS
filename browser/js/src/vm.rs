@@ -90,7 +90,7 @@ pub struct Suspended {
 impl Frame {
     fn trace(&self, out: &mut Vec<Obj>) {
         reach_cells(&self.cells, out);
-        reach_all([&self.this].into_iter(), out);
+        reach_all([&self.this], out);
         let objects = [Some(self.callee), self.home, self.new_target];
         out.extend(objects.into_iter().flatten());
         if let Some(rare) = &self.rare {
@@ -3297,7 +3297,9 @@ impl<H: Host> Vm<H> {
                     if let [.., Value::Number(a), Value::Number(b)] = &self.stack[..] {
                         let (a, b) = (*a, *b);
                         if let Some(value) = numeric(operator, a, b) {
-                            self.stack.pop().map(Value::discard);
+                            if let Some(value) = self.stack.pop() {
+                                value.discard();
+                            }
                             self.stack[height - 2].put(value);
                             continue;
                         }
