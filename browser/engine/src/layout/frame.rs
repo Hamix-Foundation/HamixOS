@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use super::block::Margin;
 use super::inline::{Line, Pieces};
 use crate::css::{Display, Float, Position, SnapAlign, Style};
 use crate::dom::NodeId;
@@ -83,6 +84,22 @@ pub enum Marker {
     Image(Rc<str>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Asked {
+    pub width: f32,
+    pub height: Option<f32>,
+    pub basis: Option<f32>,
+    pub padding_basis: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Laid {
+    pub asked: Asked,
+    pub height: f32,
+    pub after: Margin,
+    pub is_inherited: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub node: Option<NodeId>,
@@ -103,14 +120,17 @@ pub struct Frame {
     pub place: Point,
     pub baseline: Option<f32>,
     pub lines: Vec<Line>,
+    pub inner: Point,
+    pub(super) sink: f32,
     pub(super) grid: Option<Box<super::grid::Lines>>,
     pub(super) padding_basis: Option<f32>,
     pub content_height: f32,
     pub(super) pieces: Option<Rc<Pieces>>,
     pub(super) intrinsic: Option<(f32, f32)>,
     pub(super) hollow: Option<bool>,
-    pub(super) opening: Option<(f32, super::block::Margin)>,
-    pub(super) cached: Option<(f32, Option<f32>)>,
+    pub(super) opening: Option<(f32, Margin)>,
+    pub(super) alone: Option<Laid>,
+    pub(super) flowed: Option<Laid>,
 }
 
 impl Frame {
@@ -134,6 +154,8 @@ impl Frame {
             place: Point::default(),
             baseline: None,
             lines: Vec::new(),
+            inner: Point::default(),
+            sink: 0.0,
             grid: None,
             padding_basis: None,
             content_height: 0.0,
@@ -141,8 +163,13 @@ impl Frame {
             intrinsic: None,
             hollow: None,
             opening: None,
-            cached: None,
+            alone: None,
+            flowed: None,
         }
+    }
+
+    pub fn placed_lines(&self) -> impl DoubleEndedIterator<Item = Line> {
+        self.lines.iter().map(|line| line.moved(self.inner))
     }
 
     pub fn content_box(&self) -> Bounds {

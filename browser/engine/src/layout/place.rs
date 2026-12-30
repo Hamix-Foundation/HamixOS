@@ -2,7 +2,7 @@ use super::Layouter;
 use super::flex::distribute;
 use super::frame::{Bounds, FrameId, Point};
 use super::inline::PartKind;
-use crate::css::{Align, Display, FlexDirection, Position, Size};
+use crate::css::{Align, FlexDirection, Position, Size};
 
 impl Layouter<'_> {
     fn containing(&self, holder: FrameId, root: FrameId, fixed: bool) -> Bounds {
@@ -55,7 +55,7 @@ impl Layouter<'_> {
         }
     }
 
-    fn place_absolute(&mut self, id: FrameId, origin: Point, holder: FrameId, root: FrameId) {
+    fn place_absolute(&mut self, id: FrameId, origin: Point, holder: FrameId, root: FrameId) -> Point {
         let style = self.frame(id).style.clone();
         let fixed = style.position == Position::Fixed;
         let area = self.containing(holder, root, fixed);
@@ -133,8 +133,7 @@ impl Layouter<'_> {
             (None, Some(bottom)) => area.bottom() - bottom - tall - self.margin(style.margin_bottom, w),
             _ => still.y + aligned.1 + margin_top,
         };
-        let frame = self.frame_mut(id);
-        (frame.x, frame.y) = (x - origin.x, y - origin.y);
+        Point { x, y }
     }
 
     pub(super) fn place(&mut self, id: FrameId, origin: Point, holder: FrameId) {
@@ -142,32 +141,29 @@ impl Layouter<'_> {
     }
 
     fn place_within(&mut self, id: FrameId, origin: Point, holder: FrameId, root: FrameId) {
-        if self.frame(id).style.is_out_of_flow() {
-            self.place_absolute(id, origin, holder, root);
-        }
+        let mut at = match self.frame(id).style.is_out_of_flow() {
+            true => self.place_absolute(id, origin, holder, root),
+            false => Point {
+                x: origin.x + self.frame(id).x,
+                y: origin.y + self.frame(id).y,
+            },
+        };
         let frame = self.frame(id);
         let style = frame.style.clone();
-        let mut at = Point {
-            x: origin.x + frame.x,
-            y: origin.y + frame.y,
-        };
         if style.position == Position::Relative && id != root {
             let area = frame.parent.map(|p| self.frame(p)).map(|p| (p.width, p.height));
             let (w, h) = area.unwrap_or((0.0, 0.0));
             let (dx, dy) = self.relative_offset(id, w, Some(h));
             (at.x, at.y) = (at.x + dx, at.y + dy);
         }
-        let shift = match style.display == Display::TableCell {
-            true => frame.place.y,
-            false => 0.0,
-        };
-        self.frame_mut(id).place = at;
-        let moved = style.position != Position::Static || style.is_transformed();
-        let holder = if moved { id } else { holder };
         let inner = Point {
             x: at.x,
-            y: at.y + shift,
+            y: at.y + frame.sink,
         };
+        let frame = self.frame_mut(id);
+        (frame.place, frame.inner) = (at, inner);
+        let moved = style.position != Position::Static || style.is_transformed();
+        let holder = if moved { id } else { holder };
         if self.frame(id).holds_inline {
             self.place_inline(id, inner, holder, root);
             return;
@@ -179,19 +175,12 @@ impl Layouter<'_> {
 
     fn place_inline(&mut self, id: FrameId, at: Point, holder: FrameId, root: FrameId) {
         let mut spans: Vec<(FrameId, Bounds)> = Vec::new();
-        let frame = self.frame_mut(id);
-        for line in &mut frame.lines {
-            line.y += at.y;
-            for part in &mut line.parts {
-                part.x += at.x;
-                part.y += at.y;
-                if let PartKind::Run { baseline, .. } = &mut part.kind {
-                    *baseline += at.y;
-                }
+        for line in &self.frame(id).lines {
+            for part in &line.parts {
                 if !matches!(part.kind, PartKind::Atom) {
                     let bounds = Bounds {
-                        x: part.x,
-                        y: part.y,
+                        x: part.x + at.x,
+                        y: part.y + at.y,
                         width: part.width,
                         height: part.height,
                     };
@@ -200,9 +189,6 @@ impl Layouter<'_> {
                         None => spans.push((part.owner, bounds)),
                     }
                 }
-            }
-            if let Some((_, x)) = &mut line.ellipsis {
-                *x += at.x;
             }
         }
         for (owner, bounds) in spans {

@@ -427,7 +427,7 @@ impl Layouter<'_> {
             frame.x = lefts.get(cell.column).copied().unwrap_or(0.0) - table.edge.0;
             frame.y = 0.0;
             frame.height = height;
-            frame.place.y = shift;
+            frame.sink = shift;
         }
         for group in &table.groups {
             let rows = self.frame(*group).children.clone();

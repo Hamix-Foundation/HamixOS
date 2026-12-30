@@ -24,7 +24,8 @@ use crate::dom::{Change, Document, Element, NodeId, ROOT};
 use crate::family::{Family, Kin};
 use crate::html;
 use crate::layout::{
-    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style, repaint_only,
+    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style, inherit,
+    repaint_only,
 };
 use crate::motion::{Fresh, Happening, Motions, Slot as Place, Spot, Timing};
 use crate::paint::{Canvas, Focus, Painted, matrix_of};
@@ -874,8 +875,12 @@ impl Page {
             return 0;
         };
         let value = controls::value(&self.document, control);
-        let below = |l: &&crate::layout::Line| y < l.y + l.height;
-        let Some(line) = frame.lines.iter().find(below).or(frame.lines.last()) else {
+        let below = |l: &crate::layout::Line| y < l.y + l.height;
+        let Some(line) = frame
+            .placed_lines()
+            .find(below)
+            .or_else(|| frame.placed_lines().next_back())
+        else {
             return 0;
         };
         let Some((part, start, end)) = line.parts.iter().find_map(|p| match p.kind {
@@ -1057,6 +1062,11 @@ impl Page {
     }
 
     #[cfg(test)]
+    pub fn forget_layout(&mut self) {
+        self.laid_for = None;
+    }
+
+    #[cfg(test)]
     pub fn forget_styles(&mut self) {
         self.store = StyleStore::default();
         self.lay_out();
@@ -1098,7 +1108,11 @@ impl Page {
             }
             return;
         }
-        let mut layouter = Layouter::new(tree.frames, &self.fonts, &self.document, viewport);
+        let mut frames = tree.frames;
+        if self.laid_for == room {
+            inherit(&mut self.frames, &mut frames, &self.document, tree.root);
+        }
+        let mut layouter = Layouter::new(frames, &self.fonts, &self.document, viewport);
         layouter.run(tree.root);
         self.frames = layouter.frames;
         self.laid_for = room;

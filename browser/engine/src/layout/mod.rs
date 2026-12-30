@@ -16,14 +16,16 @@ use hxweb_scene::FontStyle;
 
 pub use frame::{Bounds, Frame, FrameId, Kind, Marker, Point, Replaced, Source};
 pub use inline::{Line, MARKER_GAP, Part, PartKind, Pieces, marker_room};
-pub use reuse::repaint_only;
+pub use reuse::{inherit, repaint_only};
 pub use tree::{Styles, Tree, build};
 
 use crate::atom::QuickMap;
 use crate::css::{Size, Style};
 use crate::dom::Document;
 pub use crate::fonts::Fonts;
+use block::Margin;
 use floats::Floats;
+use frame::{Asked, Laid};
 
 const RELAYOUT_BUDGET: u32 = 400_000;
 
@@ -95,31 +97,57 @@ impl<'a> Layouter<'a> {
         self.place(root, Point::default(), root);
     }
 
-    fn independent(&mut self, id: FrameId, width: f32, height: Option<f32>, basis: Option<f32>) {
-        let frame = self.frame(id);
-        if frame.cached == Some((width, height)) {
-            return;
+    fn asked(&self, id: FrameId, width: f32, height: Option<f32>, basis: Option<f32>) -> Asked {
+        Asked {
+            width,
+            height,
+            basis,
+            padding_basis: self.frame(id).padding_basis,
         }
-        if let Some((cached_width, _)) = frame.cached
-            && cached_width == width
-            && let Some(height) = height
-        {
-            let same = (frame.height - height).abs() < 0.01;
-            let simple = frame.is_container()
-                && !self.is_control(id)
-                && !frame.is_flex()
-                && !frame.is_grid()
-                && !self.has_relative_child(id);
-            if same || simple || self.work > RELAYOUT_BUDGET {
-                self.frame_mut(id).height = height;
+    }
+
+    fn independent(&mut self, id: FrameId, width: f32, height: Option<f32>, basis: Option<f32>) {
+        let asked = self.asked(id, width, height, basis);
+        if let Some(known) = self.frame(id).alone {
+            let fits = match known.is_inherited {
+                true => known.asked == asked,
+                false => (known.asked.width, known.asked.height) == (width, height),
+            };
+            if fits {
+                let frame = self.frame_mut(id);
+                (frame.width, frame.height) = (width, known.height);
+                frame.alone = Some(Laid {
+                    is_inherited: false,
+                    ..known
+                });
                 return;
+            }
+            if let Some(height) = height.filter(|_| !known.is_inherited && known.asked.width == width) {
+                let frame = self.frame(id);
+                let same = (known.height - height).abs() < 0.01;
+                let simple = frame.is_container()
+                    && !self.is_control(id)
+                    && !frame.is_flex()
+                    && !frame.is_grid()
+                    && !self.has_relative_child(id);
+                if same || simple || self.work > RELAYOUT_BUDGET {
+                    self.frame_mut(id).height = height;
+                    return;
+                }
             }
         }
         self.work += 1;
         self.floats.push(Floats::default());
         self.inside(id, width, height, basis, (0.0, 0.0), false);
         self.floats.pop();
-        self.frame_mut(id).cached = Some((width, height));
+        let frame = self.frame_mut(id);
+        frame.alone = Some(Laid {
+            asked,
+            height: frame.height,
+            after: Margin::default(),
+            is_inherited: false,
+        });
+        frame.flowed = None;
     }
 
     fn has_relative_child(&self, id: FrameId) -> bool {

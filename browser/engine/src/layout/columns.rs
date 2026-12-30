@@ -2,18 +2,22 @@ use super::Layouter;
 use super::frame::FrameId;
 
 impl Layouter<'_> {
-    fn breakable(&self, id: FrameId, origin: (f32, f32), out: &mut Vec<(FrameId, f32, f32)>) {
-        for child in &self.frame(id).children {
-            let frame = self.frame(*child);
+    fn breakable(&mut self, id: FrameId, origin: (f32, f32), out: &mut Vec<(FrameId, f32, f32)>) {
+        for child in self.frame(id).children.clone() {
+            let frame = self.frame(child);
             if frame.is_out() {
                 continue;
             }
             let y = origin.1 + frame.y;
             let divides =
                 !frame.is_independent() && !frame.holds_inline && frame.marker.is_none() && frame.children.len() > 1;
+            let (x, bottom) = (origin.0 + frame.x, y + frame.height);
             match divides {
-                true => self.breakable(*child, (origin.0 + frame.x, y), out),
-                false => out.push((*child, y, y + frame.height)),
+                true => {
+                    self.frame_mut(child).flowed = None;
+                    self.breakable(child, (x, y), out);
+                }
+                false => out.push((child, y, bottom)),
             }
         }
     }

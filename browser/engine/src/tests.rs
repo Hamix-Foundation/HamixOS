@@ -1792,3 +1792,123 @@ fn an_empty_box_with_a_ratio_takes_its_room() {
     assert_eq!(by_id(&shown, "after").y, 100.0);
     assert_eq!(by_id(&shown, "all").height, 120.0);
 }
+
+const PATCHED: &str = "<style>\
+    .flex { display: flex; gap: 4px } .column { flex-direction: column } .grid { display: grid; grid-template-columns: 1fr 2fr 80px }\
+    .float { float: left; width: 90px } .right { float: right; width: 30% } .clear { clear: both } .wide { padding: 13px; margin: 7px 0 }\
+    .tall { height: 70px } .half { width: 50%; height: 50% } .abs { position: absolute; right: 5px; bottom: 9px }\
+    .rel { position: relative; top: 3px } .big { font-size: 23px } .gone { display: none } .line { display: inline-block; vertical-align: middle }\
+    .columns { column-count: 2 } .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }\
+    .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .middle { vertical-align: middle; height: 60px }\
+    .stretch { flex: 1; min-height: 120px } .contents { display: contents } .red { color: red }</style>\
+    <body><div class=rel><p>one two <b>three</b> four</p><span>aside</span></div>\
+    <div class='flex'><div class=stretch><p>first words in a box</p><p>second words</p></div><aside><ul><li>a<li>b</ul></aside></div>\
+    <div class=grid><p>cell</p><section><h2>title</h2><p>text of the cell</p></section><p>third</p><p>fourth one</p></div>\
+    <div class=float>floating words</div><p>text around the floating box goes here and goes on for some time so that it wraps</p>\
+    <table><tr><td class=middle>one<td><p>two</p><p>lines</p></tr><tr><td colspan=2>below</tr></table>\
+    <div class=columns><p>alpha</p><div><p>beta</p><p>gamma</p></div><p>delta</p></div>\
+    <button>press <i>me</i></button><select><option>one<option>another</select><textarea rows=3>typed</textarea>\
+    <fieldset><legend>name</legend><p>inside</p></fieldset><p class=cut>a line that is much too long for the place it has been given here, so it is cut at the end of the page</p>";
+
+const CLASSES: [&str; 22] = [
+    "",
+    "flex",
+    "flex column",
+    "grid",
+    "float",
+    "right",
+    "clear",
+    "wide",
+    "tall",
+    "half",
+    "abs",
+    "rel",
+    "big",
+    "gone",
+    "line",
+    "columns",
+    "clamp",
+    "cut",
+    "middle",
+    "stretch",
+    "contents",
+    "red",
+];
+
+fn geometry(page: &Page) -> Vec<String> {
+    let frames = page.frames.iter().enumerate();
+    frames
+        .map(|(index, f)| {
+            let tag = f.node.map(|n| page.document.tag(n));
+            let lines: Vec<_> = f.placed_lines().collect();
+            format!(
+                "{index} {tag:?} {:?} {:?} {:?} {:?} {lines:?} {:?}",
+                f.bounds(),
+                f.content_height,
+                f.baseline,
+                f.text(),
+                f.children
+            )
+        })
+        .collect()
+}
+
+fn patch(page: &mut Page, mut dice: impl FnMut(usize) -> usize) {
+    let body = page
+        .document
+        .descendants(crate::dom::ROOT)
+        .find(|n| page.document.is(*n, "body"))
+        .expect("body");
+    let elements: Vec<_> = page
+        .document
+        .descendants(body)
+        .filter(|n| page.document.element(*n).is_some())
+        .collect();
+    let picked = elements[dice(elements.len())];
+    match dice(5) {
+        0 | 1 => page
+            .document
+            .set_attribute(picked, "class", Some(CLASSES[dice(CLASSES.len())])),
+        2 => {
+            let fresh = page.document.create_element(["p", "div", "span", "li", "b"][dice(5)]);
+            page.document.append_text(fresh, ["new", "some new words", ""][dice(3)]);
+            let before = page.document.children(picked).next();
+            page.document.insert_before(picked, fresh, before);
+        }
+        3 if elements.len() > 25 => page.document.detach(picked),
+        3 => {
+            page.document.append(body, picked);
+        }
+        _ => page
+            .document
+            .append_text(picked, [" more", " and more text at the end", " x"][dice(3)]),
+    }
+}
+
+#[test]
+fn a_patched_layout_equals_a_new_one() {
+    const SEEDS: u32 = 60;
+    const STEPS: usize = 40;
+    for seed in 1..=SEEDS {
+        let (mut patched, mut renewed) = (page(PATCHED), page(PATCHED));
+        for step in 0..STEPS {
+            for (page, renews) in [(&mut patched, false), (&mut renewed, true)] {
+                let mut state = seed.wrapping_mul(2_654_435_761) ^ (step as u32).wrapping_mul(40_503) | 1;
+                patch(page, |sides| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    state as usize % sides.max(1)
+                });
+                if renews {
+                    page.forget_layout();
+                }
+                page.update();
+            }
+            let (now, wanted) = (geometry(&patched), geometry(&renewed));
+            let difference = now.iter().zip(&wanted).find(|(a, b)| a != b);
+            assert!(difference.is_none(), "seed {seed}, step {step}: {difference:#?}");
+            assert_eq!(now.len(), wanted.len());
+        }
+    }
+}

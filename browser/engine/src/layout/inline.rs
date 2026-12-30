@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::frame::{Frame, FrameId, Kind, Marker};
+use super::frame::{Frame, FrameId, Kind, Marker, Point};
 use super::{Layouter, font_style};
 use crate::css::{Position, Style, TextAlign, VerticalAlign};
 
@@ -66,6 +66,29 @@ pub struct Line {
     pub baseline: f32,
     pub parts: Vec<Part>,
     pub ellipsis: Option<(FrameId, f32)>,
+}
+
+impl Part {
+    pub fn moved(&self, by: Point) -> Self {
+        let mut part = *self;
+        part.x += by.x;
+        part.y += by.y;
+        if let PartKind::Run { baseline, .. } = &mut part.kind {
+            *baseline += by.y;
+        }
+        part
+    }
+}
+
+impl Line {
+    pub fn moved(&self, by: Point) -> Self {
+        Self {
+            y: self.y + by.y,
+            parts: self.parts.iter().map(|p| p.moved(by)).collect(),
+            ellipsis: self.ellipsis.map(|(owner, x)| (owner, x + by.x)),
+            ..*self
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

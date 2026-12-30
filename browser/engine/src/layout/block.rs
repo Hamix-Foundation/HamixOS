@@ -1,4 +1,4 @@
-use super::frame::FrameId;
+use super::frame::{FrameId, Laid};
 use super::sizing::insets;
 use super::{Floats, Layouter};
 use crate::css::{Clear, Float, LineHeight, Size, TextAlign};
@@ -215,6 +215,33 @@ impl Layouter<'_> {
         after
     }
 
+    fn in_flow(
+        &mut self,
+        id: FrameId,
+        width: f32,
+        height: Option<f32>,
+        basis: Option<f32>,
+        origin: (f32, f32),
+    ) -> Margin {
+        let has_floats = !self.floats().is_empty();
+        let asked = self.asked(id, width, height, basis);
+        if !has_floats && let Some(known) = self.frame(id).flowed.filter(|f| f.asked == asked) {
+            let frame = self.frame_mut(id);
+            (frame.width, frame.height) = (width, known.height);
+            return known.after;
+        }
+        let after = self.inside(id, width, height, basis, origin, true);
+        let is_repeatable = !has_floats && self.floats().is_empty();
+        let frame = self.frame_mut(id);
+        frame.flowed = is_repeatable.then_some(Laid {
+            asked,
+            height: frame.height,
+            after,
+            is_inherited: false,
+        });
+        after
+    }
+
     fn rows_height(&self, id: FrameId) -> Option<f32> {
         let frame = self.frame(id);
         let element = self.document.element(frame.node?).filter(|e| e.tag == "textarea")?;
@@ -381,7 +408,7 @@ impl Layouter<'_> {
                 }
                 false => {
                     let at = (origin.0 + x, origin.1 + y);
-                    self.inside(child, child_width, height, inner, at, true)
+                    self.in_flow(child, child_width, height, inner, at)
                 }
             };
             let frame = self.frame_mut(child);

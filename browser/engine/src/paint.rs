@@ -12,7 +12,8 @@ use crate::css::{
 };
 use crate::dom::{Document, NodeId};
 use crate::layout::{
-    Bounds, Fonts, Frame, FrameId, Kind, Line, MARKER_GAP, Marker, PartKind, Replaced, Source, font_style, marker_room,
+    Bounds, Fonts, Frame, FrameId, Kind, Line, MARKER_GAP, Marker, PartKind, Point, Replaced, Source, font_style,
+    marker_room,
 };
 use crate::pictures::{PictureKey, PictureSource, Pictures};
 use crate::reels::{BAR_EDGE, Reel, bar_of};
@@ -1456,7 +1457,7 @@ impl<'a> Canvas<'a> {
     fn first_line(&self, id: FrameId) -> Option<f32> {
         let frame = self.frame(id);
         if frame.holds_inline {
-            return frame.lines.first().map(|l| l.y + l.baseline);
+            return frame.lines.first().map(|l| frame.inner.y + l.y + l.baseline);
         }
         let mut children = frame.children.iter().filter(|c| !self.frame(**c).is_out());
         children.next().and_then(|c| self.first_line(*c))
@@ -1598,7 +1599,7 @@ impl<'a> Canvas<'a> {
         let text = frame.text();
         let slide = self.caret_slide(id);
         for line in &frame.lines {
-            for part in &line.parts {
+            for part in line.parts.iter().map(|p| p.moved(frame.inner)) {
                 let owner = self.frame(part.owner);
                 let bounds = Bounds {
                     x: part.x - slide,
@@ -1648,7 +1649,7 @@ impl<'a> Canvas<'a> {
                     }
                 }
             }
-            self.ellipsis(line);
+            self.ellipsis(line, frame.inner);
         }
     }
 
@@ -1698,11 +1699,18 @@ impl<'a> Canvas<'a> {
         });
     }
 
-    fn ellipsis(&mut self, line: &Line) {
+    fn ellipsis(&mut self, line: &Line, inner: Point) {
         if let Some((owner, x)) = line.ellipsis {
             let style = &self.frame(owner).style;
             let width = self.fonts.width(font_style(style), style.font_size, 0.0, "…");
-            self.text(style, x, line.y + line.baseline, width, "…", style.color);
+            self.text(
+                style,
+                inner.x + x,
+                inner.y + line.y + line.baseline,
+                width,
+                "…",
+                style.color,
+            );
         }
     }
 
@@ -1868,8 +1876,8 @@ impl<'a> Canvas<'a> {
             let hidden = element.and_then(|e| e.get("type")) == Some("password");
             let shown = if hidden { focus.caret * '•'.len_utf8() } else { index };
             let line = match is_input {
-                true => frame.lines.first(),
-                false => Self::line_at(frame, &value, index),
+                true => frame.placed_lines().next(),
+                false => Self::line_at(frame, &value, index).map(|l| l.moved(frame.inner)),
             };
             if let Some(line) = line {
                 let slide = self.caret_slide_of(frame);
