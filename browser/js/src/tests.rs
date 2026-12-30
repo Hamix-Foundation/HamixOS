@@ -975,3 +975,16 @@ fn assigning_through_super_calls_the_parent_setter() {
         "2,1,got,plain"
     );
 }
+
+#[test]
+fn a_function_in_a_block_may_share_a_name_with_an_outer_binding() {
+    assert_eq!(
+        run(r#"const out = [];
+               (function () { let l = 1; { function l() {} out.push(typeof l) } out.push(l) })();
+               (function () { { function l() { return 2 } out.push(l()) } let l = 3; out.push(l) })();
+               (function () { const [l] = [4]; if (l) { function l() {} } out.push(l) })();
+               (function () { { function f() { return 5 } } out.push(f()) })();
+               out.join()"#),
+        "function,1,2,3,4,5"
+    );
+}

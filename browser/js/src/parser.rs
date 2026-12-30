@@ -45,6 +45,10 @@ const RESERVED: [&str; 33] = [
 const ARGUMENTS: &str = "arguments";
 const STRICT: &str = "use strict";
 
+const fn is_lexical(kind: BindingKind) -> bool {
+    matches!(kind, BindingKind::Let | BindingKind::Const)
+}
+
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     pub token: Token,
@@ -53,6 +57,7 @@ pub struct Parser<'a> {
     pub newline: bool,
     pub scopes: Vec<Scope>,
     pub scope: ScopeId,
+    hoisted: Vec<(usize, Name, ScopeId)>,
     pub imports: HashMap<Name, Name>,
     pub strict: bool,
     depth: u32,
@@ -141,6 +146,7 @@ impl<'a> Parser<'a> {
             imports: HashMap::new(),
             strict: false,
             depth: 0,
+            hoisted: Vec::new(),
             in_async: false,
             in_generator: false,
             no_in: false,
@@ -250,8 +256,16 @@ impl<'a> Parser<'a> {
                 at = self.scopes[at].parent.unwrap_or(0) as usize;
             }
         }
-        let is_lexical = |k: BindingKind| matches!(k, BindingKind::Let | BindingKind::Const);
+        let is_hoisted = self
+            .hoisted
+            .iter()
+            .any(|(place, known, _)| *place == at && known == name);
         if let Some(known) = self.scopes[at].bindings.find(name) {
+            if is_lexical(kind) && is_hoisted {
+                known.kind = kind;
+                self.keep_in_blocks(at, name);
+                return Ok(());
+            }
             if is_lexical(kind) && known.kind != BindingKind::SelfName || is_lexical(known.kind) {
                 return self.error(format!("Identifier '{name}' has already been declared"));
             }
@@ -266,6 +280,51 @@ impl<'a> Parser<'a> {
             captured: false,
         });
         Ok(())
+    }
+
+    fn declare_block_function(&mut self, name: &Name) -> Result<()> {
+        let block = self.scope;
+        let mut at = block as usize;
+        let mut is_taken = false;
+        loop {
+            let known = self.scopes[at].bindings.find(name);
+            is_taken |= known.is_some_and(|b| is_lexical(b.kind));
+            if self.scopes[at].is_function {
+                break;
+            }
+            at = self.scopes[at].parent.unwrap_or(0) as usize;
+        }
+        if is_taken {
+            return self.declare(name, BindingKind::Function);
+        }
+        let is_new = self.scopes[at].bindings.find(name).is_none();
+        if is_new
+            || self
+                .hoisted
+                .iter()
+                .any(|(place, known, _)| *place == at && known == name)
+        {
+            self.hoisted.push((at, name.clone(), block));
+        }
+        self.declare(name, BindingKind::Var)
+    }
+
+    fn keep_in_blocks(&mut self, function: usize, name: &Name) {
+        let (kept, moved) = std::mem::take(&mut self.hoisted)
+            .into_iter()
+            .partition(|(place, known, _)| *place != function || known != name);
+        self.hoisted = kept;
+        let moved: Vec<(usize, Name, ScopeId)> = moved;
+        for (_, name, block) in moved {
+            let bindings = &mut self.scopes[block as usize].bindings;
+            if bindings.find(&name).is_none() {
+                bindings.push(Binding {
+                    name,
+                    kind: BindingKind::Function,
+                    captured: false,
+                });
+            }
+        }
     }
 
     fn mark(&self) -> Mark {
@@ -538,15 +597,10 @@ impl<'a> Parser<'a> {
 
     fn function_statement(&mut self) -> Result<Statement> {
         let function = self.function(true)?;
-        let is_top = self.scopes[self.scope as usize].is_function;
-        self.declare(
-            &function.name,
-            if is_top {
-                BindingKind::Function
-            } else {
-                BindingKind::Var
-            },
-        )?;
+        match self.scopes[self.scope as usize].is_function {
+            true => self.declare(&function.name, BindingKind::Function)?,
+            false => self.declare_block_function(&function.name)?,
+        }
         self.uses(&function.name);
         Ok(Statement::Function(function))
     }
