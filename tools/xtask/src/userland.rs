@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::board::Board;
-use crate::{Arch, cargo, root, stdport};
+use crate::{Arch, cargo, root, run_step, stdport};
 
 pub struct Program {
     pub package: &'static str,
@@ -912,6 +912,21 @@ fn c_abi_dir(arch: Arch, release: bool) -> PathBuf {
 
 pub fn c_abi_libc(arch: Arch, release: bool) -> PathBuf {
     c_abi_dir(arch, release).join(LIBC_ARCHIVE)
+}
+
+pub fn check_std_packages(root: &Path) -> Result<(), String> {
+    let mut resolve = cargo();
+    resolve.args(["metadata", "--offline", "--format-version", "1", "--manifest-path"]);
+    resolve.arg(root.join(STD_WORKSPACE)).stdout(Stdio::null());
+    run_step("packages of std programs", &mut resolve)?;
+    let lock = root.join(STD_WORKSPACE).with_file_name("Cargo.lock");
+    let lock = std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    let foreign = lock.split("[[package]]").filter(|p| p.contains("source = "));
+    let names: Vec<&str> = foreign.filter_map(|p| p.split('"').nth(1)).collect();
+    match names.is_empty() {
+        true => Ok(()),
+        false => Err(format!("programs of the system depend on {}", names.join(", "))),
+    }
 }
 
 pub fn cargo_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Command, String> {

@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
-#[cfg(target_os = "linux")]
-extern crate std;
+
+use alloc::boxed::Box;
 
 mod aes;
 mod chacha;
@@ -12,8 +12,6 @@ mod client;
 mod curve;
 mod der;
 mod digest;
-#[cfg(target_os = "linux")]
-mod library;
 mod montgomery;
 mod record;
 mod rsa;
@@ -22,22 +20,57 @@ mod trust;
 mod x509;
 
 pub use aes::{AesCtr, AesGcm};
+pub use client::{Config, Session};
 pub use digest::{Digest, Hash};
-#[cfg(target_os = "linux")]
-pub use library::{Config, Session, TrustStore};
-#[cfg(not(target_os = "linux"))]
-pub use own::{Config, Session, TrustStore};
-pub use trust::decode_pem;
+pub use trust::{Entropy, TrustStore, decode_pem};
 pub use x509::Certificate;
-
-pub mod own {
-    pub use crate::client::{Config, Session};
-    pub use crate::trust::{Entropy, TrustStore};
-}
 
 pub trait Transport {
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError>;
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError>;
+}
+
+pub type Wire = Box<dyn Transport + Send>;
+
+impl Transport for Wire {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError> {
+        (**self).read(buffer)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
+        (**self).write_all(bytes)
+    }
+}
+
+pub trait Channel: Transport {
+    fn close(&mut self);
+}
+
+pub trait Guard: Send + Sync {
+    fn protect(&self, wire: Wire, host: &str, now: u64) -> Result<Box<dyn Channel + Send>, TlsError>;
+}
+
+impl<T: Transport> Transport for Session<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError> {
+        Self::read(self, buffer)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
+        Self::write_all(self, bytes)
+    }
+}
+
+impl<T: Transport> Channel for Session<T> {
+    fn close(&mut self) {
+        Self::close(self);
+    }
+}
+
+impl Guard for TrustStore {
+    fn protect(&self, wire: Wire, host: &str, now: u64) -> Result<Box<dyn Channel + Send>, TlsError> {
+        let config = Config { trust: self, host, now };
+        Ok(Box::new(Session::connect(wire, &config)?))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

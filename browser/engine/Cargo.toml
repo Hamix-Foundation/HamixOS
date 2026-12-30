@@ -20,6 +20,7 @@ hxweb-scene = { path = "../scene" }
 [dev-dependencies]
 hxweb-scene = { path = "../scene", features = ["threads"] }
 hxweb-net = { path = "../net" }
+hxweb-tls-library = { path = "../tls-library" }
 hxweb-jit = { path = "../jit" }
 
 [lints]

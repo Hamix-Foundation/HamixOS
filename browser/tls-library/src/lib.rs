@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::io::{self, ErrorKind, Read, Write};
 use std::string::ToString;
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::time_provider::TimeProvider;
 use rustls::{CertificateError, ClientConfig, ClientConnection, Error, RootCertStore};
 
-use crate::{TlsError, Transport, decode_pem};
+use hxweb_tls::{Channel, Guard, TlsError, Transport, Wire, decode_pem};
 
 const PROTOCOL: &[u8] = b"http/1.1";
 const REMEMBERED_SERVERS: usize = 64;
@@ -51,12 +53,6 @@ impl TrustStore {
             clock,
         }
     }
-}
-
-pub struct Config<'a> {
-    pub trust: &'a TrustStore,
-    pub host: &'a str,
-    pub now: u64,
 }
 
 struct Pipe<'a, T>(&'a mut T);
@@ -107,16 +103,16 @@ fn judged(error: &Error) -> TlsError {
     }
 }
 
-pub struct Session<T> {
+struct Session<T> {
     transport: T,
     connection: ClientConnection,
 }
 
 impl<T: Transport> Session<T> {
-    pub fn connect(transport: T, config: &Config) -> Result<Self, TlsError> {
-        config.trust.clock.0.store(config.now, Ordering::Relaxed);
-        let settings = config.trust.settings.clone().ok_or(TlsError::NoCommonParameters)?;
-        let host = config.host.trim_start_matches('[').trim_end_matches(']');
+    fn connect(transport: T, trust: &TrustStore, host: &str, now: u64) -> Result<Self, TlsError> {
+        trust.clock.0.store(now, Ordering::Relaxed);
+        let settings = trust.settings.clone().ok_or(TlsError::NoCommonParameters)?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(host).map_err(|_| TlsError::WrongHost)?;
         let mut connection = ClientConnection::new(settings, name.to_owned()).map_err(|e| judged(&e))?;
         connection.set_buffer_limit(None);
@@ -151,8 +147,10 @@ impl<T: Transport> Session<T> {
         }
         Ok(count)
     }
+}
 
-    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError> {
+impl<T: Transport> Transport for Session<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError> {
         loop {
             match self.connection.reader().read(buffer) {
                 Ok(count) => return Ok(count),
@@ -164,17 +162,25 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
         self.connection
             .writer()
             .write_all(bytes)
             .map_err(|_| TlsError::Transport)?;
         self.send_waiting()
     }
+}
 
-    pub fn close(&mut self) {
+impl<T: Transport> Channel for Session<T> {
+    fn close(&mut self) {
         self.connection.send_close_notify();
         let _ = self.send_waiting();
+    }
+}
+
+impl Guard for TrustStore {
+    fn protect(&self, wire: Wire, host: &str, now: u64) -> Result<Box<dyn Channel + Send>, TlsError> {
+        Ok(Box::new(Session::connect(wire, self, host, now)?))
     }
 }
 

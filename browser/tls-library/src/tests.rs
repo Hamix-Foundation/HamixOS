@@ -1,19 +1,18 @@
 use std::io::{Cursor, Read, Write};
-use std::string::String;
 use std::sync::Arc;
-use std::vec::Vec;
 
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection};
 
-use super::{Config, Session, TrustStore};
-use crate::{TlsError, Transport, decode_pem};
+use hxweb_tls::{TlsError, Transport, decode_pem};
 
-const ROOT: &str = include_str!("../testdata/session-root.pem");
-const OTHER_ROOT: &str = include_str!("../testdata/root.pem");
-const LEAF: &str = include_str!("../testdata/session-leaf.pem");
-const KEY: &[u8] = include_bytes!("../testdata/session-leaf.key.der");
+use super::{Session, TrustStore};
+
+const ROOT: &str = include_str!("../../tls/src/testdata/session-root.pem");
+const OTHER_ROOT: &str = include_str!("../../tls/src/testdata/root.pem");
+const LEAF: &str = include_str!("../../tls/src/testdata/session-leaf.pem");
+const KEY: &[u8] = include_bytes!("../../tls/src/testdata/session-leaf.key.der");
 const HOST: &str = "session.example";
 const IN_2027: u64 = 1_800_000_000;
 const IN_2001: u64 = 1_000_000_000;
@@ -79,13 +78,7 @@ impl Transport for Echo {
 }
 
 fn meet(root: &str, host: &str, now: u64) -> Result<Session<Echo>, TlsError> {
-    let trust = TrustStore::from_pem(root);
-    let config = Config {
-        trust: &trust,
-        host,
-        now,
-    };
-    Session::connect(Echo::new(), &config)
+    Session::connect(Echo::new(), &TrustStore::from_pem(root), host, now)
 }
 
 fn refusal(root: &str, host: &str, now: u64) -> Option<TlsError> {
@@ -117,13 +110,7 @@ fn a_server_must_prove_its_name() {
 
 #[test]
 fn a_changed_record_is_refused() {
-    let trust = TrustStore::from_pem(ROOT);
-    let config = Config {
-        trust: &trust,
-        host: HOST,
-        now: IN_2027,
-    };
-    let mut session = Session::connect(Echo::new(), &config).unwrap();
+    let mut session = meet(ROOT, HOST, IN_2027).unwrap();
     session.transport.breaks = true;
     session.write_all(b"hello").unwrap();
     assert_eq!(session.read(&mut [0u8; 64]), Err(TlsError::BadRecord));

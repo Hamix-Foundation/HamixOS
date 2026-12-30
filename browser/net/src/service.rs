@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hxweb_tls::TrustStore;
+use hxweb_tls::Guard;
 use hxweb_wire::{Credentials, Destination, Failure, Origin, Reply, Request, Response, Url};
 
 use crate::USER_AGENT;
@@ -27,7 +27,7 @@ struct Idle {
 }
 
 pub struct Fetcher {
-    trust: TrustStore,
+    guard: Box<dyn Guard>,
     jars: Mutex<HashMap<String, Jar>>,
     cache: Mutex<Cache>,
     permits: Mutex<Permits>,
@@ -118,9 +118,9 @@ struct Hop<'a> {
 }
 
 impl Fetcher {
-    pub fn new(trust: TrustStore) -> Self {
+    pub fn new(guard: impl Guard + 'static) -> Self {
         Self {
-            trust,
+            guard: Box::new(guard),
             jars: Mutex::default(),
             cache: Mutex::default(),
             permits: Mutex::default(),
@@ -431,7 +431,7 @@ impl Fetcher {
         }
         let addresses = self.names.resolve(url, public_only)?;
         let reaches_private = addresses.iter().any(|a| is_private(a.ip()));
-        let mut stream = Stream::connect(url, &addresses, &self.trust, now())?;
+        let mut stream = Stream::connect(url, &addresses, &*self.guard, now())?;
         let answer = exchange(&mut stream, bytes, without_body).map_err(|broken| broken.problem)?;
         self.keep(origin, stream, reaches_private, answer.reusable);
         Ok(answer)
@@ -471,7 +471,7 @@ mod tests {
     use super::*;
 
     fn sent(headers: &[(&str, &str)]) -> String {
-        let fetcher = Fetcher::new(TrustStore::from_pem(""));
+        let fetcher = Fetcher::new(hxweb_tls::TrustStore::from_pem(""));
         let request = Request {
             id: 1,
             destination: Destination::Data,

@@ -8,7 +8,7 @@ use hxdraw::{ImageMut, Rect};
 use hxweb::{STACK_SIZE, Tab};
 use hxweb_net::Fetcher;
 use hxweb_scene::{Bitmap, Layers, Offsets, Painter, Picture, Sketch, Sketches, Typefaces, View};
-use hxweb_tls::TrustStore;
+use hxweb_tls_library::TrustStore;
 use hxweb_wire::{Command, Destination, Reply, Report, Request, Response};
 
 const NOTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../userland/font/fonts/noto/");

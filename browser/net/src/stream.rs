@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use hxweb_tls::{Config, Session, TlsError, Transport};
+use hxweb_tls::{Channel, Guard, TlsError, Transport};
 use hxweb_wire::{Failure, Url};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
@@ -29,7 +29,7 @@ impl Transport for Socket {
 
 pub enum Stream {
     Plain(TcpStream),
-    Secure(Box<Session<Socket>>),
+    Secure(Box<dyn Channel + Send>),
 }
 
 fn unreachable(e: &io::Error) -> Problem {
@@ -48,12 +48,7 @@ fn reach(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
 }
 
 impl Stream {
-    pub fn connect(
-        url: &Url,
-        addresses: &[SocketAddr],
-        trust: &hxweb_tls::TrustStore,
-        now: u64,
-    ) -> Result<Self, Problem> {
+    pub fn connect(url: &Url, addresses: &[SocketAddr], guard: &dyn Guard, now: u64) -> Result<Self, Problem> {
         let socket = reach(addresses).map_err(|e| unreachable(&e))?;
         let _ = socket.set_nodelay(true);
         socket.set_read_timeout(Some(TIMEOUT)).map_err(|e| unreachable(&e))?;
@@ -61,13 +56,9 @@ impl Stream {
         if !url.is_secure() {
             return Ok(Self::Plain(socket));
         }
-        let config = Config {
-            trust,
-            host: &url.host,
-            now,
-        };
-        Session::connect(Socket(socket), &config)
-            .map(|session| Self::Secure(Box::new(session)))
+        guard
+            .protect(Box::new(Socket(socket)), &url.host, now)
+            .map(Self::Secure)
             .map_err(|e| match e {
                 TlsError::Transport => (Failure::Unreachable, e.to_string()),
                 _ => (Failure::Insecure, e.to_string()),

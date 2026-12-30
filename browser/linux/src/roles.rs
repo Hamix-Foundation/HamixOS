@@ -9,7 +9,7 @@ use hxweb::{STACK_SIZE, Tab};
 use hxweb_net::Fetcher;
 use hxweb_sandbox::{Calls, Files};
 use hxweb_scene::Typefaces;
-use hxweb_tls::TrustStore;
+use hxweb_tls_library::TrustStore;
 use hxweb_wire::{Command, Pointer, Reply, Report};
 
 use crate::pipes::{read_all, read_frame, widen, write_frame};

@@ -1614,7 +1614,7 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 36] = [
+const HOST_LINTED: [&str; 37] = [
     "hxweb-fuzz",
     "xtask",
     "nook-browser-linux",
@@ -1641,6 +1641,7 @@ const HOST_LINTED: [&str; 36] = [
     "hxregex",
     "hxwayland-wire",
     "hxweb-tls",
+    "hxweb-tls-library",
     "hxweb-inflate",
     "hxweb-brotli",
     "hxweb-gl",
@@ -1653,7 +1654,7 @@ const HOST_LINTED: [&str; 36] = [
     "hxweb-jit",
 ];
 
-const HOST_TESTED: [&str; 33] = [
+const HOST_TESTED: [&str; 34] = [
     "hxweb-jit",
     "hxweb-fuzz",
     "xtask",
@@ -1678,6 +1679,7 @@ const HOST_TESTED: [&str; 33] = [
     "hxregex",
     "hxwayland-wire",
     "hxweb-tls",
+    "hxweb-tls-library",
     "hxweb-inflate",
     "hxweb-brotli",
     "hxweb-gl",
@@ -1725,6 +1727,7 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
     abi::check(false)?;
     proto::check(false)?;
     symbols::check(false)?;
+    userland::check_std_packages(&root())?;
     let mut clippy = cargo();
     clippy.arg("clippy");
     let rest = ["--tests", "--", "-D", "warnings"];

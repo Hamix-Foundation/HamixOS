@@ -497,6 +497,7 @@ dependencies = [
  "hxweb-net",
  "hxweb-scene",
  "hxweb-tls",
+ "hxweb-tls-library",
  "hxweb-wire",
 ]
 
@@ -556,6 +557,7 @@ dependencies = [
  "hxweb-fuzz",
  "hxweb-inflate",
  "hxweb-tls",
+ "hxweb-tls-library",
  "hxweb-wire",
 ]
 
@@ -576,6 +578,13 @@ name = "hxweb-tls"
 version = "0.1.0"
 dependencies = [
  "hxsign",
+]
+
+[[package]]
+name = "hxweb-tls-library"
+version = "0.1.0"
+dependencies = [
+ "hxweb-tls",
  "rustls",
 ]
 
@@ -709,7 +718,7 @@ dependencies = [
  "hxweb-net",
  "hxweb-sandbox",
  "hxweb-scene",
- "hxweb-tls",
+ "hxweb-tls-library",
  "hxweb-wire",
  "nook-browser-core",
 ]

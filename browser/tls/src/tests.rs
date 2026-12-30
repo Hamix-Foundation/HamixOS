@@ -1,10 +1,10 @@
 use alloc::vec::Vec;
 
 use crate::TlsError;
+use crate::TrustStore;
 use crate::aes::{AesGcm, substitute_word};
 use crate::chacha::ChaChaPoly;
 use crate::digest::Hash;
-use crate::own::TrustStore;
 use crate::trust::decode_pem;
 
 fn hex(text: &str) -> Vec<u8> {

@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use hxweb_net::Fetcher;
-use hxweb_tls::TrustStore;
+use hxweb_tls_library::TrustStore;
 use hxweb_wire::{Destination, Request};
 
 fn main() -> ExitCode {

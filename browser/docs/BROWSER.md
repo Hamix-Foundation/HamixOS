@@ -61,7 +61,8 @@ cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий �
 
 | Крейт | Шлях | Що в ньому |
 |---|---|---|
-| `hxweb-tls` | `browser/tls` | захищені з'єднання: на Linux `rustls` з `aws-lc-rs`, у HamixOS власні TLS 1.3 і 1.2, X.509, довірені корені |
+| `hxweb-tls` | `browser/tls` | інтерфейс захищеного каналу (`Guard`, `Channel`) і власні TLS 1.3 і 1.2, X.509, довірені корені для HamixOS |
+| `hxweb-tls-library` | `browser/tls-library` | той самий інтерфейс через `rustls` з `aws-lc-rs`, лише для Linux |
 | `hxweb-inflate` | `browser/inflate` | `gzip`, `deflate`, `zlib` |
 | `hxweb-brotli` | `browser/brotli` | `br` |
 | `hxweb-gl` | `browser/webgl` | WebGL 1 |
