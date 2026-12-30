@@ -510,6 +510,10 @@ impl<'a> Matcher<'a> {
         }
     }
 
+    pub fn is_settled(&self, node: NodeId, parent: &Rc<Style>) -> bool {
+        self.dirty == 0 && self.store.reuse(node, parent).is_some()
+    }
+
     pub const fn close(&mut self) {
         self.dirty = self.dirty.saturating_sub(1);
     }

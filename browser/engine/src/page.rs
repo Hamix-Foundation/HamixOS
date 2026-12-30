@@ -24,8 +24,8 @@ use crate::dom::{Change, Document, Element, NodeId, ROOT};
 use crate::family::{Family, Kin};
 use crate::html;
 use crate::layout::{
-    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Replaced, Source, build, font_style, inherit,
-    repaint_only,
+    Bounds, Fonts, Frame, FrameId, Kind, Layouter, Marker, PartKind, Past, Replaced, Source, build, font_style,
+    inherit, repaint_only,
 };
 use crate::motion::{Fresh, Happening, Motions, Slot as Place, Spot, Timing};
 use crate::paint::{Canvas, Focus, Painted, matrix_of};
@@ -37,6 +37,8 @@ use crate::script::{Machine, Web, policy::Policy};
 use crate::selection::{Caret, Selection, text_of, word_around};
 use crate::svg::Looks;
 use crate::tab::Work;
+
+type Room = ((f32, f32), u32);
 
 const DEFAULT_SHEET: &str = include_str!("data/default.css");
 const SCRIPTED_SHEET: &str = concat!(
@@ -189,7 +191,9 @@ pub struct Page {
     sheets: Vec<Style>,
     default: Rc<Stylesheet>,
     cascade: Option<Rc<Scopes>>,
-    laid_for: Option<((f32, f32), u32)>,
+    laid_for: Option<Room>,
+    restless: Vec<NodeId>,
+    is_repainted: bool,
     #[cfg(test)]
     pub layouts_reused: u32,
     built: QuickMap<SheetList, Rc<Cascade>>,
@@ -275,6 +279,8 @@ impl Page {
             )),
             cascade: None,
             laid_for: None,
+            restless: Vec::new(),
+            is_repainted: false,
             #[cfg(test)]
             layouts_reused: 0,
             picked: QuickMap::default(),
@@ -732,6 +738,7 @@ impl Page {
                 self.document.restyle();
             }
             (Wanted::Sprite(address), Some(response)) => {
+                self.is_repainted = true;
                 if let Slot::Ready(loaded) = resources::load(response.body, true)
                     && let Artwork::Vector(sprite) = loaded.artwork
                 {
@@ -1075,15 +1082,18 @@ impl Page {
     fn lay_out(&mut self) {
         self.motions.begin(self.clock.elapsed().as_secs_f64() * 1000.0);
         let mut changes = self.document.take_changes();
+        let mut rebuilt = QuickSet::default();
         for _ in 0..MAX_PASSES {
-            self.lay_pass(&changes);
+            rebuilt.extend(self.lay_pass(&changes));
             changes = self.resized_containers();
             let has_faces = self.want_fonts();
             if changes.is_empty() && !has_faces {
                 break;
             }
         }
-        self.motions.end();
+        let styles = &self.looks.styles;
+        self.motions
+            .end(|node| styles.contains_key(&node) && !rebuilt.contains(&node));
         self.store.forget_hidden(&self.looks.styles);
         self.pictures.forget_stamps();
         self.places = OnceCell::new();
@@ -1092,21 +1102,42 @@ impl Page {
         self.layouts = self.layouts.wrapping_add(1);
     }
 
-    fn lay_pass(&mut self, changes: &[Change]) {
+    fn past(&mut self, changes: &[Change], room: Room) -> Option<Past> {
+        let is_known = self.laid_for == Some(room) && !std::mem::take(&mut self.is_repainted);
+        let disturbed = self.store.disturbed().filter(|_| is_known)?;
+        let (frames, looks) = (std::mem::take(&mut self.frames), std::mem::take(&mut self.looks));
+        let mut past = Past::new(frames, looks, &self.document);
+        if !past.stir_changed(&self.document, changes) {
+            (self.frames, self.looks) = (past.frames, past.looks);
+            return None;
+        }
+        past.stir_pictures(&self.document, &self.resources);
+        let restless = self.restless.iter().copied();
+        let nodes = restless.chain(disturbed).chain(self.motions.moving());
+        nodes.for_each(|node| past.stir(&self.document, node));
+        Some(past)
+    }
+
+    fn lay_pass(&mut self, changes: &[Change]) -> QuickSet<NodeId> {
         let cascade = self.cascade();
         let viewport = (self.medium.width, self.medium.height);
         self.store.prepare(&cascade, &self.document, changes, self.state);
+        let room = (viewport, self.fonts.generation());
+        let past = self.past(changes, room);
         let mut matcher = crate::css::Matcher::new(&cascade, &self.document, self.state, &mut self.store, &self.fonts);
-        let tree = build(&self.document, &mut matcher, &self.resources, &mut self.motions);
+        let mut tree = build(&self.document, &mut matcher, &self.resources, &mut self.motions, past);
         let room = Some((viewport, self.fonts.generation()));
-        self.looks = tree.looks;
+        if self.frames.is_empty() {
+            self.frames = tree.old_frames;
+        }
+        (self.looks, self.restless) = (tree.looks, tree.restless);
         let rewrites = |c: &Change| matches!(c, Change::All | Change::Text(_) | Change::Children(..));
-        if self.laid_for == room && !changes.iter().any(rewrites) && repaint_only(&mut self.frames, &tree.frames) {
+        if self.laid_for == room && !changes.iter().any(rewrites) && repaint_only(&mut self.frames, &mut tree.frames) {
             #[cfg(test)]
             {
                 self.layouts_reused += 1;
             }
-            return;
+            return tree.rebuilt;
         }
         let mut frames = tree.frames;
         if self.laid_for == room {
@@ -1116,6 +1147,7 @@ impl Page {
         layouter.run(tree.root);
         self.frames = layouter.frames;
         self.laid_for = room;
+        tree.rebuilt
     }
 
     fn resized_containers(&mut self) -> Vec<Change> {
@@ -1218,6 +1250,7 @@ impl Page {
     }
 
     fn tint(&mut self, own: &Fresh) {
+        self.is_repainted = true;
         let (old, new) = (&own.old, &own.style);
         let mut known: QuickMap<*const crate::css::Style, Rc<crate::css::Style>> = QuickMap::default();
         let mut tinted = |style: &Rc<crate::css::Style>| {

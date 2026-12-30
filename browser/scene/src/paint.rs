@@ -155,8 +155,9 @@ impl Cut {
             (right - bottom_right as i32, bottom - bottom_right as i32, bottom_right),
             (area.x, bottom - bottom_left as i32, bottom_left),
         ];
+        let seen = clip.intersect(&target.bounds());
         let keep = |(x, y, size): (i32, i32, u32)| {
-            let place = Rect::new(x, y, size, size).intersect(&clip);
+            let place = Rect::new(x, y, size, size).intersect(&seen);
             let lines = place.y..place.y + place.height as i32;
             let columns = place.x as usize..place.x as usize + place.width as usize;
             if place.is_empty() {

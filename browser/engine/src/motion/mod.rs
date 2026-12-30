@@ -325,9 +325,19 @@ impl Motions {
         self.round += 1;
     }
 
-    pub fn end(&mut self) {
+    pub fn end(&mut self, is_kept: impl Fn(NodeId) -> bool) {
         let round = self.round;
-        self.tracks.retain(|_, t| t.round == round);
+        self.tracks.retain(|(node, _), t| t.round == round || is_kept(*node));
+    }
+
+    pub fn moving(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let tracks = self
+            .tracks
+            .iter()
+            .filter(|(_, t)| !t.moves.is_empty() || !t.clips.is_empty());
+        tracks
+            .map(|((node, _), _)| *node)
+            .chain(self.scripted.keys().map(|(node, _)| *node))
     }
 
     pub fn is_idle(&self) -> bool {

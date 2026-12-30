@@ -1800,7 +1800,10 @@ const PATCHED: &str = "<style>\
     .rel { position: relative; top: 3px } .big { font-size: 23px } .gone { display: none } .line { display: inline-block; vertical-align: middle }\
     .columns { column-count: 2 } .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }\
     .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .middle { vertical-align: middle; height: 60px }\
-    .stretch { flex: 1; min-height: 120px } .contents { display: contents } .red { color: red }</style>\
+    .stretch { flex: 1; min-height: 120px } .contents { display: contents } .red { color: red }\
+    .numbered { counter-reset: part } h3 { counter-increment: part } h3::before { content: counter(part) '. ' }\
+    .quoted::before, q::before { content: open-quote } .quoted::after, q::after { content: close-quote }\
+    p:empty { height: 9px } h3 + p { margin-left: 5px } div:has(> h3) { padding-left: 3px }</style>\
     <body><div class=rel><p>one two <b>three</b> four</p><span>aside</span></div>\
     <div class='flex'><div class=stretch><p>first words in a box</p><p>second words</p></div><aside><ul><li>a<li>b</ul></aside></div>\
     <div class=grid><p>cell</p><section><h2>title</h2><p>text of the cell</p></section><p>third</p><p>fourth one</p></div>\
@@ -1808,7 +1811,13 @@ const PATCHED: &str = "<style>\
     <table><tr><td class=middle>one<td><p>two</p><p>lines</p></tr><tr><td colspan=2>below</tr></table>\
     <div class=columns><p>alpha</p><div><p>beta</p><p>gamma</p></div><p>delta</p></div>\
     <button>press <i>me</i></button><select><option>one<option>another</select><textarea rows=3>typed</textarea>\
-    <fieldset><legend>name</legend><p>inside</p></fieldset><p class=cut>a line that is much too long for the place it has been given here, so it is cut at the end of the page</p>";
+    <fieldset><legend>name</legend><p>inside</p></fieldset><p class=cut>a line that is much too long for the place it has been given here, so it is cut at the end of the page</p>\
+    <section class=numbered><h3>first</h3><p>text</p><h3>second</h3><div><h3>third</h3></div></section><ol start=4><li>four<li value=9>nine<li>ten</ol>\
+    <details><summary>short</summary><p>long story</p></details><details open><summary>short</summary><p>long story</p></details>\
+    <p class=quoted>quoted <q>inner</q></p><svg width=40 height=30><g id=mark><rect width=9 height=9 /></g><use href='#mark' /></svg>\
+    <article><template shadowrootmode=open><style>b { color: blue }</style><b><slot name=top></slot></b><p><slot>nothing</slot></p></template>\
+    <i slot=top>top</i><span>slotted</span></article><img src=x.png alt=picture><input value=typed><input placeholder=hint>\
+    <picture><source srcset=y.png><img src=z.png></picture>";
 
 const CLASSES: [&str; 22] = [
     "",
@@ -1835,6 +1844,19 @@ const CLASSES: [&str; 22] = [
     "red",
 ];
 
+const PATCHES: [(&str, Option<&str>); 10] = [
+    ("open", Some("")),
+    ("open", None),
+    ("start", Some("7")),
+    ("value", Some("3")),
+    ("slot", Some("top")),
+    ("slot", None),
+    ("style", Some("margin-top: 6px")),
+    ("style", Some("color: green")),
+    ("hidden", Some("")),
+    ("alt", Some("other")),
+];
+
 fn geometry(page: &Page) -> Vec<String> {
     let frames = page.frames.iter().enumerate();
     frames
@@ -1842,12 +1864,13 @@ fn geometry(page: &Page) -> Vec<String> {
             let tag = f.node.map(|n| page.document.tag(n));
             let lines: Vec<_> = f.placed_lines().collect();
             format!(
-                "{index} {tag:?} {:?} {:?} {:?} {:?} {lines:?} {:?}",
+                "{index} {tag:?} {:?} {:?} {:?} {:?} {lines:?} {:?} {:?}",
                 f.bounds(),
                 f.content_height,
                 f.baseline,
                 f.text(),
-                f.children
+                f.children,
+                f.marker
             )
         })
         .collect()
@@ -1865,7 +1888,11 @@ fn patch(page: &mut Page, mut dice: impl FnMut(usize) -> usize) {
         .filter(|n| page.document.element(*n).is_some())
         .collect();
     let picked = elements[dice(elements.len())];
-    match dice(5) {
+    match dice(6) {
+        5 => {
+            let (name, value) = PATCHES[dice(PATCHES.len())];
+            page.document.set_attribute(picked, name, value);
+        }
         0 | 1 => page
             .document
             .set_attribute(picked, "class", Some(CLASSES[dice(CLASSES.len())])),
@@ -1909,6 +1936,18 @@ fn a_patched_layout_equals_a_new_one() {
             let difference = now.iter().zip(&wanted).find(|(a, b)| a != b);
             assert!(difference.is_none(), "seed {seed}, step {step}: {difference:#?}");
             assert_eq!(now.len(), wanted.len());
+            let mut dressed = patched.frames.iter().zip(&renewed.frames);
+            assert!(dressed.all(|(a, b)| *a.style == *b.style), "seed {seed}, step {step}");
+            let (now, wanted) = (&patched.looks.styles, &renewed.looks.styles);
+            let extra = now.keys().find(|n| !wanted.contains_key(n));
+            let missing = wanted.keys().find(|n| !now.contains_key(n));
+            let place = |n: &crate::dom::NodeId| {
+                let tags = patched.document.flat_ancestors(*n).map(|a| patched.document.tag(a));
+                tags.collect::<Vec<_>>()
+            };
+            let different = (extra.map(place), missing.map(place));
+            assert_eq!(different, (None, None), "seed {seed}, step {step}");
+            assert!(wanted.iter().all(|(node, style)| *now[node] == **style));
         }
     }
 }

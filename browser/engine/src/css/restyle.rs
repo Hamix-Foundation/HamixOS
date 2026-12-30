@@ -417,6 +417,10 @@ impl StyleStore {
         self.containers.insert(node, size) != Some(size)
     }
 
+    pub fn disturbed(&self) -> Option<Vec<NodeId>> {
+        (!self.is_whole).then(|| self.branches.union(&self.singles).copied().collect())
+    }
+
     pub fn is_branch_dirty(&self, node: NodeId) -> bool {
         self.is_whole || self.branches.contains(&node)
     }

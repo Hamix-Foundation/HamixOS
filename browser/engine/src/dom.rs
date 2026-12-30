@@ -157,6 +157,10 @@ impl Document {
         self.nodes.len() <= 1
     }
 
+    pub const fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn create(&mut self, content: Content) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {

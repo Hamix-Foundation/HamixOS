@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use super::frame::{Frame, FrameId, Kind, Marker, Replaced, Source};
 use super::numbering::numbered;
-use crate::atom::{Atom, QuickMap};
+use super::past::{Past, blank};
+use crate::atom::{Atom, QuickMap, QuickSet};
 use crate::controls;
 use crate::css::{ContentPart, Display, ListStyle, Matcher, Pseudo, Style, TextTransform};
 use crate::dom::{Content, Document, Element, NodeId};
@@ -22,6 +23,9 @@ pub struct Tree {
     pub frames: Vec<Frame>,
     pub root: FrameId,
     pub looks: Looks,
+    pub restless: Vec<NodeId>,
+    pub rebuilt: QuickSet<NodeId>,
+    pub old_frames: Vec<Frame>,
 }
 
 struct Builder<'a, 'm> {
@@ -30,7 +34,12 @@ struct Builder<'a, 'm> {
     resources: &'a Resources,
     motions: &'m mut Motions,
     frames: Vec<Frame>,
+    past: Option<Past>,
+    blank: Frame,
     looks: Looks,
+    restless: Vec<NodeId>,
+    rebuilt: QuickSet<NodeId>,
+    kept: QuickSet<NodeId>,
     counters: Vec<(Atom, i32, usize)>,
     quotes: usize,
     depth: usize,
@@ -93,11 +102,21 @@ fn text_style_of(style: &Style) -> Style {
     }
 }
 
+fn is_restless(document: &Document, node: NodeId, element: &Element) -> bool {
+    const TAGS: [&str; 16] = [
+        "li", "ol", "ul", "menu", "input", "textarea", "select", "button", "details", "dialog", "video", "audio",
+        "iframe", "canvas", "object", "embed",
+    ];
+    let is_choice = || element.tag == "img" && document.parent(node).is_some_and(|p| document.is(p, "picture"));
+    TAGS.contains(&element.tag.as_str()) || is_choice()
+}
+
 pub fn build<'a>(
     document: &'a Document,
     matcher: &mut Matcher<'a>,
     resources: &'a Resources,
     motions: &mut Motions,
+    mut past: Option<Past>,
 ) -> Tree {
     let style = Rc::new(Style {
         display: Display::Block,
@@ -109,7 +128,14 @@ pub fn build<'a>(
         resources,
         motions,
         frames: vec![Frame::new(None, style.clone(), Kind::Block)],
-        looks: Looks::default(),
+        looks: past
+            .as_mut()
+            .map_or_else(Looks::default, |p| std::mem::take(&mut p.looks)),
+        blank: blank(&style),
+        past,
+        restless: Vec::new(),
+        rebuilt: QuickSet::default(),
+        kept: QuickSet::default(),
         counters: Vec::new(),
         quotes: 0,
         depth: 0,
@@ -120,8 +146,14 @@ pub fn build<'a>(
         builder.adopt(root, children);
         builder.normalize(root);
     }
+    if builder.past.is_some() {
+        builder.forget_unseen();
+    }
     builder.frames.shrink_to_fit();
     Tree {
+        restless: builder.restless,
+        rebuilt: builder.rebuilt,
+        old_frames: builder.past.map_or_else(Vec::new, |p| p.frames),
         frames: builder.frames,
         root,
         looks: builder.looks,
@@ -165,7 +197,10 @@ impl Builder<'_, '_> {
         self.add(Frame::new(node, style.clone(), Kind::Text(text)))
     }
 
-    fn count(&mut self, style: &Style) {
+    fn count(&mut self, node: NodeId, style: &Style) {
+        if !style.counter_reset.is_empty() || !style.counter_increment.is_empty() {
+            self.restless.push(node);
+        }
         for (name, value) in style.counter_reset.iter() {
             self.counters.push((*name, *value, self.depth));
         }
@@ -215,7 +250,15 @@ impl Builder<'_, '_> {
         };
         let own = self.motions.adjust(self.matcher, (node, slot), style, own).style;
         let content = own.content.clone()?;
-        self.count(&own);
+        self.count(node, &own);
+        if content.iter().any(|p| {
+            !matches!(
+                p,
+                ContentPart::Text(_) | ContentPart::Attribute(_) | ContentPart::Image(_)
+            )
+        }) {
+            self.restless.push(node);
+        }
         let element = self.document.element(node)?;
         let (text, image) = self.generated_text(element, &content);
         let mut children = Vec::new();
@@ -425,7 +468,10 @@ impl Builder<'_, '_> {
             return Vec::new();
         };
         self.matcher.open(node);
-        let result = self.opened(node, element, parent);
+        let result = match self.kept_branch(node, parent) {
+            Some(kept) => vec![kept],
+            None => self.opened(node, element, parent),
+        };
         self.matcher.close();
         result
     }
@@ -438,7 +484,44 @@ impl Builder<'_, '_> {
         Some(self.add(frame))
     }
 
+    fn kept_branch(&mut self, node: NodeId, parent: &Rc<Style>) -> Option<FrameId> {
+        let past = self.past.as_mut().filter(|p| p.is_calm(node))?;
+        if !self.matcher.is_settled(node, parent) {
+            return None;
+        }
+        let kept = past.move_into(node, &mut self.frames, &self.blank)?;
+        self.kept.insert(node);
+        Some(kept)
+    }
+
+    fn forget_unseen(&mut self) {
+        let mut unseen = Vec::new();
+        for node in &self.rebuilt {
+            let children = self.document.flat_children(*node).into_iter();
+            unseen.extend(children.filter(|c| !self.is_seen(*c)));
+        }
+        unseen.retain(|n| !self.document.flat_ancestors(*n).any(|a| self.document.is(a, "svg")));
+        unseen.into_iter().for_each(|n| self.forget(n));
+    }
+
+    fn is_seen(&self, node: NodeId) -> bool {
+        self.rebuilt.contains(&node) || self.kept.contains(&node)
+    }
+
+    fn forget(&mut self, top: NodeId) {
+        let mut stack = vec![top];
+        while let Some(node) = stack.pop() {
+            if node == top || !self.is_seen(node) {
+                self.looks.styles.remove(&node);
+                self.looks.clones.remove(&node);
+                stack.extend(self.document.flat_children(node));
+            }
+        }
+    }
+
     fn opened(&mut self, node: NodeId, element: &Element, parent: &Rc<Style>) -> Vec<FrameId> {
+        self.rebuilt.insert(node);
+        let start = self.frames.len() as u32;
         let style = self.matcher.style(node, parent);
         if style.display == Display::None || self.depth > MAX_DEPTH {
             self.looks.styles.insert(node, style);
@@ -450,8 +533,16 @@ impl Builder<'_, '_> {
         let is_container = self.matcher.enter_container(node, &style);
         let backdrop = element.is_modal().then(|| self.backdrop(node, &style)).flatten();
         let mut result = self.styled(node, element, style, &heir);
-        if let Some(backdrop) = backdrop {
-            result.insert(0, backdrop);
+        match (backdrop, result.as_slice()) {
+            (Some(backdrop), _) => result.insert(0, backdrop),
+            (None, [only]) => {
+                let end = self.frames.len() as u32 - 1;
+                let frame = self.frame_mut(*only);
+                if frame.node == Some(node) && !frame.anonymous {
+                    frame.reach = Some((only.0 - start, end - only.0));
+                }
+            }
+            _ => {}
         }
         if is_container {
             self.matcher.leave_container();
@@ -463,7 +554,10 @@ impl Builder<'_, '_> {
     }
 
     fn styled(&mut self, node: NodeId, element: &Element, mut style: Rc<Style>, heir: &Rc<Style>) -> Vec<FrameId> {
-        self.count(&style);
+        self.count(node, &style);
+        if is_restless(self.document, node, element) {
+            self.restless.push(node);
+        }
         match element.tag.as_str() {
             "ol" | "ul" | "menu" => {
                 let start = element
@@ -487,6 +581,10 @@ impl Builder<'_, '_> {
         }
         if let Some(replaced) = self.replaced(node, element) {
             if matches!(replaced.source, Source::Svg(_)) {
+                let inside: Vec<NodeId> = self.document.child_elements(node).collect();
+                if self.past.is_some() {
+                    inside.into_iter().for_each(|n| self.forget(n));
+                }
                 let mut dresser = Dresser {
                     document: self.document,
                     matcher: self.matcher,

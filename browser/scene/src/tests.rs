@@ -321,3 +321,46 @@ fn a_scaled_scene_keeps_neighbours_together() {
     );
     assert_eq!(scene.scaled(Scale(1.0)), scene);
 }
+
+#[test]
+fn a_fixed_rounded_window_is_cut_the_same_in_every_band() {
+    const SIZE: u32 = 400;
+    let faces = Typefaces::parse(SANS, BOLD, MONO).unwrap();
+    let window = Rect::new(20, 30, 360, 340);
+    let scene = Scene {
+        width: SIZE,
+        height: SIZE,
+        background: Color::WHITE,
+        items: vec![
+            Item::PushLayer(Layer::Fixed),
+            Item::PushClip(window, Radii::all(40)),
+            solid(Rect::sized(SIZE, SIZE), RED),
+            Item::Pop,
+            Item::Pop,
+        ],
+    };
+    let painter = Painter {
+        faces: &faces,
+        pictures: &BTreeMap::new(),
+        offsets: &BTreeMap::new(),
+        sketches: &BTreeMap::new(),
+    };
+    let paint = |areas: &[Rect]| {
+        let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
+        let mut target = ImageMut::new(&mut pixels, SIZE, SIZE, SIZE as usize).unwrap();
+        for area in areas {
+            target.set_clip(*area);
+            let view = View {
+                area: Rect::sized(SIZE, SIZE),
+                scroll: 0,
+            };
+            painter.paint(&mut target, &scene, view);
+        }
+        pixels
+    };
+    let shared = paint(&[Rect::sized(SIZE, SIZE)]);
+    let lines: vec::Vec<_> = (0..SIZE as i32).map(|y| Rect::new(0, y, SIZE, 1)).collect();
+    assert!(shared == paint(&lines));
+    let at = |x: usize, y: usize| shared[y * SIZE as usize + x];
+    assert_eq!((at(20, 30), at(200, 200)), (Color::WHITE.0, RED.0));
+}

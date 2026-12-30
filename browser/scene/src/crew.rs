@@ -1,4 +1,4 @@
-#[cfg(feature = "threads")]
+#[cfg(any(feature = "threads", test))]
 mod shared {
     extern crate std;
 
@@ -47,7 +47,7 @@ mod shared {
     }
 }
 
-#[cfg(not(feature = "threads"))]
+#[cfg(not(any(feature = "threads", test)))]
 mod shared {
     use alloc::vec::Vec;
     use core::cell::RefCell;
