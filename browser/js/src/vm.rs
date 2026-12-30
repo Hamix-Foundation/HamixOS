@@ -3089,7 +3089,11 @@ impl<H: Host> Vm<H> {
                     let this = frame.map(|f| f.this.clone()).unwrap_or_default();
                     let parent = frame.and_then(|f| f.home).and_then(|h| self.heap.get(h).proto);
                     if let Some(value) = value {
-                        self.set(host, &this, key, value.clone())?;
+                        if let Some(parent) = parent
+                            && !self.set_for(host, parent, key, value.clone(), &this)?
+                        {
+                            return Err(self.fault(Fault::Type, "Cannot assign through super"));
+                        }
                         self.stack.push(value);
                         continue;
                     }

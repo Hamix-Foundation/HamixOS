@@ -964,3 +964,14 @@ fn builtins_pass_the_checks_that_polyfills_make() {
         r#"2,true,{"a":9007199254740993},"\udead",true,true,true,,3e+1,Infinity"#
     );
 }
+
+#[test]
+fn assigning_through_super_calls_the_parent_setter() {
+    assert_eq!(
+        run(r#"class N { set d(v) { this.got = v } }
+               class C extends N { set d(v) { super.d = v + 1; super.plain = v } }
+               const c = new C(); c.d = 1;
+               [c.got, c.plain, Object.keys(c).join()].join()"#),
+        "2,1,got,plain"
+    );
+}
