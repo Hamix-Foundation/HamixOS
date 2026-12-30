@@ -190,10 +190,8 @@ fn answer(input: &mut Input, without_body: bool) -> Result<Answer, Problem> {
     body = match packed.as_deref() {
         _ if body.is_empty() => body,
         None | Some("identity" | "") => body,
-        Some("gzip" | "x-gzip") => unpack(hxweb_inflate::gzip(&body, MAX_BODY))?,
-        Some("deflate") => {
-            unpack(hxweb_inflate::zlib(&body, MAX_BODY).or_else(|_| hxweb_inflate::inflate(&body, MAX_BODY)))?
-        }
+        Some("gzip" | "x-gzip") => unpack(hxinflate::gzip(&body, MAX_BODY))?,
+        Some("deflate") => unpack(hxinflate::zlib(&body, MAX_BODY).or_else(|_| hxinflate::inflate(&body, MAX_BODY)))?,
         Some("br") => hxweb_brotli::decompress(&body, MAX_BODY).map_err(|e| match e {
             hxweb_brotli::BrotliError::TooLarge => (Failure::TooLarge, "the answer is too large".into()),
             _ => malformed("a damaged compressed answer"),
@@ -203,9 +201,9 @@ fn answer(input: &mut Input, without_body: bool) -> Result<Answer, Problem> {
     Ok(Answer { head, body, reusable })
 }
 
-fn unpack(outcome: Result<Vec<u8>, hxweb_inflate::InflateError>) -> Result<Vec<u8>, Problem> {
+fn unpack(outcome: Result<Vec<u8>, hxinflate::InflateError>) -> Result<Vec<u8>, Problem> {
     outcome.map_err(|e| match e {
-        hxweb_inflate::InflateError::TooLarge => (Failure::TooLarge, "the answer is too large".into()),
+        hxinflate::InflateError::TooLarge => (Failure::TooLarge, "the answer is too large".into()),
         _ => malformed("a damaged compressed answer"),
     })
 }

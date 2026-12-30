@@ -1,7 +1,8 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
-use hxhid::{Keyboard, Layout, Pointer};
+use hxhid::{Contacts, Gesture, Keyboard, Layout, Pointer, Touches, Touchpad};
 
 use crate::request::{GET_DESCRIPTOR, Request, UsbError};
 
@@ -20,6 +21,8 @@ const TRANSFER_INTERRUPT: u8 = 3;
 
 const SET_IDLE: u8 = 0x0a;
 const SET_PROTOCOL: u8 = 0x0b;
+const SET_REPORT: u8 = 0x09;
+const FEATURE_REPORT: u16 = 3 << 8;
 const CLASS_TO_INTERFACE: u8 = 0x21;
 const INTERFACE_TO_HOST: u8 = 0x81;
 const BOOT_PROTOCOL: u16 = 0;
@@ -85,6 +88,8 @@ pub trait Feed {
     fn detach(&self, id: u32);
     fn key(&self, id: u32, code: u16, pressed: bool);
     fn pointer(&self, id: u32, pointer: &Pointer);
+    fn gesture(&self, id: u32, gesture: &Gesture);
+    fn now_ms(&self) -> u64;
 }
 
 pub trait Host {
@@ -95,8 +100,40 @@ pub trait Host {
     fn say(&self, text: fmt::Arguments);
 }
 
+struct Pad {
+    touchpad: Touchpad,
+    contacts: Contacts,
+    awaited: usize,
+}
+
+impl Pad {
+    fn new(range: (i32, i32)) -> Self {
+        Self {
+            touchpad: Touchpad::new(range),
+            contacts: Contacts::default(),
+            awaited: 0,
+        }
+    }
+
+    fn take(&mut self, touches: Touches, now: u64) -> Vec<Gesture> {
+        if touches.count > 0 || self.awaited == 0 {
+            self.contacts.fingers.clear();
+            self.awaited = touches.count;
+        }
+        self.awaited = self.awaited.saturating_sub(touches.reported);
+        self.contacts.fingers.extend(touches.fingers);
+        self.contacts.fingers.truncate(hxhid::MAX_CONTACTS);
+        self.contacts.buttons = touches.buttons;
+        match self.awaited {
+            0 => self.touchpad.update(&self.contacts, now),
+            _ => Vec::new(),
+        }
+    }
+}
+
 pub struct Reader {
     layout: Layout,
+    pad: Option<Box<Pad>>,
     keyboard: Keyboard,
     feed_id: Option<u32>,
     last: Pointer,
@@ -122,6 +159,10 @@ impl Reader {
         if let Some(pointer) = report.pointer {
             self.pointer(feed, id, pointer);
         }
+        if let (Some(touches), Some(pad)) = (report.touches, &mut self.pad) {
+            let gestures = pad.take(touches, feed.now_ms());
+            gestures.iter().for_each(|gesture| feed.gesture(id, gesture));
+        }
     }
 
     fn pointer(&mut self, feed: &impl Feed, id: u32, p: Pointer) {
@@ -138,6 +179,9 @@ impl Reader {
     }
 
     pub fn kind(&self) -> &'static str {
+        if self.pad.is_some() {
+            return "touchpad";
+        }
         match (
             self.layout.has_keys(),
             self.layout.has_pointer(),
@@ -167,8 +211,29 @@ fn interface_request(
         value,
         index: interface.number.into(),
         length,
+        payload: 0,
     };
     host.request(device, request)
+}
+
+fn wake_touchpad(host: &mut impl Host, device: u8, interface: &Interface, layout: &Layout) {
+    let Some(mode) = layout.input_mode() else {
+        return;
+    };
+    let request = Request {
+        kind: CLASS_TO_INTERFACE,
+        request: SET_REPORT,
+        value: FEATURE_REPORT | u16::from(mode.report_id),
+        index: interface.number.into(),
+        length: mode.length(),
+        payload: mode.payload(),
+    };
+    if let Err(e) = host.request(device, request) {
+        host.say(format_args!(
+            "interface {}: the touchpad stays a mouse ({e:?})",
+            interface.number
+        ));
+    }
 }
 
 fn report_layout(host: &mut impl Host, device: u8, interface: &Interface) -> Result<Layout, UsbError> {
@@ -212,7 +277,12 @@ pub fn open(host: &mut impl Host, device: u8, interface: &Interface) -> Result<R
     let _ = interface_request(host, device, (CLASS_TO_INTERFACE, SET_IDLE, 0), interface);
     let layout = report_layout(host, device, interface)?;
     let feed_id = host.feed().attach(layout.has_keys())?;
+    let pad = layout.touch_range().map(|range| Box::new(Pad::new(range)));
+    if pad.is_some() {
+        wake_touchpad(host, device, interface, &layout);
+    }
     Ok(Reader {
+        pad,
         layout,
         keyboard: Keyboard::default(),
         feed_id,

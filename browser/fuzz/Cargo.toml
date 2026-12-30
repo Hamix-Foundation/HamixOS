@@ -8,8 +8,8 @@ publish = false
 [dev-dependencies]
 hxweb-brotli = { path = "../brotli" }
 hxdraw = { path = "../../userland/draw" }
-hxweb-image = { path = "../image" }
-hxweb-inflate = { path = "../inflate" }
+hximage = { path = "../../userland/image" }
+hxinflate = { path = "../../userland/inflate" }
 hxweb-js = { path = "../js" }
 hxweb-tls = { path = "../tls" }
 hxweb = { path = "../engine" }

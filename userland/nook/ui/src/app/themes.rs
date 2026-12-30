@@ -1,13 +1,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hxdraw::Color;
+use hxdraw::{Color, ImageMut};
+use hximage::Bitmap;
 
-use super::files::{THEMES, config_value, list_dir, read_file, setting};
+use super::files::{THEMES, config_value, list_dir, read_bytes, read_file, setting};
 use crate::icons;
 use crate::theme::Theme;
 use crate::value;
-use crate::wallpaper::Wallpaper;
+use crate::wallpaper::{WALLPAPERS, Wallpaper, cover};
 use crate::{DEFAULT_THEME, DEFAULT_THEME_NAME};
 
 const THEME_FILE: &str = "nook.css";
@@ -95,10 +96,31 @@ pub fn theme_preview(id: &str) -> Option<String> {
 }
 
 pub fn chosen_wallpaper() -> Wallpaper {
-    config_value("wallpaper")
-        .or_else(|| theme_info(&theme_name()).wallpaper)
-        .and_then(|w| Wallpaper::named(&w))
-        .unwrap_or_default()
+    let own = config_value("wallpaper").and_then(|name| Wallpaper::named(&name));
+    let of_theme = || {
+        theme_info(&theme_name())
+            .wallpaper
+            .and_then(|name| Wallpaper::named(&name))
+    };
+    own.or_else(of_theme).unwrap_or(WALLPAPERS[0])
+}
+
+pub fn wallpaper_pixels(wallpaper: Wallpaper, width: u32, height: u32) -> Vec<u32> {
+    let mut pixels = alloc::vec![Color::BLACK.0; width as usize * height as usize];
+    let picture = read_bytes(&wallpaper.path()).and_then(|bytes| hximage::decode(&bytes).ok());
+    let image = ImageMut::new(&mut pixels, width, height, width as usize);
+    let is_shown = match (picture, image) {
+        (Some(picture), Ok(mut image)) => cover(&mut image, &picture).is_ok(),
+        _ => false,
+    };
+    if !is_shown {
+        hxrt::println!("nook-ui: cannot show the wallpaper {}", wallpaper.id);
+    }
+    pixels
+}
+
+pub fn wallpaper_preview(wallpaper: Wallpaper) -> Option<Bitmap> {
+    hximage::decode(&read_bytes(&wallpaper.preview_path())?).ok()
 }
 
 fn add_icon_overrides(theme: &mut Theme, directory: &str) {

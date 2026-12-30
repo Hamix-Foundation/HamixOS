@@ -4,7 +4,8 @@ use alloc::string::String;
 use hxdisplay::{Connection, Window, WindowError};
 use hxdraw::Rect;
 use hxproto::window::{
-    BUTTONS, ENTER, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_PANEL, LEAVE, MOTION, RELATIVE, WHEEL,
+    BUTTONS, CLOSE_ASKED, ENTER, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_PANEL, LEAVE, MOTION, PLAIN_PERCENT,
+    RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED, SCROLL_UNIT, WHEEL,
 };
 use hxrt::println;
 use nook_ui::app::{AppWindow, Frame, Published};
@@ -133,6 +134,7 @@ pub struct Toplevel<'c> {
     frame: Option<Framed<'c>>,
     decoration: Option<u32>,
     configured_size: (i32, i32),
+    fills_screen: bool,
 }
 
 pub struct Popup<'c> {
@@ -218,7 +220,11 @@ fn inside_work_area(connection: &Connection, target: Rect) -> Rect {
 fn fit_content(connection: &Connection, framed: &mut Framed, width: u32, height: u32) -> bool {
     let window = &mut framed.window;
     let area = window.frame_of(framed.view);
-    if window.is_maximized() || window.is_dragging() || (area.width, area.height) == (width, height) {
+    if window.is_maximized()
+        || window.is_fullscreen()
+        || window.is_dragging()
+        || (area.width, area.height) == (width, height)
+    {
         return false;
     }
     let outer = window.outer();
@@ -347,6 +353,11 @@ impl<'c> Client<'c> {
             None => match open_frame(ctx.connection, &toplevel.title, width, height) {
                 Ok(mut framed) => {
                     framed.window.identify(&toplevel.app);
+                    if toplevel.fills_screen
+                        && let Err(e) = framed.window.set_fullscreen(true)
+                    {
+                        println!("hxwayland: cannot fill the screen: {e:?}");
+                    }
                     toplevel.frame = Some(framed);
                     true
                 }
@@ -452,6 +463,7 @@ impl<'c> Client<'c> {
         let Kind::Toplevel(toplevel) = &mut shell.kind else {
             return;
         };
+        let screen = ctx.connection.screen().unwrap_or_default();
         let (size, focused, maximized) = match &mut toplevel.frame {
             Some(framed) => {
                 let area = framed.window.frame_of(framed.view);
@@ -461,12 +473,18 @@ impl<'c> Client<'c> {
                     framed.window.is_maximized(),
                 )
             }
+            None if toplevel.fills_screen => ((screen.width as i32, screen.height as i32), true, false),
             None => ((0, 0), true, false),
         };
-        let mut states = [0u8; 8];
+        let fills_screen = match &toplevel.frame {
+            Some(framed) => framed.window.is_fullscreen(),
+            None => toplevel.fills_screen,
+        };
+        let mut states = [0u8; 12];
         let mut count = 0;
         for (on, state) in [
             (maximized, TOPLEVEL_STATE_MAXIMIZED),
+            (fills_screen, TOPLEVEL_STATE_FULLSCREEN),
             (focused, TOPLEVEL_STATE_ACTIVATED),
         ] {
             if on {
@@ -670,6 +688,7 @@ impl<'c> Client<'c> {
                     frame: None,
                     decoration: None,
                     configured_size: (0, 0),
+                    fills_screen: false,
                 });
                 self.configure_toplevel(ctx, surface);
             }
@@ -765,8 +784,10 @@ impl<'c> Client<'c> {
                 let edges = args.uint()?;
                 self.begin_frame_drag(ctx, surface, Some(edges));
             }
-            9 | 11 => self.set_maximized(ctx, surface, true),
-            10 | 12 => self.set_maximized(ctx, surface, false),
+            9 => self.set_maximized(ctx, surface, true),
+            10 => self.set_maximized(ctx, surface, false),
+            11 => self.set_fullscreen(ctx, surface, true),
+            12 => self.set_fullscreen(ctx, surface, false),
             13 => {
                 if let Some(f) = self.toplevel_of(surface).and_then(|t| t.frame.as_mut()) {
                     f.window.minimize();
@@ -784,6 +805,21 @@ impl<'c> Client<'c> {
         };
         let changed = match t.frame.as_mut() {
             Some(f) if f.window.is_maximized() != wanted => f.window.toggle_maximize().is_some(),
+            _ => false,
+        };
+        if changed {
+            self.repaint(surface);
+        }
+        self.configure_toplevel(ctx, surface);
+    }
+
+    fn set_fullscreen(&mut self, ctx: &mut Context<'c>, surface: u32, wanted: bool) {
+        let Some(t) = self.toplevel_of(surface) else {
+            return;
+        };
+        t.fills_screen = wanted;
+        let changed = match t.frame.as_mut() {
+            Some(f) if f.window.is_fullscreen() != wanted => f.window.set_fullscreen(wanted).is_ok(),
             _ => false,
         };
         if changed {
@@ -985,11 +1021,14 @@ impl<'c> Client<'c> {
 
     fn toplevel_event(&mut self, ctx: &mut Context<'c>, surface: u32, event: &Event) {
         let response = match event.kind {
-            ENTER | MOTION | BUTTONS | WHEEL | LEAVE => self.toplevel_pointer(ctx, surface, event),
+            ENTER | MOTION | BUTTONS | WHEEL | SCROLL | LEAVE => self.toplevel_pointer(ctx, surface, event),
             KEY => {
                 let windowing = self.modifiers.logo();
                 if !windowing || input::is_modifier(event.code) {
                     self.key(ctx, event);
+                }
+                if event.code == input::FULL_SCREEN_KEY {
+                    return;
                 }
                 self.toplevel_of(surface)
                     .and_then(|t| t.frame.as_mut())
@@ -1003,6 +1042,7 @@ impl<'c> Client<'c> {
                 self.configure_toplevel(ctx, surface);
                 response
             }
+            CLOSE_ASKED => Some(Response::Close),
             _ => None,
         };
         let resized = matches!(response, Some(Response::Resized(..)));
@@ -1057,7 +1097,7 @@ impl<'c> Client<'c> {
 
     fn popup_event(&mut self, ctx: &mut Context<'c>, surface: u32, event: &Event) {
         match event.kind {
-            ENTER | MOTION | BUTTONS | WHEEL => {
+            ENTER | MOTION | BUTTONS | WHEEL | SCROLL => {
                 self.pointer.at = (event.x, event.y);
                 if self.pointer.on != Some(surface) {
                     self.pointer_enter(ctx, surface, (event.x, event.y));
@@ -1144,19 +1184,56 @@ impl<'c> Client<'c> {
                 }
             }
             WHEEL => {
-                let lines = event.value as i32;
+                let lines = event.value as i32 * event.wheel_percent();
                 for p in self.pointers.clone() {
+                    self.axis_source(p, AXIS_SOURCE_WHEEL);
                     drop(
                         self.output
                             .message(p, POINTER_AXIS)
                             .uint(time)
                             .uint(AXIS_VERTICAL)
-                            .fixed(-(lines as f32) * input::WHEEL_STEP),
+                            .fixed(-(lines as f32) * input::WHEEL_STEP / PLAIN_PERCENT as f32),
                     );
                     self.pointer_frame(p);
                 }
             }
+            SCROLL => self.finger_scroll(event, time),
             _ => {}
+        }
+    }
+
+    fn axis_source(&mut self, pointer: u32, source: u32) {
+        if self.version(pointer) >= POINTER_FRAME_SINCE {
+            drop(self.output.message(pointer, POINTER_AXIS_SOURCE).uint(source));
+        }
+    }
+
+    fn finger_scroll(&mut self, event: &Event, time: u32) {
+        let (dx, dy) = event.scroll();
+        let axes = [(AXIS_VERTICAL, dy), (AXIS_HORIZONTAL, dx)];
+        let phase = event.scroll_phase();
+        for p in self.pointers.clone() {
+            let can_stop = self.version(p) >= POINTER_FRAME_SINCE;
+            let is_ending = phase == SCROLL_RELEASED && can_stop;
+            if !is_ending && phase != SCROLL_MOVED {
+                continue;
+            }
+            self.axis_source(p, AXIS_SOURCE_FINGER);
+            for (axis, moved) in axes {
+                if is_ending {
+                    drop(self.output.message(p, POINTER_AXIS_STOP).uint(time).uint(axis));
+                } else if moved != 0 {
+                    let distance = moved as f32 / SCROLL_UNIT as f32;
+                    drop(
+                        self.output
+                            .message(p, POINTER_AXIS)
+                            .uint(time)
+                            .uint(axis)
+                            .fixed(distance),
+                    );
+                }
+            }
+            self.pointer_frame(p);
         }
     }
 

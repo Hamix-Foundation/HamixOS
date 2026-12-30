@@ -1,7 +1,10 @@
 use alloc::vec::Vec;
 
 use hxdraw::{ImageMut, Rect};
-use hxproto::window::{self, ANYONE, APP_MAX, Area, CLIP_CHUNK, Event, Keyboard, Point, Size, TITLE_MAX, Toplevel};
+use hxproto::window::{
+    self, ANYONE, APP_MAX, Area, CLIP_CHUNK, Desktops, Effects, Event, Keyboard, Point, Pointing, Size, TITLE_MAX,
+    Toplevel,
+};
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::space::{self, PAGE_SIZE};
@@ -133,6 +136,34 @@ impl Connection {
         Ok(self.client.choose_layout(layout)?)
     }
 
+    pub fn set_effects(&self, effects: Effects) -> Result<(), WindowError> {
+        Ok(self.client.set_effects(effects)?)
+    }
+
+    pub fn set_pointing(&self, pointing: Pointing) -> Result<(), WindowError> {
+        Ok(self.client.set_pointing(pointing)?)
+    }
+
+    pub fn desktops(&self) -> Result<Desktops, WindowError> {
+        Ok(self.client.desktops()?)
+    }
+
+    pub fn show_desktops(&self) -> Result<(), WindowError> {
+        Ok(self.client.show_desktops()?)
+    }
+
+    pub fn candidates(&self) -> Result<Vec<u32>, WindowError> {
+        let mut listed = Vec::new();
+        while let Some(surface) = self.client.candidate(listed.len() as u32)? {
+            listed.push(surface);
+        }
+        Ok(listed)
+    }
+
+    pub fn choose_desktop(&self, desktop: u8) -> Result<(), WindowError> {
+        Ok(self.client.choose_desktop(desktop)?)
+    }
+
     pub fn waker(&self) -> Result<Notification, WindowError> {
         self.signal.mint(EVENTS_BADGE).map_err(|_| WindowError::NoMemory)
     }
@@ -230,6 +261,14 @@ impl Window<'_> {
 
     pub fn minimize(&self) -> Result<(), WindowError> {
         Ok(self.connection.client.minimize(self.id)?)
+    }
+
+    pub fn succeed(&self, old: &Self) -> Result<(), WindowError> {
+        Ok(self.connection.client.replace(old.id, self.id)?)
+    }
+
+    pub fn fill_screen(&self, is_filling: bool) -> Result<(), WindowError> {
+        Ok(self.connection.client.fill_screen(self.id, is_filling)?)
     }
 
     pub fn manage(&self) -> Result<(), WindowError> {

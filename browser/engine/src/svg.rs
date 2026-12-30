@@ -939,7 +939,7 @@ pub fn render(
     (width, height): (u32, u32),
     (styles, clones): (&Styles, &Clones),
     fonts: &Fonts,
-) -> Option<hxweb_image::Bitmap> {
+) -> Option<hximage::Bitmap> {
     if !is_drawable(width, height) {
         return None;
     }
@@ -972,5 +972,5 @@ pub fn render(
     for child in document.child_elements(root) {
         renderer.node(child, 1.0, matrix, 0);
     }
-    Some(hxweb_image::Bitmap { width, height, pixels })
+    Some(hximage::Bitmap { width, height, pixels })
 }

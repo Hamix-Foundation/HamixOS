@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
-use hxhid::Pointer;
+use hxhid::{Gesture, Pointer};
 use hxusbhost::ehci::Ehci;
 use hxusbhost::hid::Feed;
 use hxusbhost::request::UsbError;
@@ -456,6 +456,14 @@ impl Feed for Fake {
 
     fn pointer(&self, _: u32, p: &Pointer) {
         self.world.borrow_mut().motions.push((p.x, p.y, p.buttons));
+    }
+
+    fn gesture(&self, _: u32, g: &Gesture) {
+        self.world.borrow_mut().motions.push((g.x, g.y, g.buttons));
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.now.get() / 1_000_000
     }
 }
 

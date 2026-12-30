@@ -65,7 +65,6 @@ impl<'c> Menu<'c> {
         ui.add(ROOT, Spec::new("box").class("separator"));
         let leave = ui.add(ROOT, Spec::button("Leave session").icon(&icons::LEAVE));
         window.set_layer(LAYER_PANEL)?;
-        window.set_appears(true);
         Ok(Self {
             window,
             search,

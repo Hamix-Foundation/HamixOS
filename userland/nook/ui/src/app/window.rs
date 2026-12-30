@@ -7,19 +7,20 @@ use hxdisplay::{Connection, Window, WindowError};
 use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, LayoutNumber};
 use hxproto::window::{
-    BUTTONS, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event, FOCUS_IN,
-    FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LEAVE, MOTION, WHEEL,
+    BUTTONS, CLOSE_ASKED, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event,
+    FOCUS_IN, FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, SCROLL, WHEEL,
 };
 
+use super::effects::{is_lively, snaps_windows};
 use super::filedialog::{FileChoice, FileDialog, FileMode};
 use super::files::load_fonts;
-use super::menu::{Choice, Menu, MenuItem, PopupMenu};
+use super::menu::{Anchor, Choice, Menu, MenuItem, PopupMenu};
 use super::themes::{Look, current_look, load_theme};
 use super::timer::Timer;
 use crate::cursor::Cursor;
 use crate::icons::{self, Icon};
-use crate::motion::ease_out;
-use crate::ui::{NodeId, ROOT, Response, Spec, Ui};
+use crate::snap::{Zone, attracted};
+use crate::ui::{NodeId, ROOT, Response, ScrollStep, Spec, Ui, Wheel};
 
 const LEFT_BUTTON: u32 = 1;
 const RIGHT_BUTTON: u32 = 2;
@@ -28,10 +29,16 @@ const TOOLTIP_DELAY_NS: u64 = 600_000_000;
 const TOOLTIP_OFFSET: i32 = 18;
 const TOOLTIP_WIDTH: u32 = 320;
 const FRAME_NS: u64 = 16_000_000;
-const APPEAR_NS: u64 = 140_000_000;
-const APPEAR_RISE: u32 = 8;
-const FULL_WEIGHT: u32 = 256;
-const OPAQUE: u32 = 255;
+const PULL_FREE: i32 = 8;
+const LEAST_PAUSE_NS: u64 = 2_000_000;
+const WHEEL_STEP: i32 = 40;
+const PRESSED: u32 = 1;
+const LETTER_F_KEY: u16 = 33;
+const FULL_SCREEN_KEY: u16 = 87;
+const MINIMIZE: u32 = u32::MAX;
+const MAXIMIZE: u32 = u32::MAX - 1;
+const FULL_SCREEN: u32 = u32::MAX - 2;
+const CLOSE: u32 = u32::MAX - 3;
 const RESIZE_BAND: i32 = 6;
 const MENU_INDEX: usize = 2;
 const MIN_WIDTH: u32 = 160;
@@ -51,10 +58,6 @@ pub enum Published {
     Unchanged,
 }
 
-fn publish_to(window: &mut Window, pixels: &[u32], width: u32) -> Result<Published, WindowError> {
-    publish_rows(window, pixels, width, 0..u32::MAX)
-}
-
 fn publish_rows(window: &mut Window, pixels: &[u32], width: u32, rows: Range<u32>) -> Result<Published, WindowError> {
     let changed = {
         let mut front = window.pixels()?;
@@ -63,22 +66,6 @@ fn publish_rows(window: &mut Window, pixels: &[u32], width: u32, rows: Range<u32
     match changed {
         Some(area) => window.commit(area).map(|()| Published::Committed),
         None => Ok(Published::Unchanged),
-    }
-}
-
-fn veil(source: &[u32], front: &mut ImageMut, width: usize, weight: u32) {
-    let drop = (APPEAR_RISE * (FULL_WEIGHT - weight) / FULL_WEIGHT) as usize;
-    let alpha = weight * OPAQUE / FULL_WEIGHT;
-    let rows = source.len() / width.max(1);
-    for y in 0..drop.min(rows) {
-        front.row_mut(y as u32).fill(Color::TRANSPARENT.0);
-    }
-    for (row, y) in source.chunks_exact(width.max(1)).zip(drop..rows) {
-        let target = front.row_mut(y as u32);
-        target
-            .iter_mut()
-            .zip(row)
-            .for_each(|(t, &p)| *t = Color(p).fade(alpha).0);
     }
 }
 
@@ -237,14 +224,16 @@ pub struct AppWindow<'c> {
     resize: Option<Resize>,
     resizable: bool,
     restore: Option<Rect>,
+    loose: Option<Rect>,
+    zone: Option<Zone>,
+    snaps: bool,
     before_fullscreen: Option<Rect>,
     keys: Keymap,
     look: Look,
     back: Vec<u32>,
     base: Vec<u32>,
     underlay: Option<Vec<u32>>,
-    appears: bool,
-    appeared: Option<u64>,
+    frame_began: u64,
     animated: bool,
     app: Option<String>,
     layer: u8,
@@ -345,12 +334,11 @@ impl<'c> AppWindow<'c> {
 
     pub fn set_animated(&mut self, animated: bool) {
         self.animated = animated;
-        self.appears &= animated;
-        self.ui.set_animated(animated);
+        self.ui.set_animated(animated && is_lively());
     }
 
-    pub const fn set_appears(&mut self, appears: bool) {
-        self.appears = appears;
+    pub const fn is_lively(&self) -> bool {
+        self.ui.is_lively()
     }
 
     pub(super) fn make_transient(&mut self) {
@@ -397,7 +385,6 @@ impl<'c> AppWindow<'c> {
             look,
             resizable,
         } = placed;
-        let titled = titlebar.is_some();
         let window = connection.create(area.width, area.height)?;
         window.place(area.x, area.y)?;
         let inner = (
@@ -418,14 +405,16 @@ impl<'c> AppWindow<'c> {
             resize: None,
             resizable,
             restore: None,
+            loose: None,
+            zone: None,
+            snaps: snaps_windows(),
             before_fullscreen: None,
             keys: Keymap::default(),
             look,
             back: Vec::new(),
             base: Vec::new(),
             underlay: None,
-            appears: titled,
-            appeared: None,
+            frame_began: 0,
             animated: true,
             app: None,
             layer: LAYER_NORMAL,
@@ -510,14 +499,12 @@ impl<'c> AppWindow<'c> {
 
     pub fn reshape(&mut self, area: Rect) -> Result<(), WindowError> {
         let margin = self.margin();
-        let mut replaced = match self.window.size() == (area.width, area.height) {
+        let replaced = match self.window.size() == (area.width, area.height) {
             true => None,
             false => {
                 let fresh = self.connection.create(area.width, area.height)?;
-                fresh.layer(self.layer)?;
                 self.back.clear();
                 self.base.clear();
-                self.cursor = Cursor::Default;
                 Some(core::mem::replace(&mut self.window, fresh))
             }
         };
@@ -530,19 +517,13 @@ impl<'c> AppWindow<'c> {
             area.height.saturating_sub(2 * margin),
         );
         self.ui.mark_dirty();
-        if replaced.is_some() && self.visible {
+        let Some(old) = replaced else {
+            return Ok(());
+        };
+        if self.visible {
             self.redraw()?;
-            self.window.show(true)?;
         }
-        if replaced.take().is_some()
-            && let Some(text) = &self.listed
-        {
-            self.window.set_title(text)?;
-            if let Some(app) = &self.app {
-                self.window.identify(app)?;
-            }
-        }
-        Ok(())
+        self.window.succeed(&old)
     }
 
     pub fn set_layer(&mut self, layer: u8) -> Result<(), WindowError> {
@@ -613,7 +594,7 @@ impl<'c> AppWindow<'c> {
         }
     }
 
-    fn open_popup(&mut self, x: i32, y: i32, items: &[MenuItem], source: Option<NodeId>) -> Result<(), WindowError> {
+    fn open_popup(&mut self, anchor: Anchor, items: &[MenuItem], source: Option<NodeId>) -> Result<(), WindowError> {
         self.hide_tooltip();
         let popup = match &mut self.popup {
             Some(p) => p,
@@ -623,18 +604,23 @@ impl<'c> AppWindow<'c> {
             let size = self.connection.screen().unwrap_or_default();
             Rect::new(0, 0, size.width, size.height)
         };
-        popup.show(x, y, bounds, items)?;
+        popup.show(anchor, bounds, items)?;
         self.popup_source = source;
         Ok(())
     }
 
     pub fn context_menu(&mut self, x: i32, y: i32, items: &[MenuItem]) -> Result<(), WindowError> {
-        self.open_popup(self.at.0 + x, self.at.1 + y, items, None)
+        self.open_popup(Anchor::Point(self.at.0 + x, self.at.1 + y), items, None)
     }
 
     pub fn popup_below(&mut self, node: NodeId, items: &[MenuItem]) -> Result<(), WindowError> {
         let frame = self.on_screen(self.ui.frame(node));
-        self.open_popup(frame.x, frame.y + frame.height as i32, items, None)
+        let middle = self.at.0 + self.window.size().0 as i32 / 2;
+        let anchor = match frame.x + frame.width as i32 / 2 > middle {
+            true => Anchor::BelowRight(frame),
+            false => Anchor::Below(frame),
+        };
+        self.open_popup(anchor, items, None)
     }
 
     fn open_main_menu(&mut self) {
@@ -642,9 +628,10 @@ impl<'c> AppWindow<'c> {
             return;
         };
         let button = main.button;
-        let items: Vec<MenuItem> = main.menus.iter().cloned().map(MenuItem::Submenu).collect();
+        let mut items: Vec<MenuItem> = main.menus.iter().cloned().map(MenuItem::Submenu).collect();
+        items.extend([MenuItem::Separator, self.fullscreen_item()]);
         let frame = self.on_screen(self.ui.frame(button));
-        match self.open_popup(frame.x, frame.y + frame.height as i32, &items, Some(button)) {
+        match self.open_popup(Anchor::Below(frame), &items, Some(button)) {
             Ok(()) => {
                 self.ui.set_checked(button, true);
                 hxrt::println!("nook-ui: main menu at {},{}", frame.x, frame.y + frame.height as i32);
@@ -842,7 +829,7 @@ impl<'c> AppWindow<'c> {
         Some(match choice {
             Some(Choice::Chosen(command)) => {
                 self.close_popup();
-                Some(Response::Menu(command))
+                self.obey(command)
             }
             Some(Choice::Dismissed) => {
                 self.close_popup();
@@ -896,7 +883,6 @@ impl<'c> AppWindow<'c> {
             None => {
                 let mut window = AppWindow::fixed(self.connection, Spec::new("tooltip"), Rect::new(0, 0, 1, 1), 0)?;
                 window.set_layer(LAYER_OVERLAY)?;
-                window.set_appears(true);
                 self.tooltip.window.insert(Box::new(window))
             }
         };
@@ -952,18 +938,10 @@ impl<'c> AppWindow<'c> {
             true => &self.base,
             false => &self.back,
         };
-        let elapsed = self.appeared.map(|at| now().saturating_sub(at));
-        let published = match elapsed.filter(|&e| e < APPEAR_NS) {
-            Some(elapsed) => {
-                let weight = ease_out(elapsed, APPEAR_NS);
-                veil(source, &mut self.window.pixels()?, width as usize, weight);
-                self.window.commit_all().map(|()| Published::Committed)
-            }
-            None if self.appeared.take().is_some() => publish_to(&mut self.window, source, width),
-            None => publish_rows(&mut self.window, source, width, rows),
-        };
-        if self.appeared.is_some() || self.ui.is_animating() {
-            self.wake_after(FRAME_NS);
+        let published = publish_rows(&mut self.window, source, width, rows);
+        if self.ui.is_animating() {
+            let spent = now().saturating_sub(self.frame_began);
+            self.wake_after(FRAME_NS.saturating_sub(spent).max(LEAST_PAUSE_NS));
         }
         published
     }
@@ -973,6 +951,12 @@ impl<'c> AppWindow<'c> {
             return Ok(());
         }
         if self.ui.is_animating() {
+            let since = now().saturating_sub(self.frame_began);
+            if since + LEAST_PAUSE_NS < FRAME_NS {
+                self.wake_after(FRAME_NS - since);
+                return Ok(());
+            }
+            self.frame_began += since;
             if !self.back.is_empty() {
                 self.ui.restate();
                 return Ok(());
@@ -980,10 +964,7 @@ impl<'c> AppWindow<'c> {
             let area = self.ui.animate(now());
             return self.repaint(area);
         }
-        match self.appeared {
-            Some(_) => self.present(0..0).map(drop),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     fn tick_children(&mut self) {
@@ -1107,7 +1088,7 @@ impl<'c> AppWindow<'c> {
 
     pub fn needs_redraw(&self) -> bool {
         let (width, height) = self.window.size();
-        self.ui.is_dirty() || self.appeared.is_some() || self.base.len() != width as usize * height as usize
+        self.ui.is_dirty() || self.base.len() != width as usize * height as usize
     }
 
     pub fn publish_node(
@@ -1136,8 +1117,7 @@ impl<'c> AppWindow<'c> {
 
     pub fn show(&mut self) -> Result<(), WindowError> {
         if self.animated && !self.visible {
-            self.appeared = self.appears.then(now);
-            self.ui.set_animated(true);
+            self.ui.set_animated(is_lively());
         }
         self.redraw()?;
         self.window.show(true)?;
@@ -1147,7 +1127,6 @@ impl<'c> AppWindow<'c> {
 
     pub fn hide(&mut self) -> Result<(), WindowError> {
         self.visible = false;
-        self.appeared = None;
         self.ui.leave();
         self.ui.set_animated(false);
         self.window.show(false)
@@ -1173,7 +1152,9 @@ impl<'c> AppWindow<'c> {
     }
 
     pub fn refresh_theme(&mut self) {
+        self.snaps = snaps_windows();
         let look = current_look();
+        self.ui.set_lively(self.animated && self.visible && is_lively());
         if look != self.look {
             self.ui.set_theme(load_theme(&look));
             self.look = look;
@@ -1214,12 +1195,106 @@ impl<'c> AppWindow<'c> {
         Edges(edges)
     }
 
-    fn drag(&mut self) {
-        if let (Some((gx, gy)), Ok(pointer)) = (self.grab, self.connection.pointer()) {
-            let at = (pointer.x - gx, pointer.y - gy);
-            if at != self.at && self.window.place(at.0, at.1).is_ok() {
-                self.at = at;
-            }
+    fn frame_at(&self, at: (i32, i32)) -> Rect {
+        let margin = self.margin() as i32;
+        Rect::new(at.0 + margin, at.1 + margin, self.area.width, self.area.height)
+    }
+
+    fn around(&self, frame: Rect) -> Rect {
+        let margin = self.margin();
+        Rect::new(
+            frame.x - margin as i32,
+            frame.y - margin as i32,
+            frame.width + 2 * margin,
+            frame.height + 2 * margin,
+        )
+    }
+
+    fn work_area(&self) -> Option<Rect> {
+        let work = self.connection.work_area().ok()?;
+        Some(Rect::new(work.x, work.y, work.width, work.height))
+    }
+
+    fn drag(&mut self) -> Option<Response> {
+        let ((gx, gy), pointer) = (self.grab?, self.connection.pointer().ok()?);
+        let mut at = (pointer.x - gx, pointer.y - gy);
+        if self.restore.is_some() || self.loose.is_some() {
+            let moved = (at.0 - self.at.0).abs() + (at.1 - self.at.1).abs();
+            return (moved > PULL_FREE)
+                .then(|| self.pull_free((pointer.x, pointer.y)))
+                .flatten();
+        }
+        if self.snaps
+            && let Some(work) = self.work_area()
+        {
+            let margin = self.margin() as i32;
+            let (x, y) = attracted(self.frame_at(at), work);
+            at = (x - margin, y - margin);
+            self.mark_zone((pointer.x, pointer.y), work);
+        }
+        if at != self.at && self.window.place(at.0, at.1).is_ok() {
+            self.at = at;
+        }
+        None
+    }
+
+    fn mark_zone(&mut self, pointer: (i32, i32), work: Rect) {
+        let screen = self.connection.screen().unwrap_or_default();
+        let zone = Zone::under(pointer, (screen.width, screen.height)).filter(|_| self.resizable);
+        if zone != self.zone {
+            self.zone = zone;
+            let _ = self
+                .window
+                .outline(zone.map_or(Rect::default(), |zone| zone.area(work)));
+        }
+    }
+
+    fn pull_free(&mut self, pointer: (i32, i32)) -> Option<Response> {
+        let (gx, gy) = self.grab?;
+        let previous = self.restore.take().or(self.loose.take())?;
+        self.loose = None;
+        self.show_maximized();
+        let gx = (i64::from(gx) * i64::from(previous.width) / i64::from(self.window.size().0.max(1))) as i32;
+        let target = Rect::new(pointer.0 - gx, pointer.1 - gy, previous.width, previous.height);
+        self.reshape(target).ok()?;
+        self.grab = Some((gx, gy));
+        hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
+        Some(Response::Resized(self.area.width, self.area.height))
+    }
+
+    fn drop_in_zone(&mut self) -> Option<Response> {
+        let zone = self.zone.take()?;
+        self.hide_outline();
+        match zone {
+            Zone::Whole if self.restore.is_none() => self.toggle_maximize(),
+            zone => self.tile(zone),
+        }
+    }
+
+    fn tile(&mut self, zone: Zone) -> Option<Response> {
+        let target = self.around(zone.area(self.work_area()?));
+        let previous = self.restore.take().or(self.loose).unwrap_or_else(|| self.outer());
+        self.loose = Some(previous);
+        self.show_maximized();
+        self.reshape(target).ok()?;
+        hxrt::println!("nook-ui: window sits {zone:?}");
+        Some(Response::Resized(self.area.width, self.area.height))
+    }
+
+    fn untile(&mut self) -> Option<Response> {
+        let previous = self.loose.take()?;
+        self.reshape(previous).ok()?;
+        hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
+        Some(Response::Resized(self.area.width, self.area.height))
+    }
+
+    fn show_maximized(&mut self) {
+        if let Some(maximize) = self.titlebar.as_ref().and_then(|t| t.maximize) {
+            let icon = match self.restore {
+                Some(_) => &icons::RESTORE,
+                None => &icons::MAXIMIZE,
+            };
+            self.ui.set_icon(maximize, icon);
         }
     }
 
@@ -1300,7 +1375,7 @@ impl<'c> AppWindow<'c> {
     }
 
     pub fn begin_move(&mut self, x: i32, y: i32) {
-        if self.buttons & LEFT_BUTTON != 0 && self.restore.is_none() {
+        if self.buttons & LEFT_BUTTON != 0 && !self.is_fullscreen() {
             self.grab = Some((x, y));
             self.update_cursor(x, y);
         }
@@ -1344,8 +1419,53 @@ impl<'c> AppWindow<'c> {
             self.ui.set_hidden(bar, fullscreen);
         }
         self.ui.set_class(ROOT, "fullscreen", fullscreen);
-        self.set_layer(if fullscreen { LAYER_PANEL } else { LAYER_NORMAL })?;
-        self.reshape(target)
+        self.window.fill_screen(fullscreen)?;
+        self.reshape(target)?;
+        hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
+        Ok(())
+    }
+
+    fn toggle_fullscreen(&mut self) -> Option<Response> {
+        if let Err(e) = self.set_fullscreen(!self.is_fullscreen()) {
+            hxrt::println!("nook-ui: cannot fill the screen: {e:?}");
+            return None;
+        }
+        Some(Response::Resized(self.area.width, self.area.height))
+    }
+
+    fn fullscreen_item(&self) -> MenuItem {
+        MenuItem::action("Full Screen", FULL_SCREEN)
+            .hint("F11")
+            .checked(self.is_fullscreen())
+    }
+
+    fn open_window_menu(&mut self, x: i32, y: i32) {
+        let size = if self.is_maximized() { "Restore" } else { "Maximize" };
+        let items = [
+            MenuItem::action("Minimize", MINIMIZE).hint("Super+Down"),
+            MenuItem::action(size, MAXIMIZE)
+                .hint("Super+Up")
+                .enabled(self.resizable),
+            self.fullscreen_item(),
+            MenuItem::Separator,
+            MenuItem::action("Close", CLOSE),
+        ];
+        if let Err(e) = self.context_menu(x, y, &items) {
+            hxrt::println!("nook-ui: cannot open the menu: {e:?}");
+        }
+    }
+
+    fn obey(&mut self, command: u32) -> Option<Response> {
+        match command {
+            MINIMIZE => {
+                self.minimize();
+                None
+            }
+            MAXIMIZE => self.toggle_maximize(),
+            FULL_SCREEN => self.toggle_fullscreen(),
+            CLOSE => Some(Response::Close),
+            command => Some(Response::Menu(command)),
+        }
     }
 
     pub fn toggle_maximize(&mut self) -> Option<Response> {
@@ -1365,13 +1485,7 @@ impl<'c> AppWindow<'c> {
         };
         self.reshape(target).ok()?;
         hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
-        if let Some(maximize) = self.titlebar.as_ref().and_then(|t| t.maximize) {
-            let icon = match self.restore {
-                Some(_) => &icons::RESTORE,
-                None => &icons::MAXIMIZE,
-            };
-            self.ui.set_icon(maximize, icon);
-        }
+        self.show_maximized();
         Some(Response::Resized(self.area.width, self.area.height))
     }
 
@@ -1421,6 +1535,10 @@ impl<'c> AppWindow<'c> {
         self.buttons = event.value;
         let (x, y) = (event.x, event.y);
         if previous & RIGHT_BUTTON == 0 && event.value & RIGHT_BUTTON != 0 && self.grab.is_none() {
+            if self.listed.is_some() && self.on_titlebar(x, y) {
+                self.open_window_menu(x, y);
+                return None;
+            }
             self.ui.pointer(x, y);
             let target = self.ui.node_at(x, y).and_then(|n| self.ui.interactive(n));
             return Some(Response::Secondary(target, x, y));
@@ -1455,7 +1573,7 @@ impl<'c> AppWindow<'c> {
             }
             if self.grab.take().is_some() {
                 self.update_cursor(x, y);
-                return None;
+                return self.drop_in_zone();
             }
             self.ui.pointer(x, y);
             let response = self.ui.release();
@@ -1472,8 +1590,7 @@ impl<'c> AppWindow<'c> {
             return None;
         }
         if self.grab.is_some() {
-            self.drag();
-            return None;
+            return self.drag();
         }
         let response = self.ui.pointer(x, y);
         self.update_cursor(x, y);
@@ -1519,6 +1636,10 @@ impl<'c> AppWindow<'c> {
             .set_layout(LayoutNumber::new(event.layout()).unwrap_or_default());
         let key = self.keys.translate(event.code, event.value as u8);
         self.hide_tooltip();
+        let is_fill_key = event.code == FULL_SCREEN_KEY || (self.keys.logo() && event.code == LETTER_F_KEY);
+        if is_fill_key && self.listed.is_some() {
+            return (event.value == PRESSED).then(|| self.toggle_fullscreen()).flatten();
+        }
         if self.keys.logo() {
             return self.window_key(key);
         }
@@ -1545,14 +1666,39 @@ impl<'c> AppWindow<'c> {
     fn window_key(&mut self, key: Key) -> Option<Response> {
         let maximized = self.restore.is_some();
         match key {
+            Key::Down if self.is_fullscreen() => self.toggle_fullscreen(),
+            Key::Up if self.is_fullscreen() => None,
             Key::Up if self.resizable && !maximized => self.toggle_maximize(),
             Key::Down if maximized => self.toggle_maximize(),
+            Key::Down if self.loose.is_some() => self.untile(),
+            Key::Left if self.resizable && self.snaps => self.tile(Zone::Left),
+            Key::Right if self.resizable && self.snaps => self.tile(Zone::Right),
             Key::Down => {
                 self.minimize();
                 None
             }
             _ => None,
         }
+    }
+
+    fn wheel(&mut self, event: &Event) -> Option<Response> {
+        let wheel = Wheel::of(event);
+        if self.raw_input {
+            return Some(Response::Wheel(wheel));
+        }
+        self.ui.set_time(now());
+        self.ui.wheel_by(wheel.pixels(WHEEL_STEP), wheel.glides);
+        None
+    }
+
+    fn scroll(&mut self, event: &Event) -> Option<Response> {
+        let step = ScrollStep::of(event);
+        if self.raw_input {
+            return Some(Response::Scroll(step));
+        }
+        self.ui.set_time(now());
+        self.ui.scroll(step);
+        None
     }
 
     pub fn handle(&mut self, event: Event) -> Option<Response> {
@@ -1572,9 +1718,9 @@ impl<'c> AppWindow<'c> {
             self.settle_popup();
         }
         if let Some(modal) = self.modal()
-            && matches!(event.kind, BUTTONS | KEY | WHEEL)
+            && matches!(event.kind, BUTTONS | KEY | WHEEL | SCROLL | CLOSE_ASKED)
         {
-            if event.kind == BUTTONS && event.value != 0 {
+            if matches!(event.kind, BUTTONS | CLOSE_ASKED) && event.value != 0 {
                 let _ = modal.window().show(true);
             }
             return None;
@@ -1590,11 +1736,8 @@ impl<'c> AppWindow<'c> {
                 self.hide_tooltip();
                 self.button(&event)
             }
-            WHEEL if self.raw_input => Some(Response::Wheel(event.value as i32)),
-            WHEEL => {
-                self.ui.wheel(event.value as i32);
-                None
-            }
+            WHEEL => self.wheel(&event),
+            SCROLL => self.scroll(&event),
             FOCUS_IN => {
                 self.focused = true;
                 self.refresh_theme();
@@ -1604,7 +1747,7 @@ impl<'c> AppWindow<'c> {
             FOCUS_OUT => {
                 self.focused = false;
                 self.grab = None;
-                if self.resize.take().is_some() {
+                if self.resize.take().is_some() | self.zone.take().is_some() {
                     self.hide_outline();
                 }
                 self.hide_tooltip();
@@ -1613,6 +1756,7 @@ impl<'c> AppWindow<'c> {
                 None
             }
             KEY => self.key(&event),
+            CLOSE_ASKED => Some(Response::Close),
             _ => None,
         }
     }

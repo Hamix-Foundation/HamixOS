@@ -17,7 +17,7 @@ Names: `nook-browser*` is the application a person sees, `hxweb*` is the engine 
 | `js` | `hxweb-js` | JavaScript |
 | `net` | `hxweb-net` | HTTP, cookies, cache, origin rules |
 | `tls` | `hxweb-tls` | TLS and X.509 |
-| `image`, `inflate`, `brotli` | `hxweb-image`, `hxweb-inflate`, `hxweb-brotli` | pictures and compression |
+| `brotli` | `hxweb-brotli` | compression; pictures and gzip come from `userland/image` and `userland/inflate` |
 | `scene` | `hxweb-scene` | the page as a list of things to draw, and its painter |
 | `webgl`, `gpu` | `hxweb-gl`, `hxweb-gpu` | WebGL on the processor and on a GPU |
 | `media` | `hxweb-media` | video and sound through FFmpeg |

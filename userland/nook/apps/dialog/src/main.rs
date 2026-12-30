@@ -13,7 +13,7 @@ use hxdraw::Rect;
 use hxproto::proc::STDOUT;
 use hxproto::vfs;
 use hxrt::println;
-use nook_ui::app::{AppWindow, Choice, FileChoice, FileDialog, MenuItem, PopupMenu, home_directory};
+use nook_ui::app::{Anchor, AppWindow, Choice, FileChoice, FileDialog, MenuItem, PopupMenu, home_directory};
 
 use request::{Kind, Request, UsageError};
 
@@ -112,7 +112,11 @@ fn pop_menu(connection: &Connection, request: &Request) -> Result<i32, WindowErr
     };
     let screen = connection.work_area()?;
     let mut menu = PopupMenu::new(connection)?;
-    menu.show(x, y, Rect::new(screen.x, screen.y, screen.width, screen.height), &items)?;
+    menu.show(
+        Anchor::Point(x, y),
+        Rect::new(screen.x, screen.y, screen.width, screen.height),
+        &items,
+    )?;
     let window: &mut AppWindow = menu.window();
     window.redraw()?;
     println!("nook-dialog: menu at {x},{y}");

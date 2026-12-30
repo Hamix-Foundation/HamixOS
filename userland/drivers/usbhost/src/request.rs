@@ -1,6 +1,7 @@
 pub const GET_DESCRIPTOR: u8 = 6;
 pub const SET_CONFIGURATION: u8 = 9;
 pub const DEVICE_TO_HOST: u8 = 0x80;
+pub const MAX_PAYLOAD_BYTES: usize = 8;
 pub const DESCRIPTOR_DEVICE: u16 = 1;
 pub const DESCRIPTOR_CONFIGURATION: u16 = 2;
 const MAX_ATTEMPTS: u8 = 3;
@@ -23,6 +24,7 @@ pub struct Request {
     pub value: u16,
     pub index: u16,
     pub length: u16,
+    pub payload: u64,
 }
 
 impl Request {
@@ -33,7 +35,16 @@ impl Request {
             value: kind << 8,
             index: 0,
             length,
+            payload: 0,
         }
+    }
+
+    pub const fn is_incoming(&self) -> bool {
+        self.kind & DEVICE_TO_HOST != 0
+    }
+
+    pub fn is_sendable(&self) -> bool {
+        self.is_incoming() || usize::from(self.length) <= MAX_PAYLOAD_BYTES
     }
 
     pub fn packet(&self, length: u16) -> u64 {

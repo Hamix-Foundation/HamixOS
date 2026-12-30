@@ -1,6 +1,8 @@
 use nook_ui::session::processor_name;
 use nook_ui::{NodeId, Spec, Ui, icons};
 
+use super::rows;
+
 const ARCHITECTURE: &str = match (cfg!(target_arch = "x86_64"), cfg!(target_arch = "aarch64")) {
     (true, _) => "x86_64",
     (_, true) => "aarch64",
@@ -18,7 +20,7 @@ pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
         head,
         Spec::label(concat!("Version ", env!("CARGO_PKG_VERSION"))).class("hint"),
     );
-    let rows = ui.add(page, Spec::new("box").class("rows"));
+    let rows = rows::group(ui, page);
     let processor = processor_name().unwrap_or_else(|| UNKNOWN.into());
     let cores = alloc::format!("{}", hxrt::space::cpus());
     let display = alloc::format!("{} × {}", screen.0, screen.1);
@@ -30,8 +32,7 @@ pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
         ("Display", display.as_str()),
         ("Desktop", DESKTOP),
     ] {
-        let row = ui.add(rows, Spec::new("box").class("list-row").row());
-        ui.add(row, Spec::label(name).grow(1));
+        let row = rows::row(ui, rows, name, "");
         let shown = Spec::label(value).class("value");
         ui.add(
             row,

@@ -8,7 +8,7 @@ use alloc::string::String;
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::time;
-use hxproto::window::{BUTTONS, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, WINDOWS};
+use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, SWITCH, WINDOWS};
 use hxrt::println;
 use nook_ui::app::{AppWindow, config_value, read_bytes, read_config};
 use nook_ui::system::Sound;
@@ -17,17 +17,21 @@ use nook_ui::{NodeId, ROOT, Response, Spec, icons};
 
 use crate::context::{Command, ContextMenu};
 use crate::desktop::{Desktop, Outcome, Request};
+use crate::desktops::DesktopSwitch;
 use crate::launch::Launcher;
 use crate::layouts::LayoutButton;
 use crate::menu::{Choice, Menu};
+use crate::switcher::Switcher;
 use crate::taskbar::Taskbar;
 use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray};
 
 mod context;
 mod desktop;
+mod desktops;
 mod launch;
 mod layouts;
 mod menu;
+mod switcher;
 mod taskbar;
 mod tray;
 
@@ -125,6 +129,7 @@ struct Panel<'c> {
     start: NodeId,
     clock: NodeId,
     tasks: Taskbar,
+    desktops: DesktopSwitch<'c>,
     layouts: LayoutButton,
     tray: Tray,
     top: i32,
@@ -134,24 +139,31 @@ fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, 
     let area = Rect::new(0, (height - PANEL_HEIGHT) as i32, width, PANEL_HEIGHT);
     let mut window = AppWindow::fixed(connection, Spec::new("panel").row(), area, 0)?;
     let ui = window.ui();
-    let start = ui.add(ROOT, Spec::button("").class("start").icon(&icons::NOOK));
+    let start = ui.add(
+        ROOT,
+        Spec::button("Applications").class("start").icon(&icons::APPLICATIONS),
+    );
     let mut tasks = Taskbar::new(ui, ROOT);
     ui.add(ROOT, Spec::new("box").grow(1));
     let mut layouts = LayoutButton::new(ui, ROOT);
+    let mut desktops = DesktopSwitch::new(connection, ui, ROOT)?;
     let tray = Tray::new(ui, ROOT);
     let clock = ui.add(ROOT, Spec::label("").class("clock"));
     window.set_layer(LAYER_PANEL)?;
     window.window().reserve(0, PANEL_HEIGHT)?;
     window.window().manage()?;
+    desktops.configure(connection);
+    desktops.show(connection, window.ui())?;
     layouts.configure(connection);
     layouts.show(connection, window.ui());
     window.show()?;
-    tasks.refresh(connection, window.ui())?;
+    tasks.refresh(connection, window.ui(), desktops.current())?;
     Ok(Panel {
         window,
         start,
         clock,
         tasks,
+        desktops,
         layouts,
         tray,
         top: area.y,
@@ -172,6 +184,7 @@ struct Shell<'c> {
     panel: Panel<'c>,
     menu: Menu<'c>,
     popover: Popover<'c>,
+    switcher: Switcher<'c>,
     launcher: Launcher,
     clock: Clock,
     modifiers: Modifiers,
@@ -245,12 +258,17 @@ impl Shell<'_> {
         self.config = config;
         self.desktop.reconfigure();
         self.panel.layouts.configure(self.connection);
+        self.panel.desktops.configure(self.connection);
         self.clock.shown = None;
         for window in [
             &mut self.panel.window,
+            &mut self.panel.desktops.caption,
+            &mut self.panel.desktops.tag,
+            &mut self.panel.desktops.cross,
             &mut self.menu.window,
             &mut self.desktop.window,
             &mut self.popover.window,
+            &mut self.switcher.window,
             self.context.window(),
         ] {
             window.refresh_theme();
@@ -313,8 +331,15 @@ impl Shell<'_> {
             return Ok(Action::Leave);
         }
         if event.surface == self.panel.window.window().id() {
-            if event.kind == WINDOWS {
-                self.panel.tasks.refresh(self.connection, self.panel.window.ui())?;
+            if matches!(event.kind, WINDOWS | DESKTOP) {
+                let (panel, connection) = (&mut self.panel, self.connection);
+                panel.desktops.show(connection, panel.window.ui())?;
+                let desktop = panel.desktops.current();
+                panel.tasks.refresh(connection, panel.window.ui(), desktop)?;
+                return Ok(Action::Stay);
+            }
+            if event.kind == SWITCH {
+                self.switcher.mark(self.connection, event.value)?;
                 return Ok(Action::Stay);
             }
             if event.kind == LAYOUT {
@@ -330,6 +355,9 @@ impl Shell<'_> {
                     self.set_menu(open)?;
                 }
                 Some(Response::Clicked(id)) if self.panel.tasks.clicked(self.connection, id) => {
+                    self.set_menu(false)?;
+                }
+                Some(Response::Clicked(id)) if self.panel.desktops.clicked(self.connection, id) => {
                     self.set_menu(false)?;
                 }
                 Some(Response::Clicked(id)) if id == self.panel.layouts.node => self.open_layouts()?,
@@ -389,12 +417,15 @@ impl Shell<'_> {
             &mut self.menu.window,
             &mut self.desktop.window,
             &mut self.popover.window,
+            &mut self.switcher.window,
         ] {
             window.tick();
             window.redraw_if_dirty()?;
         }
         self.context.tick();
-        self.panel.tasks.report(&self.panel.window);
+        if self.panel.tasks.report(&self.panel.window) {
+            self.panel.desktops.report(&self.panel.window);
+        }
         Ok(Action::Stay)
     }
 }
@@ -447,6 +478,7 @@ fn run() -> Result<(), WindowError> {
         panel: panel(&connection, screen.width, screen.height)?,
         menu: Menu::new(&connection, screen.height, PANEL_HEIGHT, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,
+        switcher: Switcher::new(&connection, SHADOW_MARGIN)?,
         launcher,
         clock: Clock::default(),
         modifiers: Modifiers::default(),

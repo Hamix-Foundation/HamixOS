@@ -13,7 +13,6 @@ use super::rows;
 
 const MODE_FILE: &str = "/etc/login-mode";
 const CHANGER: &str = "/bin/loginmode";
-const NOTE: &str = "Takes effect the next time the system starts. Only an administrator can change it.";
 const ASK_PASSWORD: u32 = 1;
 const QUESTION: &str = "Type your password to change how you log in.";
 const CHECKING: &str = "Checking…";
@@ -61,8 +60,7 @@ fn saved_mode() -> usize {
 
 impl LoginPage {
     pub fn build(ui: &mut Ui, page: NodeId) -> Self {
-        ui.add(page, Spec::label(NOTE).class("hint").wrap());
-        let list = rows::section(ui, page, "How to log in");
+        let list = rows::group(ui, page);
         let saved = saved_mode();
         let choices = MODES
             .iter()

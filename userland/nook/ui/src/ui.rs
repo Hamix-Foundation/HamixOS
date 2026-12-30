@@ -5,6 +5,7 @@ use core::cell::RefCell;
 
 use hxdraw::{Damage, ImageMut, Rect};
 use hxkeymap::Key;
+use hxproto::window::{Event, SCROLL_MOVED, SCROLL_RELEASED};
 
 use crate::cursor::Cursor;
 use crate::edit::Caret;
@@ -12,6 +13,7 @@ use crate::fonts::{Fonts, Text};
 use crate::icons::Icon;
 use crate::motion::Motion;
 use crate::paint::reach;
+use crate::roller::Roller;
 use crate::style::{Edges, Style};
 use crate::svg::Layer;
 use crate::theme::{Element, State, Theme};
@@ -51,7 +53,8 @@ pub enum Response {
     Changed(NodeId),
     Command(char),
     Key(Key),
-    Wheel(i32),
+    Wheel(Wheel),
+    Scroll(ScrollStep),
     Secondary(Option<NodeId>, i32, i32),
     Toggled(NodeId, bool),
     Activated(NodeId),
@@ -237,8 +240,57 @@ pub(crate) struct Node {
     pub(crate) children: Vec<NodeId>,
     pub(crate) frame: Rect,
     pub(crate) scroll: u32,
+    pub(crate) stretch: i32,
     pub(crate) extent: u32,
     pub(crate) caret: Caret,
+}
+
+impl Node {
+    pub(crate) const fn offset(&self) -> i32 {
+        (self.scroll as i32).saturating_add(self.stretch)
+    }
+
+    const fn is_scrollable(&self) -> bool {
+        matches!(self.spec.role, Role::Scroll | Role::Editor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wheel {
+    pub lines: i32,
+    pub percent: i32,
+    pub glides: bool,
+}
+
+impl Wheel {
+    pub const fn of(event: &Event) -> Self {
+        Self {
+            lines: event.value as i32,
+            percent: event.wheel_percent(),
+            glides: event.wheel_glides(),
+        }
+    }
+
+    pub const fn pixels(self, step: i32) -> i32 {
+        -self.lines.saturating_mul(step).saturating_mul(self.percent) / 100
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollStep {
+    Touched,
+    Moved(i32),
+    Released { coasts: bool },
+}
+
+impl ScrollStep {
+    pub const fn of(event: &Event) -> Self {
+        match event.scroll_phase() {
+            SCROLL_MOVED => Self::Moved(event.scroll().1),
+            SCROLL_RELEASED => Self::Released { coasts: event.coasts() },
+            _ => Self::Touched,
+        }
+    }
 }
 
 pub struct Ui {
@@ -259,6 +311,8 @@ pub struct Ui {
     pointer_at: Option<(i32, i32)>,
     backdrop: bool,
     motion: Motion,
+    roll: Option<(NodeId, Roller)>,
+    last_pointer: (i32, i32),
     pub(crate) dirty: bool,
     whole: bool,
     touched: Vec<NodeId>,
@@ -272,6 +326,7 @@ pub struct Ui {
 struct Painted {
     frame: Rect,
     scroll: u32,
+    stretch: i32,
     extent: u32,
     caret: Caret,
 }
@@ -316,6 +371,7 @@ fn node(spec: Spec, parent: Option<NodeId>) -> Node {
         children: Vec::new(),
         frame: Rect::default(),
         scroll: 0,
+        stretch: 0,
         extent: 0,
         caret: Caret::default(),
     }
@@ -341,6 +397,8 @@ impl Ui {
             pointer_at: None,
             backdrop: false,
             motion: Motion::default(),
+            roll: None,
+            last_pointer: (0, 0),
             dirty: true,
             whole: true,
             touched: Vec::new(),
@@ -438,6 +496,7 @@ impl Ui {
             self.nodes[child].parent = None;
         }
         self.nodes[parent].scroll = 0;
+        self.stop_roll(parent);
         for held in [&mut self.focus, &mut self.hovered, &mut self.pressed] {
             if held.is_some_and(|n| !Self::attached(&self.nodes, n)) {
                 *held = None;
@@ -469,6 +528,7 @@ impl Ui {
 
     pub fn set_scroll(&mut self, id: NodeId, scroll: u32) {
         self.nodes[id].scroll = scroll;
+        self.stop_roll(id);
         self.restate();
     }
 
@@ -511,16 +571,27 @@ impl Ui {
         self.mark_dirty();
     }
 
+    pub fn set_lively(&mut self, lively: bool) {
+        if self.motion.enabled != lively {
+            self.set_animated(lively);
+        }
+    }
+
+    pub const fn is_lively(&self) -> bool {
+        self.motion.enabled
+    }
+
     pub const fn set_time(&mut self, now: u64) {
         self.motion.now = now;
     }
 
     pub fn is_animating(&self) -> bool {
-        self.motion.is_running()
+        self.motion.is_running() || self.roll.as_ref().is_some_and(|(_, roller)| roller.is_moving())
     }
 
     pub fn animate(&mut self, now: u64) -> Rect {
         self.set_time(now);
+        let scrolled = self.shift_rolled();
         let covered = |ui: &Self, id: NodeId| reach(&ui.styles[id], ui.nodes[id].frame);
         let before: Vec<Rect> = (0..self.styles.len()).map(|id| covered(self, id)).collect();
         let mut touched = self.motion.apply(&mut self.styles);
@@ -534,9 +605,7 @@ impl Ui {
         touched
             .into_iter()
             .filter(|&id| Self::attached(&self.nodes, id))
-            .fold(Rect::default(), |all, id| {
-                all.union(&before[id]).union(&covered(self, id))
-            })
+            .fold(scrolled, |all, id| all.union(&before[id]).union(&covered(self, id)))
     }
 
     pub fn repaint(&mut self, target: &mut ImageMut, area: Rect) {
@@ -692,6 +761,7 @@ impl Ui {
             shown.push((is_reached && !self.styles[id].hidden).then_some(Painted {
                 frame: node.frame,
                 scroll: node.scroll,
+                stretch: node.stretch,
                 extent: node.extent,
                 caret: node.caret,
             }));
@@ -935,7 +1005,7 @@ impl Ui {
             self.nodes[id].scroll = self.nodes[id].scroll.min(used.saturating_sub(inner_main));
         }
         let mut pen = match scrolls {
-            true => -(self.nodes[id].scroll as i32),
+            true => -self.nodes[id].offset(),
             false => 0,
         };
         for (i, (&child, size)) in visible.iter().zip(&sizes).enumerate() {
@@ -957,6 +1027,7 @@ impl Ui {
 
     fn arrange_all(&mut self, area: Rect) -> Looks {
         let looks = self.restyle();
+        self.roll_on();
         let before: Vec<(NodeId, Rect, Rect)> = (0..self.nodes.len())
             .filter(|&id| self.styles[id].transition.glides)
             .filter_map(|id| Some((id, self.nodes[id].frame, self.nodes[self.nodes[id].parent?].frame)))
@@ -1072,6 +1143,7 @@ impl Ui {
             self.restate();
         }
         self.hovered = hovered;
+        self.last_pointer = (x, y);
         self.lead_by_pointer((x, y));
     }
 
@@ -1234,18 +1306,116 @@ impl Ui {
         }
     }
 
+    fn view_height(&self, id: NodeId) -> u32 {
+        let edges = self.styles.get(id).map(frame_edges).unwrap_or_default();
+        shrink(self.nodes[id].frame, edges).height
+    }
+
+    fn scroll_range(&self, id: NodeId) -> u32 {
+        self.nodes[id].extent.saturating_sub(self.view_height(id))
+    }
+
+    fn roller(&mut self) -> Option<&mut Roller> {
+        let under = self.hovered?;
+        let overflows = |id: &NodeId| self.nodes[*id].is_scrollable() && self.scroll_range(*id) > 0;
+        let above = core::iter::successors(Some(under), |&id| self.nodes[id].parent);
+        let target = { above }.find(overflows)?;
+        if self.roll.as_ref().is_none_or(|&(id, _)| id != target) {
+            self.stop_current_roll();
+            let fresh = Roller::new(
+                self.nodes[target].scroll,
+                self.scroll_range(target),
+                self.view_height(target),
+            );
+            self.roll = Some((target, fresh));
+        }
+        self.nodes[target].caret.follow = false;
+        self.roll.as_mut().map(|(_, roller)| roller)
+    }
+
+    fn stop_current_roll(&mut self) {
+        if let Some((id, _)) = self.roll.take() {
+            self.nodes[id].stretch = 0;
+            self.restate();
+        }
+    }
+
+    fn stop_roll(&mut self, id: NodeId) {
+        if self.roll.as_ref().is_some_and(|&(rolling, _)| rolling == id) {
+            self.stop_current_roll();
+        }
+    }
+
     pub fn wheel(&mut self, delta: i32) {
-        let scrollable = |n: &Node| matches!(n.spec.role, Role::Scroll | Role::Editor);
-        let Some(target) = self.hovered.and_then(|h| self.nearest(h, scrollable)) else {
+        self.wheel_by(-delta.saturating_mul(WHEEL_STEP), true);
+    }
+
+    pub fn wheel_by(&mut self, pixels: i32, glides: bool) {
+        let (now, is_smooth) = (self.motion.now, glides && self.motion.enabled);
+        if let Some(roller) = self.roller() {
+            match is_smooth {
+                true => roller.glide(pixels, now),
+                false => roller.jump(pixels),
+            }
+        }
+    }
+
+    pub fn scroll(&mut self, step: ScrollStep) {
+        let (now, is_lively) = (self.motion.now, self.motion.enabled);
+        let held = self.roll.as_ref().is_some_and(|(_, roller)| roller.is_held());
+        let roller = match held {
+            true => self.roll.as_mut().map(|(_, roller)| roller),
+            false => self.roller(),
+        };
+        let Some(roller) = roller else {
             return;
         };
-        let node = &mut self.nodes[target];
-        let moved = (node.scroll as i64 - i64::from(delta) * i64::from(WHEEL_STEP)).max(0);
-        node.scroll = u32::try_from(moved).unwrap_or(u32::MAX);
-        if node.spec.role == Role::Editor {
-            node.caret.follow = false;
+        match step {
+            ScrollStep::Touched => roller.touch(now),
+            ScrollStep::Moved(moved) => roller.drag(moved, now),
+            ScrollStep::Released { coasts } => roller.let_go(coasts && is_lively, now),
         }
-        self.restate();
+        if !is_lively && roller.stretch() != 0 {
+            roller.settle();
+        }
+    }
+
+    fn roll_on(&mut self) -> Option<(NodeId, i32)> {
+        let now = self.motion.now;
+        let id = self.roll.as_ref().map(|&(id, _)| id)?;
+        let (range, view) = (self.scroll_range(id), self.view_height(id));
+        let (_, roller) = self.roll.as_mut()?;
+        roller.fit(range, view);
+        roller.advance(now);
+        let (scroll, stretch) = (roller.place(), roller.stretch());
+        let is_over = !roller.is_moving() && !roller.is_held();
+        let node = &mut self.nodes[id];
+        let before = node.offset();
+        (node.scroll, node.stretch) = (scroll, stretch);
+        let moved = before - node.offset();
+        if is_over {
+            self.roll = None;
+        }
+        Some((id, moved))
+    }
+
+    fn shift_rolled(&mut self) -> Rect {
+        let Some((id, moved)) = self.roll_on().filter(|&(_, moved)| moved != 0) else {
+            return Rect::default();
+        };
+        if self.nodes[id].spec.role == Role::Scroll {
+            let mut below = self.nodes[id].children.clone();
+            while let Some(child) = below.pop() {
+                self.nodes[child].frame = self.nodes[child].frame.offset(0, moved);
+                below.extend(&self.nodes[child].children);
+            }
+        }
+        self.painted = self.painting();
+        if self.roll.is_none() && self.hovered.is_some() {
+            let (x, y) = self.last_pointer;
+            self.hover(x, y);
+        }
+        self.nodes[id].frame
     }
 
     pub fn select(&mut self, item: NodeId) -> Option<Response> {
@@ -1278,7 +1448,10 @@ impl Ui {
             (false, true) => bottom - i64::from(inner.height),
             _ => scroll,
         };
-        self.nodes[list].scroll = next.max(0) as u32;
+        if next != scroll {
+            self.nodes[list].scroll = next.max(0) as u32;
+            self.stop_roll(list);
+        }
     }
 
     fn order(&self) -> Vec<NodeId> {

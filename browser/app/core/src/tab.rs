@@ -211,6 +211,22 @@ impl<L: Link> Tab<L> {
         }
     }
 
+    pub fn takes_wheel(&self, (x, y): (i32, i32)) -> bool {
+        self.holds_wheel || self.scroller_at(x, y).is_some()
+    }
+
+    pub fn roll(&mut self, (x, y): (i32, i32), moved: i32) {
+        self.send(Command::Wheel {
+            x,
+            y,
+            delta: moved,
+            scrolled: true,
+        });
+        self.top = self.top.saturating_add(moved);
+        self.goal = self.top;
+        self.tell_scroll();
+    }
+
     fn scroll_at(&mut self, (x, y): (i32, i32), delta: i32, height: u32) {
         if let Some((id, limit)) = self.scroller_at(x, y) {
             let offset = self.offsets.get(&id).copied().unwrap_or(0);

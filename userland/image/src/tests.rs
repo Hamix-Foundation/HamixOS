@@ -83,3 +83,16 @@ fn damaged_webp_never_panics() {
         }
     }
 }
+
+#[test]
+fn shrinking_a_long_picture_keeps_it_opaque() {
+    let long = Bitmap {
+        width: 5000,
+        height: 1,
+        pixels: vec![0xffff_ffff; 5000],
+    };
+    for width in [1, 3, 7] {
+        let small = long.resized(width, 1).unwrap();
+        assert!(small.pixels.iter().all(|&p| p == 0xffff_ffff), "{width}");
+    }
+}

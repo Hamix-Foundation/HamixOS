@@ -240,7 +240,8 @@ impl Ui {
         let style = &self.styles[id];
         let node = &self.nodes[id];
         let rows = line_count(&node.spec.text);
-        let row = ((((y - inner.y).max(0) as u32 + node.scroll) / step) as usize).min(rows - 1);
+        let row = ((((y - inner.y).max(0) as u32 + node.scroll).saturating_add_signed(node.stretch) / step) as usize)
+            .min(rows - 1);
         let text = Text::of(&self.fonts, style, &node.spec.text);
         let line = node.spec.text.split('\n').nth(row).unwrap_or("");
         let column = text.column_at(line, x - inner.x);

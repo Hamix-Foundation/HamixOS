@@ -2,16 +2,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
-use hxdraw::{Color, ImageMut, Rect};
+use hxdraw::Rect;
 use hxproto::window::{BUTTONS, Event, LAYER_BACKGROUND};
 use hxrt::println;
 use nook_ui::app::{
     AppWindow, chosen_wallpaper, config_value, exists, is_directory, list_dir, load_icon, make_dir, read_bytes,
-    read_file, remove_tree, rename_path, unique_path, write_file,
+    read_file, remove_tree, rename_path, unique_path, wallpaper_pixels, write_file,
 };
 use nook_ui::desktop::{self, Entry};
 use nook_ui::icons::{self, Icon};
-use nook_ui::wallpaper::{self, Wallpaper};
+use nook_ui::wallpaper::Wallpaper;
 use nook_ui::{Key, NodeId, ROOT, Response, Spec};
 
 use crate::context::{self, Command};
@@ -71,14 +71,6 @@ pub struct Desktop<'c> {
     size: (u32, u32),
 }
 
-fn render_wallpaper(width: u32, height: u32, wallpaper: Wallpaper) -> Vec<u32> {
-    let mut pixels = alloc::vec![Color::BLACK.0; width as usize * height as usize];
-    if let Ok(mut image) = ImageMut::new(&mut pixels, width, height, width as usize) {
-        wallpaper::paint(&mut image, wallpaper);
-    }
-    pixels
-}
-
 fn icons_wanted() -> bool {
     config_value("desktop-icons").is_none_or(|v| v != "no")
 }
@@ -131,7 +123,7 @@ impl<'c> Desktop<'c> {
         let mut window = AppWindow::fixed(connection, Spec::new("desktop").row(), area, 0)?;
         window.set_layer(LAYER_BACKGROUND)?;
         let wallpaper = chosen_wallpaper();
-        window.set_underlay(render_wallpaper(width, height, wallpaper));
+        window.set_underlay(wallpaper_pixels(wallpaper, width, height));
         window.ui().mark_dirty();
         let home = home.unwrap_or_else(|| String::from(FALLBACK_HOME));
         let directory = alloc::format!("{}/{DESKTOP_DIRECTORY}", home.trim_end_matches('/'));
@@ -163,9 +155,9 @@ impl<'c> Desktop<'c> {
         if wallpaper != self.wallpaper {
             self.wallpaper = wallpaper;
             self.window
-                .set_underlay(render_wallpaper(self.size.0, self.size.1, wallpaper));
+                .set_underlay(wallpaper_pixels(wallpaper, self.size.0, self.size.1));
             self.window.ui().mark_dirty();
-            println!("nook: wallpaper {}", wallpaper.name());
+            println!("nook: wallpaper {}", wallpaper.id);
         }
         let shown = icons_wanted();
         if shown != self.icons_shown {
@@ -287,7 +279,7 @@ impl<'c> Desktop<'c> {
                 if matches!(item.kind, Kind::Folder) {
                     entries.push(E::action(
                         "Open in Terminal",
-                        &icons::TERMINAL,
+                        &icons::COMMAND_LINE,
                         Command::OpenInTerminal(i),
                     ));
                 }
@@ -300,10 +292,10 @@ impl<'c> Desktop<'c> {
                 E::action("New Folder", &icons::FOLDER_NEW, Command::NewFolder),
                 E::action("New Document", &icons::NEW, Command::NewDocument),
                 E::Separator,
-                E::action("Open Terminal Here", &icons::TERMINAL, Command::TerminalHere),
+                E::action("Open Terminal Here", &icons::COMMAND_LINE, Command::TerminalHere),
                 E::Separator,
                 E::action("Change Wallpaper…", &icons::WALLPAPER, Command::Wallpaper),
-                E::action("Settings", &icons::SETTINGS, Command::Settings),
+                E::action("Settings", &icons::PREFERENCES, Command::Settings),
             ],
         }
     }

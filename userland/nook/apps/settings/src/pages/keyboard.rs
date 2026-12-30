@@ -6,11 +6,11 @@ use hxrt::println;
 use nook_ui::app::{chosen_layouts, chosen_shortcut, save_layouts, save_shortcut};
 use nook_ui::{Layout, LayoutNumber, MAX_LAYOUTS, NodeId, Response, Shortcut, Spec, Ui};
 
-use super::rows;
-
-const NOTE: &str = "The button on the panel shows the current layout and switches it too.";
+use super::Page;
+use super::rows::{self, Link};
 
 pub struct KeyboardPage {
+    link: Link,
     trial: NodeId,
     shortcuts: Vec<NodeId>,
     switches: Vec<(NodeId, LayoutNumber)>,
@@ -22,16 +22,18 @@ fn every_layout() -> impl Iterator<Item = LayoutNumber> {
 }
 
 impl KeyboardPage {
-    pub fn build(ui: &mut Ui, page: NodeId) -> Self {
+    pub fn build(ui: &mut Ui, page: NodeId, layouts: NodeId) -> Self {
         let (chosen, current) = (chosen_layouts(), chosen_shortcut());
-        ui.add(page, Spec::label(NOTE).class("hint").wrap());
-        let trial = ui.add(page, Spec::entry("").placeholder("Type here to try the layouts"));
+        let rows = rows::group(ui, page);
+        let link = rows::link(ui, rows, "Layouts");
+        let row = rows::row(ui, rows, "Try them", "");
+        let trial = ui.add(row, Spec::entry("").placeholder("Type here").class("trial"));
         let list = rows::section(ui, page, "Switch the layout with");
         let shortcuts = Shortcut::ALL
             .iter()
             .map(|&s| ui.add_radio_row(list, s.name(), "", s == current))
             .collect();
-        let list = rows::section(ui, page, &format!("Layouts, {MAX_LAYOUTS} at most"));
+        let list = rows::section(ui, layouts, &format!("{MAX_LAYOUTS} at most"));
         let rest = every_layout().filter(|l| !chosen.contains(l));
         let switches = chosen
             .iter()
@@ -43,12 +45,24 @@ impl KeyboardPage {
                 (rows::switch(ui, list, layout.name, layout.short, is_on), number)
             })
             .collect();
-        Self {
+        let built = Self {
+            link,
             trial,
             shortcuts,
             switches,
             chosen,
-        }
+        };
+        built.show_chosen(ui);
+        built
+    }
+
+    fn show_chosen(&self, ui: &mut Ui) {
+        let names: Vec<&str> = self.chosen.iter().map(|l| l.layout().name).collect();
+        self.link.show(ui, &names.join(", "));
+    }
+
+    pub fn leads_to(&self, id: NodeId) -> Option<Page> {
+        (id == self.link.row).then_some(Page::Layouts)
     }
 
     pub fn spots(&self) -> Vec<(String, NodeId)> {
@@ -69,7 +83,10 @@ impl KeyboardPage {
             return;
         }
         match save_layouts(&wanted) {
-            Ok(()) => self.chosen = wanted,
+            Ok(()) => {
+                self.chosen = wanted;
+                self.show_chosen(ui);
+            }
             Err(e) => {
                 println!("nook-settings: cannot save the layouts: {e:?}");
                 ui.set_checked(switch, !on);

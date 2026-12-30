@@ -5,8 +5,15 @@ extern crate alloc;
 
 mod compositor;
 mod cursor;
+mod effects;
 mod layouts;
 mod outline;
+mod overview;
+mod pointing;
+mod scene;
+mod shortcuts;
+mod slide;
+mod tiles;
 
 use alloc::sync::Arc;
 
@@ -44,13 +51,19 @@ fn events(display: Arc<Mutex<Display>>, reader: input::Client, signal: Notificat
 }
 
 const FRAME_NS: u64 = 16_000_000;
+const LEAST_PAUSE_NS: u64 = 2_000_000;
 const TIDY_NS: u64 = 1_000_000_000;
 
 fn animate(display: Arc<Mutex<Display>>, ticks: Notification) {
     loop {
         ticks.wait();
-        while display.lock().animate() {
-            let _ = hxrt::time::sleep_ns(FRAME_NS);
+        loop {
+            let began = hxrt::time::monotonic_ns();
+            if !display.lock().animate() {
+                break;
+            }
+            let spent = hxrt::time::monotonic_ns().saturating_sub(began);
+            let _ = hxrt::time::sleep_ns(FRAME_NS.saturating_sub(spent).max(spent).max(LEAST_PAUSE_NS));
         }
     }
 }

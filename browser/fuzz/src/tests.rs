@@ -17,8 +17,8 @@ const PICTURES: [&[u8]; 9] = [
     include_bytes!("../seeds/progressive.jpg"),
     include_bytes!("../seeds/grey.jpg"),
     include_bytes!("../seeds/one.ico"),
-    include_bytes!("../../image/samples/lossy.webp"),
-    include_bytes!("../../image/samples/lossless.webp"),
+    include_bytes!("../../../userland/image/samples/lossy.webp"),
+    include_bytes!("../../../userland/image/samples/lossless.webp"),
 ];
 const PACKED: &[u8] = include_bytes!("../../brotli/src/data/sample.br");
 const LEAF: &str = include_str!("../../tls/src/testdata/leaf.pem");
@@ -78,8 +78,8 @@ fn page(html: &str, faces: &'static Typefaces<'static>) -> Page {
 #[test]
 fn damaged_pictures_are_refused_without_a_crash() {
     survive("pictures", &PICTURES, 20_000, |data| {
-        if hxweb_image::size(data).is_ok_and(|(width, height)| u64::from(width) * u64::from(height) < 1 << 20) {
-            let _ = hxweb_image::decode(data);
+        if hximage::size(data).is_ok_and(|(width, height)| u64::from(width) * u64::from(height) < 1 << 20) {
+            let _ = hximage::decode(data);
         }
     });
 }
@@ -93,9 +93,9 @@ fn damaged_compressed_data_is_refused_without_a_crash() {
         0x78, 0x9c, 0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x05, 0x8c, 0x01, 0xf5,
     ];
     survive("inflate", &[zlib], 20_000, |data| {
-        let _ = hxweb_inflate::zlib(data, 1 << 16);
-        let _ = hxweb_inflate::gzip(data, 1 << 16);
-        let _ = hxweb_inflate::inflate(data, 1 << 16);
+        let _ = hxinflate::zlib(data, 1 << 16);
+        let _ = hxinflate::gzip(data, 1 << 16);
+        let _ = hxinflate::inflate(data, 1 << 16);
     });
 }
 

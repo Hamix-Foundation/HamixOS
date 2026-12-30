@@ -4,7 +4,7 @@ use core::fmt;
 use hxdriver::dma::{self, Block};
 use hxdriver::pci::Function;
 use hxdriver::{DeviceError, Mmio};
-use hxhid::Pointer;
+use hxhid::{Gesture, Pointer};
 use hxproto::device::Client;
 use hxrt::space::PAGE_SIZE;
 use hxrt::time;
@@ -101,5 +101,13 @@ impl Feed for Machine {
 
     fn pointer(&self, id: u32, pointer: &Pointer) {
         self.inputs.pointer(id, pointer);
+    }
+
+    fn gesture(&self, id: u32, gesture: &Gesture) {
+        self.inputs.gesture(id, gesture);
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.inputs.now_ms()
     }
 }

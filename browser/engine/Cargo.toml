@@ -8,8 +8,8 @@ publish = false
 [dependencies]
 hxweb-brotli = { path = "../brotli" }
 hxweb-gl = { path = "../webgl" }
-hxweb-inflate = { path = "../inflate" }
-hxweb-image = { path = "../image" }
+hxinflate = { path = "../../userland/inflate" }
+hximage = { path = "../../userland/image" }
 hxdraw = { path = "../../userland/draw" }
 hxweb-js = { path = "../js" }
 hxsign = { path = "../../userland/sign" }

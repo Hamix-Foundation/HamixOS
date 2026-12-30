@@ -8,6 +8,7 @@ mod chrome;
 mod engine;
 mod error;
 mod menus;
+mod rolling;
 mod store;
 mod tabs;
 mod transfer;

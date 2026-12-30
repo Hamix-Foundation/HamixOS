@@ -4,5 +4,8 @@ license = "GPL-3.0-or-later"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+hxproto = { path = "../../proto" }
+
 [lints]
 workspace = true

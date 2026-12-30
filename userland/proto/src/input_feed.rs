@@ -4,7 +4,7 @@ pub const MAX_DEVICES: usize = 32;
 
 crate::protocol! {
     name "hxinputfeed";
-    version (1, 0);
+    version (2, 0);
     errors {
         NoMemory = 1,
         UnknownDevice = 2,

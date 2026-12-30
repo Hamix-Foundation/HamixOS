@@ -1,42 +1,54 @@
 use hxdraw::{Color, ImageMut};
+use hximage::Bitmap;
+use nook_ui::wallpaper::{WALLPAPERS, Wallpaper, cover};
+
+const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../wallpapers/");
+const RED: u32 = 0xffff_0000;
+const BLUE: u32 = 0xff00_00ff;
+
+fn shown(picture: &Bitmap, width: u32, height: u32) -> Vec<u32> {
+    let mut pixels = vec![0; (width * height) as usize];
+    let mut image = ImageMut::new(&mut pixels, width, height, width as usize).unwrap();
+    cover(&mut image, picture).unwrap();
+    pixels
+}
 
 #[test]
-fn sine_is_accurate_enough_for_ridges() {
-    for i in -40..40 {
-        let x = i as f32 * 0.37;
-        assert!((hxdraw::math::sin(x) - x.sin()).abs() < 0.002, "{x}");
+fn every_wallpaper_has_its_picture_and_preview() {
+    for wallpaper in WALLPAPERS {
+        for (path, least) in [(wallpaper.path(), 1920), (wallpaper.preview_path(), 320)] {
+            let file = path.strip_prefix("/usr/share/nook/wallpapers/").unwrap();
+            let bytes = std::fs::read(format!("{DIRECTORY}{file}")).unwrap();
+            let picture = hximage::decode(&bytes).unwrap();
+            assert!(picture.width >= least, "{file}");
+            assert_eq!(picture.width * 5, picture.height * 8, "{file}");
+        }
     }
 }
 
 #[test]
-fn wallpaper_is_opaque_and_darkens_towards_the_bottom() {
-    let (w, h) = (160u32, 90u32);
-    let mut pixels = vec![0u32; (w * h) as usize];
-    nook_ui::wallpaper::paint(
-        &mut ImageMut::new(&mut pixels, w, h, w as usize).unwrap(),
-        nook_ui::wallpaper::Wallpaper::Hills,
-    );
-    assert!(pixels.iter().all(|&p| Color(p).is_opaque()));
-    let luma = |p: u32| (p >> 16 & 0xff) + (p >> 8 & 0xff) + (p & 0xff);
-    assert!(luma(pixels[5]) > luma(pixels[((h - 2) * w + 5) as usize]) + 300);
+fn a_wallpaper_fills_screens_of_any_shape() {
+    let bytes = std::fs::read(format!("{DIRECTORY}previews/great-wave.jpg")).unwrap();
+    let picture = hximage::decode(&bytes).unwrap();
+    for (width, height) in [(320, 200), (300, 90), (90, 300), (1, 1), (161, 101)] {
+        let pixels = shown(&picture, width, height);
+        assert!(pixels.iter().all(|&p| Color(p).is_opaque()), "{width}x{height}");
+    }
 }
 
 #[test]
-fn every_wallpaper_is_opaque_and_facets_have_distinct_planes() {
-    let (w, h) = (160u32, 90u32);
-    for wallpaper in nook_ui::wallpaper::Wallpaper::ALL {
-        let mut pixels = vec![0u32; (w * h) as usize];
-        nook_ui::wallpaper::paint(&mut ImageMut::new(&mut pixels, w, h, w as usize).unwrap(), wallpaper);
-        assert!(pixels.iter().all(|&p| Color(p).is_opaque()), "{}", wallpaper.name());
-    }
-    let mut pixels = vec![0u32; (w * h) as usize];
-    nook_ui::wallpaper::paint(
-        &mut ImageMut::new(&mut pixels, w, h, w as usize).unwrap(),
-        nook_ui::wallpaper::Wallpaper::Facets,
-    );
-    let luma = |p: u32| (p >> 16 & 0xff) + (p >> 8 & 0xff) + (p & 0xff);
-    let mut levels: Vec<u32> = pixels.iter().map(|&p| luma(p) / 24).collect();
-    levels.sort_unstable();
-    levels.dedup();
-    assert!(levels.len() >= 4, "{levels:?}");
+fn the_middle_of_a_wide_picture_stays_in_sight() {
+    let row = [RED, BLUE, BLUE, RED];
+    let picture = Bitmap {
+        width: 4,
+        height: 2,
+        pixels: [row, row].concat(),
+    };
+    assert_eq!(shown(&picture, 2, 2), [BLUE; 4]);
+}
+
+#[test]
+fn names_are_found_in_any_case_and_old_ones_are_not() {
+    assert_eq!(Wallpaper::named("Graphite"), Some(WALLPAPERS[1]));
+    assert_eq!(Wallpaper::named("Hills"), None);
 }

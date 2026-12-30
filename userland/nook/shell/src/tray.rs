@@ -148,7 +148,6 @@ impl<'c> Popover<'c> {
         ui.add(ROOT, Spec::new("box").class("separator"));
         let settings = ui.add(ROOT, Spec::button("Settings…"));
         window.set_layer(LAYER_PANEL)?;
-        window.set_appears(true);
         Ok(Self {
             window,
             open: None,

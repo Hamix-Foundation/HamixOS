@@ -50,10 +50,6 @@ fn preview(ui: &mut Ui, card: NodeId, id: &str, dark: bool) {
 impl ThemePage {
     pub fn build(ui: &mut Ui, page: NodeId) -> Self {
         let current = theme_name();
-        ui.add(
-            page,
-            Spec::label("Colours and shapes of windows, panels and menus.").class("hint"),
-        );
         let grid = ui.add(page, Spec::new("box").class("theme-grid"));
         let themes = installed_themes();
         let mut cards = Vec::new();
@@ -62,11 +58,14 @@ impl ThemePage {
             for info in row_themes {
                 let card = ui.add(
                     row,
-                    Spec::new("card").role(Role::Item).checked(info.id == current).grow(1),
+                    Spec::new("card")
+                        .role(Role::Item)
+                        .checked(info.id == current)
+                        .tooltip(&info.description)
+                        .grow(1),
                 );
                 preview(ui, card, &info.id, info.dark);
                 ui.add(card, Spec::label(&info.name));
-                ui.add(card, Spec::label(&info.description).class("hint").wrap());
                 cards.push((card, info.id.clone()));
             }
             for _ in row_themes.len()..COLUMNS {

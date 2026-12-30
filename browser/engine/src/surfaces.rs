@@ -203,7 +203,7 @@ impl Page {
 
     fn decoded(&self, loaded: &Loaded) -> Option<Pixels> {
         let bitmap = match &loaded.artwork {
-            Artwork::Encoded(bytes) => hxweb_image::decode(bytes).ok()?,
+            Artwork::Encoded(bytes) => hximage::decode(bytes).ok()?,
             Artwork::Vector(document) => {
                 let size = (loaded.width.ceil() as u32, loaded.height.ceil() as u32);
                 pictures::drawn(document, size, &self.fonts)?

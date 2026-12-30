@@ -1,0 +1,53 @@
+@import "../Nook/nook.css";
+
+:root {
+  --window: #2a313b;
+  --view: #323b47;
+  --text: #f3f6fa;
+  --muted: #b6c1cf;
+  --disabled-text: #7b8796;
+  --border: #566375;
+  --edge: #66758a;
+  --edge-soft: #56637599;
+  --rim: #ffffff1a;
+  --sunk: #00000059;
+  --lift: #00000040;
+  --drop: #00000080;
+  --accent: #6fa8e6;
+  --accent-deep: color-mix(in srgb, var(--accent), black 38%);
+  --danger: #ff9b92;
+  --danger-text: #20201e;
+  --folder: #8dbcf0;
+  --selection-inactive-text: #f2f2ee;
+  --text-selection: color-mix(in srgb, var(--accent) 40%, transparent);
+
+  --button-bg: linear-gradient(#4a586b, #3c4858);
+  --button-hover-bg: linear-gradient(#56667c, #465467);
+  --button-pressed-bg: #2b333e;
+  --primary-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
+  --primary-hover-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 18%), color-mix(in srgb, var(--accent-deep), white 6%));
+  --primary-pressed-bg: color-mix(in srgb, var(--accent-deep), black 12%);
+  --flat-hover-bg: #ffffff0f;
+  --flat-pressed-bg: #ffffff1f;
+  --selected-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
+  --title-bg: linear-gradient(#3e4a5a, #343f4d);
+  --title-idle-bg: #323b47;
+  --check-bg: linear-gradient(#3c4757, #323b47);
+  --tab-bg: linear-gradient(#3c4757, #2f3843);
+  --track-bg: #ffffff14;
+  --row-hover: #ffffff0a;
+  --row-line: #ffffff0d;
+  --thumb: #ffffff4c;
+  --popover: #374250;
+  --menu-edge: color-mix(in srgb, var(--accent-deep), black 25%);
+  --menu-rim: #ffffff24;
+  --desk-text: #f2f2ee;
+  --desk-icon: #f2f2ee;
+  --desk-shadow: 0 1px 2px #000000b3;
+  --desk-hover: #ffffff14;
+  --desk-hover-edge: #ffffff1f;
+  --desk-selected: color-mix(in srgb, var(--accent) 30%, transparent);
+  --desk-selected-edge: color-mix(in srgb, var(--accent) 55%, transparent);
+  --panel-bg: #222932e6;
+  --task-glow: linear-gradient(transparent, color-mix(in srgb, var(--accent) 30%, transparent));
+}

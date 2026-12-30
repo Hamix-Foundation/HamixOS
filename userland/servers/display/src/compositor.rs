@@ -2,17 +2,20 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use hxdisplay::card_area;
 use hxdraw::{Color, Damage, Image, ImageMut, Rect};
 use hxkeymap::Pass;
 
 use hxgpu::{Buffer, Canvas, Pool};
 use hxproto::holder::Holder;
-use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, PointerEvent};
+use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED};
 use hxproto::window::{
-    ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE, CURSOR_DEFAULT,
-    ENTER, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY,
-    LAYER_PANEL, LAYOUT, LEAVE, MAX_EDGE, MAX_LAYOUTS, MAX_SESSIONS, MAX_SURFACES, MOTION, Point, RELATIVE, Server,
-    Size, TITLE_MAX, TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
+    ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CLOSE_ASKED, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE,
+    CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
+    LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS,
+    MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED,
+    SCROLL_TOUCHED, SWITCH, Server, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED,
+    Toplevel, WHEEL, WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
@@ -23,9 +26,17 @@ use hxrt::sys::abi::Rights;
 use hxrt::sys::abi::bootinfo::extra::pixel;
 
 use crate::cursor;
+use crate::effects::{Change, Effect, Style};
 use crate::layouts::Layouts;
 use crate::outline;
+use crate::overview::{Overview, Pictures, Release};
+use crate::pointing::Pointers;
+use crate::scene::{Act, Scene, arranged};
+use crate::shortcuts::{Mode, Shortcuts, Wish};
+use crate::slide::Slide;
+use crate::tiles::{Tile, solid_bounds};
 
+const BAND_ROWS: u32 = 32;
 const SESSION_BASE: usize = 1 << 40;
 const QUEUE_LIMIT: usize = 256;
 const SCREENS_PER_SESSION: u64 = 4;
@@ -33,6 +44,14 @@ const SESSION_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::
 const DARKEN_NS: u64 = 450_000_000;
 const REVEAL_NS: u64 = 550_000_000;
 const OPAQUE: u32 = 255;
+const PLAIN_EFFECTS: Effects = Effects {
+    motion: MOTION_GLIDE,
+    accent: 0xff8e_95a0,
+    desktops: 1,
+    switches_everywhere: false,
+    lifts_windows: true,
+};
+const DIMMED: u32 = 96;
 const INVITATION_NS: u64 = 10_000_000_000;
 
 fn eased(elapsed: u64, span: u64) -> u32 {
@@ -76,7 +95,26 @@ struct Session {
 }
 
 impl Session {
+    fn merges_scroll(&mut self, event: &Event) -> bool {
+        let Some(last) = self.events.back_mut() else {
+            return false;
+        };
+        let is_same = (last.kind, last.surface, last.code) == (SCROLL, event.surface, event.code);
+        if event.kind != SCROLL || !is_same || event.scroll_phase() != SCROLL_MOVED {
+            return false;
+        }
+        let ((x, y), (more_x, more_y)) = (last.scroll(), event.scroll());
+        let (Ok(x), Ok(y)) = (i16::try_from(x + more_x), i16::try_from(y + more_y)) else {
+            return false;
+        };
+        last.value = Event::packed_scroll(x.into(), y.into());
+        true
+    }
+
     fn push(&mut self, event: Event) {
+        if self.merges_scroll(&event) {
+            return;
+        }
         let coalesced = event.kind == MOTION
             && self
                 .events
@@ -101,15 +139,18 @@ impl Session {
     }
 }
 
-struct Surface {
-    owner: usize,
+pub struct Surface {
+    pub owner: usize,
     buffer: Buffer,
     width: u32,
     height: u32,
     x: i32,
     y: i32,
-    layer: u8,
-    reserved: (u32, u32),
+    pub layer: u8,
+    pub reserved: (u32, u32),
+    pub is_filling: bool,
+    pub is_solid: bool,
+    desktop: u8,
     cursor: u8,
     title: Vec<u8>,
     app: Bytes<APP_MAX>,
@@ -117,11 +158,26 @@ struct Surface {
 }
 
 impl Surface {
-    fn area(&self) -> Rect {
+    pub fn area(&self) -> Rect {
         Rect::new(self.x, self.y, self.width, self.height)
     }
 
-    fn image(&self) -> Option<Image<'_>> {
+    fn is_opaque(&self, area: Rect) -> bool {
+        self.image().is_some_and(|image| {
+            let mut rows = area.y as u32..area.y as u32 + area.height;
+            rows.all(|y| {
+                let row = image.row(y, area.x as u32, area.width as usize);
+                row.iter().all(|&pixel| Color(pixel).is_opaque())
+            })
+        })
+    }
+
+    pub fn body(&self) -> Rect {
+        self.image()
+            .map_or(self.area(), |image| solid_bounds(&image).offset(self.x, self.y))
+    }
+
+    pub fn image(&self) -> Option<Image<'_>> {
         Image::new(self.buffer.pixels(), self.width, self.height, self.width as usize).ok()
     }
 }
@@ -129,6 +185,11 @@ impl Surface {
 struct Screen {
     canvas: Canvas,
     background: Vec<u32>,
+}
+
+struct Switcher {
+    windows: Vec<u32>,
+    marked: usize,
 }
 
 pub struct Display {
@@ -142,6 +203,19 @@ pub struct Display {
     sessions: BTreeMap<usize, Session>,
     surfaces: BTreeMap<u32, Surface>,
     stack: Vec<u32>,
+    away: Vec<u32>,
+    filling: Option<u32>,
+    desktop: u8,
+    effects: Effects,
+    style: Style,
+    acts: Vec<Act>,
+    slide: Option<Slide>,
+    overview: Option<Overview>,
+    asked: Option<(usize, u32)>,
+    switcher: Option<Switcher>,
+    clock: u64,
+    pointers: Pointers,
+    shortcuts: Shortcuts,
     focus: Option<u32>,
     focused_before: Vec<u32>,
     hover: Option<u32>,
@@ -167,6 +241,17 @@ fn scale(value: i32, extent: u32) -> i32 {
     let span = i64::from(extent.saturating_sub(1));
     let whole = i64::from(ABSOLUTE_MAX);
     ((i64::from(value.clamp(0, ABSOLUTE_MAX)) * span + whole / 2) / whole) as i32
+}
+
+fn bands(area: Rect) -> impl Iterator<Item = Rect> {
+    (0..area.height).step_by(BAND_ROWS as usize).map(move |top| {
+        Rect::new(
+            area.x,
+            area.y + top as i32,
+            area.width,
+            BAND_ROWS.min(area.height - top),
+        )
+    })
 }
 
 impl Display {
@@ -197,6 +282,19 @@ impl Display {
             sessions: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             stack: Vec::new(),
+            away: Vec::new(),
+            filling: None,
+            desktop: 0,
+            effects: PLAIN_EFFECTS,
+            style: Style::default(),
+            acts: Vec::new(),
+            slide: None,
+            overview: None,
+            asked: None,
+            switcher: None,
+            clock: 0,
+            pointers: Pointers::default(),
+            shortcuts: Shortcuts::default(),
             focus: None,
             focused_before: Vec::new(),
             manager: None,
@@ -251,7 +349,7 @@ impl Display {
     }
 
     fn update_activation(&mut self) {
-        match (self.stack.is_empty(), self.screen.is_some()) {
+        match (self.stack.is_empty() && self.away.is_empty(), self.screen.is_some()) {
             (false, false) => match self.activate() {
                 Ok(screen) => {
                     self.screen = Some(screen);
@@ -263,6 +361,7 @@ impl Display {
             (true, true) => {
                 self.screen = None;
                 self.transition = None;
+                self.forget_effects();
                 self.damage.clear();
                 let _ = self.input.release();
                 self.buttons = 0;
@@ -276,62 +375,108 @@ impl Display {
         if self.transition.is_some() {
             return;
         }
-        let Self {
-            screen,
-            damage,
-            surfaces,
-            stack,
-            cursor,
-            swap,
-            size,
-            hover,
-            outline,
-            ..
-        } = self;
-        let Some(screen) = screen else {
-            damage.clear();
+        let shape = match self.overview {
+            Some(_) => CURSOR_DEFAULT,
+            None => self
+                .hover
+                .and_then(|h| self.surfaces.get(&h))
+                .map_or(CURSOR_DEFAULT, |s| s.cursor),
+        };
+        let damage = core::mem::take(&mut self.damage);
+        for &area in damage.rects() {
+            self.paint(area, Some(shape), OPAQUE);
+        }
+    }
+
+    fn paint(&mut self, area: Rect, pointer: Option<u8>, alpha: u32) {
+        let Size { width, height } = self.size;
+        let bounds = self.bounds();
+        let area = area.intersect(&bounds);
+        let Some(screen) = self.screen.as_mut().filter(|_| !area.is_empty()) else {
             return;
         };
-        let shape = hover
-            .and_then(|h| surfaces.get(&h))
-            .map_or(CURSOR_DEFAULT, |s| s.cursor);
-        for &area in damage.rects() {
-            let pointer = Pointer { at: *cursor, shape };
-            let frame = outline.map(|(_, frame)| frame);
-            paint(
-                screen,
-                surfaces,
-                stack,
-                *size,
-                area,
-                frame,
-                Some(pointer),
-                *swap,
-                OPAQUE,
-            );
+        let Ok(background) = Image::new(&screen.background, width, height, width as usize) else {
+            return;
+        };
+        let Ok(mut target) = ImageMut::new(&mut screen.canvas, width, height, width as usize) else {
+            return;
+        };
+        let is_label = |id: &u32| {
+            let stays = |s: &Surface| s.layer == LAYER_OVERLAY || s.reserved != (0, 0);
+            self.surfaces.get(id).is_some_and(stays)
+        };
+        let is_above = |id: &u32| {
+            let is_whole = self.slide.as_ref().is_some_and(|slide| slide.area == bounds);
+            let floats = |s: &Surface| s.layer > LAYER_NORMAL && (s.reserved == (0, 0) || is_whole);
+            self.slide.as_ref().is_some_and(|slide| slide.kept.contains(id))
+                || self.surfaces.get(id).is_some_and(floats)
+        };
+        let chosen = |wanted: &dyn Fn(&u32) -> bool| -> Vec<u32> {
+            self.stack.iter().copied().filter(|id| wanted(id)).collect()
+        };
+        let raised = match (&self.overview, &self.slide) {
+            (Some(_), _) => chosen(&is_label),
+            (None, Some(_)) => chosen(&is_above),
+            (None, None) => Vec::new(),
+        };
+        let scene = |stack| Scene {
+            surfaces: &self.surfaces,
+            stack,
+            acts: &self.acts,
+            clock: self.clock,
+        };
+        let (everything, raised) = (scene(&self.stack), scene(&raised));
+        let accent = Color(self.effects.accent);
+        for band in bands(area) {
+            target.set_clip(band);
+            match (&self.overview, &self.slide) {
+                (Some(overview), _) => {
+                    overview.draw(&mut target, &self.surfaces, accent, band, self.clock);
+                    raised.draw(&mut target, None, band);
+                }
+                (None, Some(slide)) => {
+                    if slide.area.intersect(&band) != band {
+                        everything.draw(&mut target, Some(&background), band);
+                    }
+                    slide.draw(&mut target, band, self.clock);
+                    raised.draw(&mut target, None, band);
+                }
+                (None, None) => everything.draw(&mut target, Some(&background), band),
+            }
+            if let (Some((_, frame)), Some(_)) = (self.outline, pointer) {
+                outline::draw(&mut target, frame, band);
+            }
+            if let Some(shape) = pointer {
+                cursor::draw(&mut target, shape, self.cursor.0, self.cursor.1, band);
+            }
+            match (alpha == OPAQUE, self.swap) {
+                (true, false) => {}
+                (true, true) => target.map(band, Color::swap_red_blue),
+                (false, false) => target.map(band, |c| c.fade(alpha)),
+                (false, true) => target.map(band, |c| c.fade(alpha).swap_red_blue()),
+            }
         }
-        damage.clear();
+        let _ = screen
+            .canvas
+            .flush_rect(area.x as u32, area.y as u32, area.width, area.height);
     }
 
     pub fn animate(&mut self) -> bool {
-        let Some(started) = self.transition else {
-            return false;
-        };
+        match self.transition {
+            Some(started) => self.take_over(started),
+            None => self.advance(),
+        }
+    }
+
+    fn take_over(&mut self, started: u64) -> bool {
         let full = self.bounds();
-        let Self {
-            screen,
-            surfaces,
-            stack,
-            swap,
-            size,
-            ..
-        } = self;
-        let Some(screen) = screen else {
-            return false;
-        };
         match phase(hxrt::time::monotonic_ns().saturating_sub(started)) {
-            Phase::Darken(alpha) => paint(screen, surfaces, &[], *size, full, None, None, *swap, alpha),
-            Phase::Reveal(alpha) => paint(screen, surfaces, stack, *size, full, None, None, *swap, alpha),
+            Phase::Darken(alpha) => {
+                let shown = core::mem::take(&mut self.stack);
+                self.paint(full, None, alpha);
+                self.stack = shown;
+            }
+            Phase::Reveal(alpha) => self.paint(full, None, alpha),
             Phase::Done => {
                 self.transition = None;
                 self.damage.add(full);
@@ -341,6 +486,110 @@ impl Display {
             }
         }
         true
+    }
+
+    fn advance(&mut self) -> bool {
+        self.clock = hxrt::time::monotonic_ns();
+        let clock = self.clock;
+        for act in &self.acts {
+            if let Some(area) = act.bounds(&self.surfaces) {
+                self.damage.add(area);
+            }
+        }
+        self.acts.retain(|act| !act.effect.is_over(clock));
+        if let Some(slide) = &self.slide {
+            self.damage.add(slide.area);
+            if slide.is_over(clock) {
+                self.slide = None;
+            }
+        }
+        self.advance_overview();
+        self.fill_cards();
+        self.compose();
+        !self.acts.is_empty() || self.slide.is_some() || self.overview.as_ref().is_some_and(Overview::is_moving)
+    }
+
+    fn advance_overview(&mut self) {
+        let Some(overview) = &mut self.overview else {
+            return;
+        };
+        let before = overview.marked();
+        if let Some(changed) = overview.advance(self.clock) {
+            self.damage.add(changed);
+        }
+        let is_turned = overview.marked() != before;
+        if overview.is_closed(self.clock) {
+            self.end_overview();
+        }
+        if is_turned {
+            self.tell_manager(DESKTOP);
+        }
+    }
+
+    fn end_overview(&mut self) {
+        self.overview = None;
+        self.asked = None;
+        self.damage.add(self.bounds());
+        self.tell_manager(DESKTOP);
+    }
+
+    fn forget_effects(&mut self) {
+        self.acts.clear();
+        self.slide = None;
+        if self.overview.is_some() {
+            self.end_overview();
+        }
+    }
+
+    fn wake_animator(&mut self) {
+        self.clock = hxrt::time::monotonic_ns();
+        self.animator.signal();
+    }
+
+    fn drop_act(&mut self, surface: u32) {
+        let dropped = self.acts.iter().filter(|act| act.surface == surface);
+        for area in dropped.filter_map(|act| act.bounds(&self.surfaces)) {
+            self.damage.add(area);
+        }
+        self.acts.retain(|act| act.surface != surface);
+    }
+
+    fn begin(&mut self, surface: u32, change: Change) {
+        self.drop_act(surface);
+        let is_calm = self.style == Style::None || self.screen.is_none() || self.transition.is_some();
+        if is_calm || self.slide.is_some() || self.overview.is_some() {
+            return;
+        }
+        let Some(s) = self.surfaces.get(&surface) else {
+            return;
+        };
+        let is_moving = match s.layer {
+            LAYER_NORMAL => true,
+            LAYER_PANEL => s.reserved == (0, 0),
+            _ => false,
+        };
+        if !is_moving {
+            return;
+        }
+        let area = s.area();
+        let middle = area.y + area.height as i32 / 2;
+        let is_from_below = s.layer == LAYER_NORMAL || middle > self.size.height as i32 / 2;
+        let under = self.stack.iter().position(|&id| id == surface);
+        let act = Act {
+            surface,
+            ghost: None,
+            above: under
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| self.stack.get(at).copied()),
+            effect: Effect {
+                change,
+                style: self.style,
+                is_from_below,
+                started: hxrt::time::monotonic_ns(),
+            },
+        };
+        self.acts.push(act);
+        self.wake_animator();
     }
 
     fn send(&mut self, surface: u32, kind: u8, code: u16, value: u32) {
@@ -416,6 +665,17 @@ impl Display {
         }
     }
 
+    fn arrange(&mut self) {
+        let (stack, filling) = arranged(core::mem::take(&mut self.stack), &self.surfaces);
+        self.stack = stack;
+        if core::mem::replace(&mut self.filling, filling) != filling {
+            let docks = self.stack.iter().filter_map(|id| self.surfaces.get(id));
+            for dock in docks.filter(|s| s.reserved != (0, 0)) {
+                self.damage.add(dock.area());
+            }
+        }
+    }
+
     fn previous_focus(&self) -> Option<u32> {
         let shown = |s: &&u32| self.stack.contains(s);
         self.focused_before
@@ -431,15 +691,10 @@ impl Display {
     }
 
     fn raise(&mut self, surface: u32) {
-        let layer = self.layer_of(surface);
         let before = self.stack.clone();
         self.stack.retain(|&s| s != surface);
-        let at = self
-            .stack
-            .iter()
-            .rposition(|&s| self.layer_of(s) <= layer)
-            .map_or(0, |i| i + 1);
-        self.stack.insert(at, surface);
+        self.stack.push(surface);
+        self.arrange();
         if self.stack != before
             && let Some(s) = self.surfaces.get(&surface)
         {
@@ -450,6 +705,21 @@ impl Display {
     pub fn key(&mut self, key: KeyEvent) {
         if key.action != hxproto::input::RELEASED {
             self.invitation.take_if(|i| i.guest == Guest::Anyone);
+        }
+        if self.manager.is_some() {
+            let mode = match (&self.overview, &self.switcher) {
+                (Some(_), _) => Mode::Overview,
+                (None, Some(_)) => Mode::Switcher,
+                (None, None) => Mode::Plain,
+            };
+            let answer = self.shortcuts.key(key.code, key.action, mode);
+            if let Some(wish) = answer.wish {
+                self.grant(wish);
+            }
+            if answer.is_swallowed {
+                let _ = self.layouts.key(key.code, key.action);
+                return;
+            }
         }
         let pass = self.layouts.key(key.code, key.action);
         if matches!(pass, Pass::On | Pass::OnAndSwitch)
@@ -468,6 +738,9 @@ impl Display {
         if self.screen.is_none() {
             return;
         }
+        let Some(event) = self.pointers.adjust(event) else {
+            return;
+        };
         let old = self.cursor;
         let (width, height) = (self.size.width, self.size.height);
         let delta = match event.absolute {
@@ -508,6 +781,9 @@ impl Display {
             self.damage.add(cursor::area(position.0, position.1));
             self.cursor = position;
         }
+        if self.overview.is_some() {
+            return self.point_overview(&event);
+        }
         let under = self.surface_at(position.0, position.1);
         let target = match self.buttons {
             0 => under,
@@ -543,7 +819,631 @@ impl Display {
             }
         }
         if let (true, Some(t)) = (event.wheel != 0, under) {
-            self.send(t, WHEEL, 0, event.wheel as u32);
+            self.send(t, WHEEL, self.pointers.wheel_code(), event.wheel as u32);
+        }
+        if let Some(t) = under {
+            self.scroll(t, &event);
+        }
+    }
+
+    fn scroll(&mut self, surface: u32, event: &PointerEvent) {
+        let fits = |value: i32| value.clamp(i16::MIN.into(), i16::MAX.into());
+        let (x, y) = (fits(event.scroll_x), fits(event.scroll_y));
+        let steps = [
+            (event.touch & TOUCH_BEGAN != 0, SCROLL_TOUCHED),
+            ((x, y) != (0, 0), SCROLL_MOVED),
+            (event.touch & TOUCH_ENDED != 0, SCROLL_RELEASED),
+        ];
+        for (_, phase) in steps.into_iter().filter(|(is_on, _)| *is_on) {
+            let value = if phase == SCROLL_MOVED {
+                Event::packed_scroll(x, y)
+            } else {
+                0
+            };
+            self.send(surface, SCROLL, self.pointers.scroll_code(phase), value);
+        }
+    }
+
+    fn point_overview(&mut self, event: &PointerEvent) {
+        let (was_held, is_held) = (self.buttons != 0, event.buttons != 0);
+        self.buttons = event.buttons;
+        let (x, y) = self.cursor;
+        let now = hxrt::time::monotonic_ns();
+        let surfaces = &self.surfaces;
+        let Some(overview) = self.overview.as_mut().filter(|o| !o.is_closing()) else {
+            return;
+        };
+        let before = overview.marked();
+        if event.wheel != 0 {
+            overview.step(event.wheel < 0, now);
+        }
+        if event.scroll_x != 0 || event.scroll_y != 0 {
+            let is_sideways = event.scroll_x.abs() > event.scroll_y.abs();
+            overview.drag(if is_sideways { event.scroll_x } else { event.scroll_y });
+            self.damage.add(overview.strip());
+        }
+        if event.touch & TOUCH_ENDED != 0 {
+            overview.let_go(now);
+        }
+        if is_held && !was_held {
+            overview.press(x, y, now);
+        }
+        let was_carrying = overview.is_carrying();
+        if is_held && let Some(changed) = overview.carry(x, y, surfaces, now) {
+            self.damage.add(changed);
+        }
+        let released = match was_held && !is_held {
+            true => overview.release((x, y), surfaces, now),
+            false => Release::Nothing,
+        };
+        let is_repointed = self.effects.lifts_windows && !is_held && !was_held && overview.point(x, y, surfaces, now);
+        let has_changed = overview.marked() != before || is_repointed || overview.is_carrying() != was_carrying;
+        if has_changed {
+            self.damage.add(overview.strip());
+            self.tell_manager(DESKTOP);
+        }
+        match released {
+            Release::Nothing => {}
+            Release::Chosen { card, window } => self.leave_overview(card.map(|card| card as u8), window),
+            Release::Dropped { window, card } => {
+                self.damage.add(self.bounds());
+                self.send_to(window, card as u8);
+            }
+            Release::Closed(window) => {
+                self.asked = self.owner_of(Some(window)).map(|owner| (owner, window));
+                self.send(window, CLOSE_ASKED, 0, 1);
+            }
+        }
+        if self.overview.as_ref().is_some_and(Overview::is_moving) {
+            self.wake_animator();
+        }
+    }
+
+    fn companions(&self, window: u32) -> Vec<u32> {
+        let owner = self.owner_of(Some(window));
+        let goes = |id: &u32| {
+            let is_dialog = self.surfaces.get(id).is_some_and(|s| s.title.is_empty());
+            *id == window || (is_dialog && self.owner_of(Some(*id)) == owner)
+        };
+        self.windows_on(self.desktop_of(window))
+            .into_iter()
+            .filter(goes)
+            .collect()
+    }
+
+    fn send_to(&mut self, window: u32, desktop: u8) {
+        if !self.surfaces.contains_key(&window) || desktop == self.desktop_of(window) {
+            return;
+        }
+        let group = self.companions(window);
+        self.stack.retain(|id| !group.contains(id));
+        self.away.retain(|id| !group.contains(id));
+        let listed = match desktop == self.desktop {
+            true => &mut self.stack,
+            false => &mut self.away,
+        };
+        listed.extend(&group);
+        for id in group.iter().chain([&window]) {
+            if let Some(s) = self.surfaces.get_mut(id) {
+                s.desktop = desktop;
+            }
+        }
+        self.focused_before.retain(|id| *id != window);
+        self.focused_before.push(window);
+        self.arrange();
+        self.refocus();
+        self.tell_manager(DESKTOP);
+        self.windows_changed();
+        println!("hxdisplay: window goes to desktop {}", desktop + 1);
+    }
+
+    fn refocus(&mut self) {
+        let on_desktop = |id: &&u32| self.stack.contains(id) && self.is_tied(**id);
+        let backdrop = || self.stack.iter().find(|id| self.layer_of(**id) == LAYER_BACKGROUND);
+        let focus = self.focused_before.iter().rev().find(on_desktop).or_else(backdrop);
+        self.set_focus(focus.copied());
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        let is_open = self.overview.is_some();
+        match wish {
+            Wish::Visit(desktop) if is_open => self.close_overview(Some(desktop)),
+            Wish::Visit(desktop) => self.visit(desktop, &[]),
+            Wish::Carry(desktop) => self.carry(desktop),
+            Wish::Next | Wish::Previous => {
+                let is_forward = wish == Wish::Next;
+                match &mut self.overview {
+                    Some(overview) if !overview.is_closing() => {
+                        overview.step(is_forward, hxrt::time::monotonic_ns());
+                    }
+                    Some(_) => return,
+                    None => self.open_overview(),
+                }
+                self.tell_manager(DESKTOP);
+                self.wake_animator();
+            }
+            Wish::Switch { is_forward } => self.step_switcher(is_forward),
+            Wish::TakeWindow => {
+                let switcher = self.close_switcher();
+                let chosen = switcher.and_then(|s| s.windows.get(s.marked).copied());
+                if let Some(chosen) = chosen {
+                    self.bring(chosen);
+                }
+            }
+            Wish::KeepWindow => {
+                self.close_switcher();
+            }
+            Wish::Accept => self.accept_marked(),
+            Wish::Cancel => {
+                let now = hxrt::time::monotonic_ns();
+                match self.overview.as_mut().filter(|o| o.is_carrying()) {
+                    Some(overview) => {
+                        overview.put_back(&self.surfaces, now);
+                        self.damage.add(self.bounds());
+                        self.tell_manager(DESKTOP);
+                        self.wake_animator();
+                    }
+                    None => self.close_overview(None),
+                }
+            }
+            Wish::LetGo => {
+                let now = hxrt::time::monotonic_ns();
+                if self.overview.as_ref().is_some_and(|o| !o.stays_open(now)) {
+                    self.accept_marked();
+                }
+            }
+        }
+    }
+
+    fn switchable(&self) -> Vec<u32> {
+        let is_listed = |id: &u32| {
+            let is_near = self.effects.switches_everywhere || self.desktop_of(*id) == self.desktop;
+            is_near && self.is_toplevel(*id) && self.is_tied(*id)
+        };
+        let recent = self.focused_before.iter().rev();
+        let never_focused = self.surfaces.keys().filter(|id| !self.focused_before.contains(id));
+        recent.chain(never_focused).copied().filter(is_listed).collect()
+    }
+
+    fn step_switcher(&mut self, is_forward: bool) {
+        let mut switcher = self.switcher.take().unwrap_or_else(|| {
+            let windows = self.switchable();
+            let is_away = self.active_toplevel().is_none() || self.active_toplevel() != windows.first().copied();
+            let before_first = windows.len().saturating_sub(1);
+            Switcher {
+                marked: if is_away && is_forward { before_first } else { 0 },
+                windows,
+            }
+        });
+        let count = switcher.windows.len();
+        if count == 0 {
+            return;
+        }
+        let step = if is_forward { 1 } else { count - 1 };
+        switcher.marked = (switcher.marked + step) % count;
+        let marked = switcher.windows[switcher.marked];
+        self.switcher = Some(switcher);
+        self.tell_switch(marked);
+    }
+
+    fn tell_switch(&mut self, marked: u32) {
+        if let Some(manager) = self.manager {
+            self.send(manager, SWITCH, 0, marked);
+        }
+    }
+
+    fn close_switcher(&mut self) -> Option<Switcher> {
+        let closed = self.switcher.take()?;
+        self.tell_switch(0);
+        Some(closed)
+    }
+
+    fn candidate(&self, badge: usize, index: u32) -> Result<Option<u32>, Error> {
+        self.require_manager(badge)?;
+        let windows = self.switcher.as_ref().map(|s| &s.windows);
+        Ok(windows.and_then(|w| w.get(index as usize)).copied())
+    }
+
+    fn bring(&mut self, surface: u32) {
+        if self.active_toplevel() == Some(surface) || !self.is_toplevel(surface) {
+            return;
+        }
+        let Some(owner) = self.owner_of(Some(surface)) else {
+            return;
+        };
+        self.visit(self.desktop_of(surface), &[]);
+        if let Err(e) = self.set_visible(owner, surface, true, true) {
+            println!("hxdisplay: cannot bring a window: {e:?}");
+        }
+        self.compose();
+    }
+
+    fn accept_marked(&mut self) {
+        let marked = self.overview.as_ref().map(Overview::marked);
+        self.close_overview(marked);
+    }
+
+    fn is_tied(&self, surface: u32) -> bool {
+        self.layer_of(surface) == LAYER_NORMAL
+    }
+
+    fn desktop_of(&self, surface: u32) -> u8 {
+        self.surfaces.get(&surface).map_or(self.desktop, |s| s.desktop)
+    }
+
+    fn windows_on(&self, desktop: u8) -> Vec<u32> {
+        let listed = if desktop == self.desktop {
+            &self.stack
+        } else {
+            &self.away
+        };
+        let is_there = |id: &u32| self.is_tied(*id) && self.desktop_of(*id) == desktop;
+        listed.iter().copied().filter(is_there).collect()
+    }
+
+    fn sliding(&mut self, carried: &[u32]) -> Option<Slide> {
+        if self.style == Style::None || self.overview.is_some() || self.screen.is_none() || self.transition.is_some() {
+            return None;
+        }
+        if let Some(slide) = self.slide.take().filter(|_| carried.is_empty()) {
+            return Some(slide);
+        }
+        let area = match self.filling {
+            Some(_) => self.bounds(),
+            None => {
+                let work = self.work_area();
+                Rect::new(work.x, work.y, work.width, work.height)
+            }
+        };
+        let pixels = self.view_of(self.desktop, carried)?;
+        Some(Slide::new(area, self.desktop, pixels, hxrt::time::monotonic_ns()))
+    }
+
+    fn view_of(&self, desktop: u8, without: &[u32]) -> Option<Vec<u32>> {
+        let mut pixels = self.blank()?;
+        self.picture_of(desktop, without, &mut pixels);
+        Some(pixels)
+    }
+
+    fn visit(&mut self, desktop: u8, carried: &[u32]) {
+        if desktop == self.desktop || desktop >= self.effects.desktops {
+            return;
+        }
+        let slide = self.sliding(carried);
+        let entering: Vec<u32> = self.windows_on(desktop);
+        let (leaving, kept): (Vec<u32>, Vec<u32>) = core::mem::take(&mut self.stack)
+            .into_iter()
+            .partition(|id| self.is_tied(*id) && !carried.contains(id));
+        self.away.retain(|id| !entering.contains(id));
+        self.away.extend(&leaving);
+        self.stack = entering.iter().copied().chain(kept).collect();
+        self.desktop = desktop;
+        self.arrange();
+        self.acts.clear();
+        self.damage.add(self.bounds());
+        self.slide = slide.and_then(|mut slide| {
+            if !slide.has(desktop) {
+                slide.add(desktop, self.view_of(desktop, carried)?);
+            }
+            slide.kept = carried.to_vec();
+            slide.aim(desktop, hxrt::time::monotonic_ns());
+            if self.filling.is_some() {
+                slide.area = self.bounds();
+            }
+            Some(slide)
+        });
+        self.hover = None;
+        self.held_on = None;
+        self.refocus();
+        self.tell_manager(DESKTOP);
+        self.windows_changed();
+        self.wake_animator();
+        println!("hxdisplay: desktop {}", desktop + 1);
+    }
+
+    fn carry(&mut self, desktop: u8) {
+        let Some(chosen) = self.focus.filter(|&f| self.is_tied(f) && self.stack.contains(&f)) else {
+            return;
+        };
+        if self.overview.is_some() || desktop >= self.effects.desktops {
+            return;
+        }
+        let carried = self.companions(chosen);
+        for id in &carried {
+            if let Some(s) = self.surfaces.get_mut(id) {
+                s.desktop = desktop;
+            }
+        }
+        self.visit(desktop, &carried);
+    }
+
+    fn blank(&self) -> Option<Vec<u32>> {
+        let mut pixels = Vec::new();
+        let count = self.size.width as usize * self.size.height as usize;
+        pixels.try_reserve_exact(count).ok()?;
+        pixels.resize(count, Color::BLACK.0);
+        Some(pixels)
+    }
+
+    fn picture(&self, stack: &[u32], pixels: &mut [u32]) {
+        let Size { width, height } = self.size;
+        let Ok(mut target) = ImageMut::new(pixels, width, height, width as usize) else {
+            return;
+        };
+        let background = self
+            .screen
+            .as_ref()
+            .and_then(|s| Image::new(&s.background, width, height, width as usize).ok());
+        let scene = Scene {
+            surfaces: &self.surfaces,
+            stack,
+            acts: &[],
+            clock: self.clock,
+        };
+        scene.draw(&mut target, background.as_ref(), self.bounds());
+    }
+
+    fn picture_of(&self, desktop: u8, without: &[u32], pixels: &mut [u32]) {
+        let is_backdrop = |id: &u32| self.layer_of(*id) == LAYER_BACKGROUND;
+        let mut shown: Vec<u32> = self.stack.iter().copied().filter(is_backdrop).collect();
+        shown.extend(self.windows_on(desktop).iter().filter(|id| !without.contains(id)));
+        self.picture(&arranged(shown, &self.surfaces).0, pixels);
+    }
+
+    fn overview_pictures(&self) -> Option<Pictures> {
+        let Size { width, height } = self.size;
+        let is_wallpaper = |id: &u32| self.layer_of(*id) == LAYER_BACKGROUND;
+        let shown: Vec<u32> = self.stack.iter().copied().filter(is_wallpaper).collect();
+        let mut wallpaper = self.blank()?;
+        self.picture(&shown, &mut wallpaper);
+        let card = card_area(self.size);
+        let mut small = Vec::new();
+        small.try_reserve_exact(card.area() as usize).ok()?;
+        let image = Image::new(&wallpaper, width, height, width as usize).ok()?;
+        hxdraw::shrink(&image, card.width, card.height, &mut small);
+        let mut average = Vec::new();
+        hxdraw::shrink(&image, 1, 1, &mut average);
+        let backdrop = average
+            .first()
+            .map_or(Color::BLACK, |&c| Color::BLACK.mix(Color(c), DIMMED));
+        Some(Pictures {
+            wallpaper,
+            small,
+            backdrop,
+        })
+    }
+
+    fn tiles_on(&self, desktop: u8) -> Vec<Tile> {
+        let is_hidden = |id: &u32, s: &Surface| s.minimized && s.desktop == desktop && self.is_toplevel(*id);
+        let hidden = self.surfaces.iter().filter(|(id, s)| is_hidden(id, s));
+        let mut tiles: Vec<Tile> = hidden.map(|(&id, s)| Tile::new(id, s.area(), s.body(), true)).collect();
+        for id in self.windows_on(desktop) {
+            let Some(surface) = self.surfaces.get(&id).filter(|_| !tiles.iter().any(|t| t.window == id)) else {
+                continue;
+            };
+            let is_parent = |t: &&mut Tile| !t.is_minimized && self.owner_of(Some(t.window)) == Some(surface.owner);
+            match tiles
+                .iter_mut()
+                .rev()
+                .find(is_parent)
+                .filter(|_| surface.title.is_empty())
+            {
+                Some(parent) => parent.attach(id, surface.area()),
+                None => tiles.push(Tile::new(id, surface.area(), surface.body(), false)),
+            }
+        }
+        tiles
+    }
+
+    fn fill_card(&mut self, index: usize) {
+        let tiles = self.tiles_on(index as u8);
+        if let Some(overview) = &mut self.overview {
+            overview.give(index, tiles, &self.surfaces);
+        }
+    }
+
+    fn fill_cards(&mut self) {
+        while let Some(index) = self.overview.as_ref().and_then(Overview::missing) {
+            self.fill_card(index);
+        }
+    }
+
+    fn open_overview(&mut self) {
+        if self.effects.desktops < 2 || self.screen.is_none() || self.transition.is_some() || self.buttons != 0 {
+            return;
+        }
+        self.acts.clear();
+        self.slide = None;
+        let Some(pictures) = self.overview_pictures() else {
+            println!("hxdisplay: no memory to show the desktops");
+            return;
+        };
+        self.overview = Some(Overview::new(
+            self.size,
+            self.effects.desktops.into(),
+            pictures,
+            self.desktop.into(),
+            hxrt::time::monotonic_ns(),
+            self.style != Style::None,
+        ));
+        self.fill_cards();
+        if let Some(left) = self.hover.take() {
+            self.send(left, LEAVE, 0, 0);
+        }
+        self.damage.add(self.bounds());
+        println!("hxdisplay: showing {} desktops", self.effects.desktops);
+    }
+
+    fn close_overview(&mut self, chosen: Option<u8>) {
+        self.leave_overview(chosen, None);
+    }
+
+    fn leave_overview(&mut self, chosen: Option<u8>, window: Option<u32>) {
+        let chosen = chosen.unwrap_or(self.desktop);
+        let now = hxrt::time::monotonic_ns();
+        let Some(overview) = self.overview.as_mut().filter(|o| !o.is_closing()) else {
+            return;
+        };
+        if chosen >= self.effects.desktops {
+            return;
+        }
+        overview.put_back(&self.surfaces, now);
+        if overview.lacks(chosen.into()) {
+            self.fill_card(chosen.into());
+        }
+        self.visit(chosen, &[]);
+        if let Some((window, owner)) = window.and_then(|w| Some((w, self.owner_of(Some(w))?)))
+            && let Err(e) = self.set_visible(owner, window, true, true)
+        {
+            println!("hxdisplay: cannot bring a window: {e:?}");
+        }
+        match (&mut self.overview, self.style) {
+            (Some(overview), style) if style != Style::None => {
+                overview.close(chosen.into(), window, &self.surfaces, hxrt::time::monotonic_ns());
+            }
+            _ => self.end_overview(),
+        }
+        self.tell_manager(DESKTOP);
+        self.wake_animator();
+    }
+
+    fn set_effects(&mut self, badge: usize, effects: Effects) -> Result<(), Error> {
+        self.require_manager(badge)?;
+        let style = Style::from_number(effects.motion).ok_or(Error::BadEffects)?;
+        if !(1..=MAX_DESKTOPS).contains(&effects.desktops) {
+            return Err(Error::BadEffects);
+        }
+        self.forget_effects();
+        self.style = style;
+        let last = effects.desktops - 1;
+        let is_beyond = |s: &&mut Surface| s.desktop > last;
+        if self.desktop > last {
+            self.visit(last, &[]);
+        }
+        self.surfaces
+            .values_mut()
+            .filter(is_beyond)
+            .for_each(|s| s.desktop = last);
+        if self.desktop == last {
+            let joined = self.windows_on_from_away(last);
+            self.away.retain(|id| !joined.contains(id));
+            self.stack.extend(joined);
+            self.arrange();
+            self.damage.add(self.bounds());
+        }
+        self.effects = effects;
+        self.windows_changed();
+        self.tell_manager(DESKTOP);
+        self.compose();
+        Ok(())
+    }
+
+    fn windows_on_from_away(&self, desktop: u8) -> Vec<u32> {
+        let is_there = |id: &u32| self.desktop_of(*id) == desktop;
+        self.away.iter().copied().filter(is_there).collect()
+    }
+
+    fn describe_desktops(&self) -> Desktops {
+        let pointed = self
+            .overview
+            .as_ref()
+            .filter(|o| !o.is_closing())
+            .and_then(Overview::pointed);
+        let (window, place) = pointed.unwrap_or_default();
+        Desktops {
+            count: self.effects.desktops,
+            current: self.desktop,
+            marked: self.overview.as_ref().map_or(self.desktop, Overview::marked),
+            is_overview: self.overview.as_ref().is_some_and(|o| !o.is_closing()),
+            pointed: window,
+            spot_x: place.x + place.width as i32 / 2,
+            spot_y: place.y + place.height as i32,
+            corner_x: place.x + place.width as i32,
+            corner_y: place.y,
+        }
+    }
+
+    fn choose_desktop(&mut self, badge: usize, desktop: u8) -> Result<(), Error> {
+        self.require_manager(badge)?;
+        if desktop >= self.effects.desktops {
+            return Err(Error::BadDesktop);
+        }
+        match self.overview {
+            Some(_) => self.close_overview(Some(desktop)),
+            None => self.visit(desktop, &[]),
+        }
+        self.compose();
+        Ok(())
+    }
+
+    fn fill_screen(&mut self, badge: usize, surface: u32, is_filling: bool) -> Result<(), Error> {
+        self.owned(badge, surface)?.is_filling = is_filling;
+        self.arrange();
+        self.compose();
+        Ok(())
+    }
+
+    fn replace(&mut self, badge: usize, old: u32, new: u32) -> Result<(), Error> {
+        if old == new || self.stack.contains(&new) || self.away.contains(&new) {
+            return Err(Error::NoSurface);
+        }
+        self.owned(badge, new)?;
+        let was = self.owned(badge, old)?;
+        let before = was.area();
+        let title = core::mem::take(&mut was.title);
+        let taken = (
+            was.layer,
+            was.reserved,
+            was.cursor,
+            was.app,
+            was.is_filling,
+            was.desktop,
+        );
+        let is_minimized = core::mem::take(&mut was.minimized);
+        let next = self.owned(badge, new)?;
+        (
+            next.layer,
+            next.reserved,
+            next.cursor,
+            next.app,
+            next.is_filling,
+            next.desktop,
+        ) = taken;
+        (next.title, next.minimized) = (title, is_minimized);
+        let after = next.area();
+        let is_shown = self.stack.contains(&old);
+        let places = self
+            .stack
+            .iter_mut()
+            .chain(&mut self.away)
+            .chain(&mut self.focused_before);
+        places.filter(|id| **id == old).for_each(|id| *id = new);
+        let holders = [&mut self.focus, &mut self.hover, &mut self.held_on, &mut self.manager];
+        for holder in holders {
+            if *holder == Some(old) {
+                *holder = Some(new);
+            }
+        }
+        self.drop_act(old);
+        self.arrange();
+        self.windows_changed();
+        if is_shown {
+            self.refresh_solid(new);
+            if before != after {
+                self.begin(new, Change::Morph(before));
+            }
+            self.damage.add(before);
+            self.damage.add(after);
+            self.compose();
+        }
+        Ok(())
+    }
+
+    fn refresh_solid(&mut self, surface: u32) {
+        if let Some(s) = self.surfaces.get_mut(&surface)
+            && s.layer == LAYER_BACKGROUND
+        {
+            s.is_solid = s.is_opaque(Rect::sized(s.width, s.height));
         }
     }
 
@@ -712,6 +1612,9 @@ impl Display {
                 layer: LAYER_NORMAL,
                 cursor: CURSOR_DEFAULT,
                 reserved: (0, 0),
+                is_filling: false,
+                is_solid: false,
+                desktop: 0,
                 title: Vec::new(),
                 app: Bytes::new(),
                 minimized: false,
@@ -730,7 +1633,22 @@ impl Display {
     }
 
     fn set_visible(&mut self, badge: usize, surface: u32, visible: bool, focusable: bool) -> Result<(), Error> {
+        if visible && self.away.contains(&surface) {
+            return Ok(());
+        }
+        if visible
+            && let Some((_, window)) = self
+                .asked
+                .take_if(|(owner, asked)| *owner == badge && *asked != surface)
+        {
+            self.leave_overview(Some(self.desktop_of(window)), Some(window));
+        }
+        let was_shown = self.stack.contains(&surface);
+        let desktop = self.desktop;
         let shown = self.owned(badge, surface)?;
+        if visible {
+            shown.desktop = desktop;
+        }
         let area = shown.area();
         let listed = !shown.title.is_empty();
         shown.minimized = false;
@@ -739,7 +1657,11 @@ impl Display {
         }
         match visible {
             true => {
+                self.refresh_solid(surface);
                 self.raise(surface);
+                if !was_shown {
+                    self.begin(surface, Change::Enter);
+                }
                 let takes_focus = match self.layer_of(surface) {
                     LAYER_OVERLAY => false,
                     LAYER_BACKGROUND => self.focus.is_none(),
@@ -749,7 +1671,12 @@ impl Display {
                     self.set_focus(Some(surface));
                 }
             }
-            false => self.hide(surface),
+            false => {
+                if was_shown {
+                    self.begin(surface, Change::Leave);
+                }
+                self.hide(surface);
+            }
         }
         self.damage.add(area);
         self.update_activation();
@@ -759,6 +1686,8 @@ impl Display {
 
     fn hide(&mut self, surface: u32) {
         self.stack.retain(|&s| s != surface);
+        self.away.retain(|&s| s != surface);
+        self.arrange();
         if self.hover == Some(surface) {
             self.hover = None;
         }
@@ -803,18 +1732,52 @@ impl Display {
         if self.manager == Some(surface) {
             self.manager = None;
             self.layouts = Layouts::default();
+            self.pointers = Pointers::default();
+            self.forget_effects();
+            self.release_desktops();
+            self.switcher = None;
+        }
+        if self.stack.contains(&surface) {
+            self.begin(surface, Change::Leave);
         }
         self.hide(surface);
         self.focused_before.retain(|&s| s != surface);
-        if let Some(removed) = self.surfaces.remove(&surface)
-            && let Some(session) = self.sessions.get_mut(&badge)
-        {
-            session.pixels -= u64::from(removed.width) * u64::from(removed.height);
+        if let Some(removed) = self.surfaces.remove(&surface) {
+            if let Some(session) = self.sessions.get_mut(&badge) {
+                session.pixels -= u64::from(removed.width) * u64::from(removed.height);
+            }
+            if let Some(act) = self.acts.iter_mut().find(|act| act.surface == surface) {
+                act.ghost = Some(removed);
+            }
         }
         self.damage.add(area);
+        self.forget_tile(surface);
         self.update_activation();
         self.compose();
         Ok(())
+    }
+
+    fn forget_tile(&mut self, surface: u32) {
+        let now = hxrt::time::monotonic_ns();
+        let Some(overview) = &mut self.overview else {
+            return;
+        };
+        if overview.forget(surface, &self.surfaces, now) {
+            self.asked = None;
+            self.damage.add(self.bounds());
+            self.tell_manager(DESKTOP);
+            self.wake_animator();
+        }
+    }
+
+    fn release_desktops(&mut self) {
+        self.effects = PLAIN_EFFECTS;
+        self.style = Style::default();
+        self.desktop = 0;
+        self.surfaces.values_mut().for_each(|s| s.desktop = 0);
+        let returned = core::mem::take(&mut self.away);
+        self.stack.extend(returned);
+        self.arrange();
     }
 
     fn set_layer(&mut self, badge: usize, surface: u32, layer: u8) -> Result<(), Error> {
@@ -839,6 +1802,7 @@ impl Display {
             return Err(Error::OutOfRange);
         }
         self.owned(badge, surface)?.reserved = (top, bottom);
+        self.arrange();
         Ok(())
     }
 
@@ -901,12 +1865,15 @@ impl Display {
     }
 
     fn place(&mut self, badge: usize, surface: u32, x: i32, y: i32) -> Result<(), Error> {
+        self.owned(badge, surface)?;
+        let is_leaving = self.acts.iter().any(|act| act.surface == surface);
+        self.drop_act(surface);
         let s = self.owned(badge, surface)?;
         let old = s.area();
         s.x = x;
         s.y = y;
         let new = s.area();
-        if self.stack.contains(&surface) {
+        if is_leaving || self.stack.contains(&surface) {
             self.damage.add(old);
             self.damage.add(new);
             self.compose();
@@ -920,6 +1887,7 @@ impl Display {
         if inside != area {
             return Err(Error::OutOfRange);
         }
+        s.is_solid = s.is_solid && s.is_opaque(inside);
         let on_screen = area.offset(s.x, s.y);
         if self.stack.contains(&surface) {
             self.damage.add(on_screen);
@@ -932,9 +1900,9 @@ impl Display {
 
 impl Display {
     fn is_toplevel(&self, surface: u32) -> bool {
-        self.surfaces
-            .get(&surface)
-            .is_some_and(|s| !s.title.is_empty() && (s.minimized || self.stack.contains(&surface)))
+        self.surfaces.get(&surface).is_some_and(|s| {
+            !s.title.is_empty() && (s.minimized || self.stack.contains(&surface) || self.away.contains(&surface))
+        })
     }
 
     fn active_toplevel(&self) -> Option<u32> {
@@ -997,6 +1965,9 @@ impl Display {
         }
         target.minimized = true;
         let area = target.area();
+        if self.stack.contains(&surface) {
+            self.begin(surface, Change::Leave);
+        }
         self.hide(surface);
         self.windows_changed();
         self.damage.add(area);
@@ -1055,7 +2026,7 @@ impl Display {
             let end = s.title.len().min(TITLE_MAX);
             Toplevel {
                 surface: id,
-                state: focused | minimized,
+                state: focused | minimized | s.desktop << TOPLEVEL_DESKTOP_SHIFT,
                 title: Bytes::from_slice(&s.title[..end]).unwrap_or_default(),
             }
         }))
@@ -1067,10 +2038,14 @@ impl Display {
             return Err(Error::NoSurface);
         }
         let owner = self.surfaces.get(&surface).map(|s| s.owner).ok_or(Error::NoSurface)?;
-        match self.active_toplevel() == Some(surface) {
-            true => self.minimize(owner, surface),
-            false => self.set_visible(owner, surface, true, true),
+        if self.overview.is_some() {
+            return Ok(());
         }
+        if self.active_toplevel() == Some(surface) {
+            return self.minimize(owner, surface);
+        }
+        self.bring(surface);
+        Ok(())
     }
 }
 
@@ -1099,6 +2074,48 @@ impl Server for Windows {
 
     fn choose_layout(&mut self, caller: &Caller, layout: u8) -> Result<(), Error> {
         self.0.lock().choose_layout(caller.badge, layout)
+    }
+
+    fn set_effects(&mut self, caller: &Caller, effects: Effects) -> Result<(), Error> {
+        self.0.lock().set_effects(caller.badge, effects)
+    }
+
+    fn set_pointing(&mut self, caller: &Caller, pointing: Pointing) -> Result<(), Error> {
+        let mut display = self.0.lock();
+        display.require_manager(caller.badge)?;
+        display.pointers.set(pointing)
+    }
+
+    fn desktops(&mut self, _: &Caller) -> Result<Desktops, Error> {
+        Ok(self.0.lock().describe_desktops())
+    }
+
+    fn choose_desktop(&mut self, caller: &Caller, desktop: u8) -> Result<(), Error> {
+        self.0.lock().choose_desktop(caller.badge, desktop)
+    }
+
+    fn replace(&mut self, caller: &Caller, old: u32, new: u32) -> Result<(), Error> {
+        self.0.lock().replace(caller.badge, old, new)
+    }
+
+    fn show_desktops(&mut self, caller: &Caller) -> Result<(), Error> {
+        let mut display = self.0.lock();
+        display.require_manager(caller.badge)?;
+        if display.overview.is_none() {
+            display.open_overview();
+            display.tell_manager(DESKTOP);
+            display.wake_animator();
+            display.compose();
+        }
+        Ok(())
+    }
+
+    fn candidate(&mut self, caller: &Caller, index: u32) -> Result<Option<u32>, Error> {
+        self.0.lock().candidate(caller.badge, index)
+    }
+
+    fn fill_screen(&mut self, caller: &Caller, surface: u32, is_filling: bool) -> Result<(), Error> {
+        self.0.lock().fill_screen(caller.badge, surface, is_filling)
     }
 
     fn screen(&mut self, _: &Caller) -> Result<Size, Error> {
@@ -1231,57 +2248,4 @@ impl Server for Windows {
     fn confine(&mut self, caller: &Caller, surface: u32, mode: u8) -> Result<(), Error> {
         self.0.lock().set_confinement(caller.badge, surface, mode)
     }
-}
-
-#[derive(Clone, Copy)]
-struct Pointer {
-    at: (i32, i32),
-    shape: u8,
-}
-
-fn paint(
-    screen: &mut Screen,
-    surfaces: &BTreeMap<u32, Surface>,
-    stack: &[u32],
-    size: Size,
-    area: Rect,
-    frame: Option<Rect>,
-    pointer: Option<Pointer>,
-    swap: bool,
-    alpha: u32,
-) {
-    let (width, height) = (size.width, size.height);
-    let area = area.intersect(&Rect::sized(width, height));
-    if area.is_empty() {
-        return;
-    }
-    let Ok(background) = Image::new(&screen.background, width, height, width as usize) else {
-        return;
-    };
-    let Ok(mut target) = ImageMut::new(&mut screen.canvas, width, height, width as usize) else {
-        return;
-    };
-    target.copy(&background, area, area.x, area.y);
-    for surface in stack.iter().filter_map(|id| surfaces.get(id)) {
-        let visible = surface.area().intersect(&area);
-        if let (false, Some(image)) = (visible.is_empty(), surface.image()) {
-            let from = visible.offset(-surface.x, -surface.y);
-            target.blend(&image, from, visible.x, visible.y);
-        }
-    }
-    if let Some(frame) = frame {
-        outline::draw(&mut target, frame, area);
-    }
-    if let Some(Pointer { at: (cx, cy), shape }) = pointer {
-        cursor::draw(&mut target, shape, cx, cy, area);
-    }
-    match (alpha == OPAQUE, swap) {
-        (true, false) => {}
-        (true, true) => target.map(area, Color::swap_red_blue),
-        (false, false) => target.map(area, |c| c.fade(alpha)),
-        (false, true) => target.map(area, |c| c.fade(alpha).swap_red_blue()),
-    }
-    let _ = screen
-        .canvas
-        .flush_rect(area.x as u32, area.y as u32, area.width, area.height);
 }

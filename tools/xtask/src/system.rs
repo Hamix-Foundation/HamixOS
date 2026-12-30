@@ -552,7 +552,7 @@ fn windows(machine: &mut Machine, dump: &Path) -> Result<(), String> {
     machine.run("echo console is back", "\nconsole is back")
 }
 
-const NOOK_PANEL: Colour = Colour(0x2e, 0x2e, 0x2c);
+const NOOK_PANEL: Colour = Colour(0x3d, 0x34, 0x2d);
 const NOOK_READY: &str = "nook-welcome: ready, try at ";
 const ABOVE_FOOTER: usize = 60;
 const WALLPAPER_SKY: (usize, usize) = (4, 4);
@@ -578,7 +578,34 @@ fn reported(machine: &Machine, prefix: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn nook(machine: &mut Machine, arch: Arch, dump: &Path, ports: Ports, recording: &Path) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Settings,
+    Desktops,
+    Tray,
+    Notepad,
+    Files,
+    Browser,
+    Terminal,
+}
+
+impl Part {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "settings" => Self::Settings,
+            "desktops" => Self::Desktops,
+            "tray" => Self::Tray,
+            "notepad" => Self::Notepad,
+            "files" => Self::Files,
+            "browser" => Self::Browser,
+            "terminal" => Self::Terminal,
+            _ => return None,
+        })
+    }
+}
+
+fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, recording: &Path) -> Result<(), String> {
+    let has = |part: Part| opts.parts.is_empty() || opts.parts.contains(&part);
     let silent_until = std::fs::metadata(recording).map_or(0, |m| m.len() as usize);
     machine.run(
         "/bin/login -f live /bin/nook & /bin/login -f live /bin/nook-welcome",
@@ -602,14 +629,34 @@ fn nook(machine: &mut Machine, arch: Arch, dump: &Path, ports: Ports, recording:
     click(machine, (x, y), width, height)?;
     machine.expect("nook-welcome: try", STEP_BUDGET)?;
     machine.expect(PROMPT, STEP_BUDGET)?;
-    desktop_menu(machine, width, height, &dump.with_extension("menu.ppm"))?;
-    loud_since(recording, silent_until)?;
-    settings(machine, width, height, &dump.with_extension("drag.ppm"))?;
-    tray(machine, width, height)?;
-    notepad(machine, width, height)?;
-    files(machine, width, height)?;
-    browser(machine, arch, (width, height), &dump.with_extension("browser.ppm"))?;
-    terminal(machine, width, height, ports, &dump.with_extension("resize.ppm"))?;
+    if opts.parts.is_empty() {
+        desktop_menu(machine, width, height, &dump.with_extension("menu.ppm"))?;
+        loud_since(recording, silent_until)?;
+    }
+    if has(Part::Settings) {
+        settings(machine, width, height, &dump.with_extension("drag.ppm"))?;
+    }
+    if has(Part::Desktops) {
+        desktops(machine, width, height)?;
+    }
+    if has(Part::Tray) {
+        tray(machine, width, height)?;
+    }
+    if has(Part::Notepad) {
+        notepad(machine, width, height)?;
+    }
+    if has(Part::Files) {
+        files(machine, width, height)?;
+    }
+    if has(Part::Browser) {
+        browser(machine, opts.arch, (width, height), &dump.with_extension("browser.ppm"))?;
+    }
+    if has(Part::Terminal) {
+        terminal(machine, width, height, ports, &dump.with_extension("resize.ppm"))?;
+    }
+    if !opts.parts.is_empty() {
+        return Ok(());
+    }
     machine.press("ctrl-alt-backspace")?;
     machine.expect("nook: leaving the session", STEP_BUDGET)?;
     machine.expect("hxdisplay: gave the screen back", STEP_BUDGET)?;
@@ -638,6 +685,8 @@ fn wayland_report(machine: &mut Machine) -> Result<(), String> {
         "hxwayland-test: popup at 11,11",
         "hxwayland-test: maximized to ",
         "hxwayland-test: restored to 200x120",
+        "hxwayland-test: full screen at 1",
+        "hxwayland-test: left full screen at 200x120",
         "hxwayland-test: PASS",
     ] {
         machine.expect(line, STEP_BUDGET)?;
@@ -672,11 +721,22 @@ fn click_with(
 
 fn desktop_menu(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
     const MENU_AT: &str = "nook: context menu at ";
+    let first = (width / 2, height / 2);
+    std::thread::sleep(HOVER_SETTLE * 2);
+    let probe = (first.0 + MENU_PROBE.0, first.1 + MENU_PROBE.1);
+    let wallpaper = dump_screen(machine, dump, None)?.at(probe.0, probe.1);
+    click_with(machine, first, (width, height), "right")?;
+    machine.expect(MENU_AT, STEP_BUDGET)?;
     click_with(machine, (width * 3 / 4, height / 3), (width, height), "right")?;
     machine.expect(MENU_AT, STEP_BUDGET)?;
     machine.expect("\n", STEP_BUDGET)?;
     let (x, y) = reported(machine, MENU_AT)?;
     machine.snapshot("desktop-menu")?;
+    std::thread::sleep(HOVER_SETTLE);
+    let left = dump_screen(machine, dump, None)?.at(probe.0, probe.1);
+    if left != wallpaper {
+        return Err(format!("the first menu left {left:?} over the wallpaper {wallpaper:?}"));
+    }
     let probe = (x + MENU_PROBE.0, y + MENU_PROBE.1);
     let before = dump_screen(machine, dump, None)?.at(probe.0, probe.1);
     send_input(
@@ -799,11 +859,173 @@ fn settings_page(machine: &mut Machine, page: &str, screen: (usize, usize)) -> R
 
 fn time_zone(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
     settings_page(machine, "clock", screen)?;
+    machine.expect("nook-settings: time zone at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let list = reported(machine, "nook-settings: time zone at ")?;
+    click(machine, list, screen.0, screen.1)?;
+    machine.expect("nook-settings: page zones", STEP_BUDGET)?;
     machine.expect("nook-settings: zone auckland at ", STEP_BUDGET)?;
     machine.snapshot("settings-clock")?;
     let zone = reported(machine, "nook-settings: zone honolulu at ")?;
     click(machine, zone, screen.0, screen.1)?;
     machine.expect("nook-settings: timezone = honolulu", STEP_BUDGET)
+}
+
+fn new_pages(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    settings_page(machine, "mouse", screen)?;
+    machine.expect("nook-settings: scroll speed at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("settings-mouse")?;
+    let speed = reported(machine, "nook-settings: scroll speed at ")?;
+    click(machine, speed, screen.0, screen.1)?;
+    machine.expect("nook-settings: mouse and touchpad saved", STEP_BUDGET)?;
+    settings_page(machine, "desktop", screen)?;
+    machine.expect("nook-settings: desktops 5 at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    machine.snapshot("settings-desktops")?;
+    let count = reported(machine, "nook-settings: desktops 5 at ")?;
+    click(machine, count, screen.0, screen.1)?;
+    machine.expect("nook-settings: 5 desktops", STEP_BUDGET)?;
+    settings_page(machine, "motion", screen)?;
+    machine.expect("nook-settings: motion trial at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    for style in ["zoom", "unfold", "none", "glide"] {
+        let card = reported(machine, &format!("nook-settings: motion {style} at "))?;
+        click(machine, card, screen.0, screen.1)?;
+        machine.expect(&format!("nook-settings: motion {style}"), STEP_BUDGET)?;
+    }
+    machine.snapshot("settings-motion")
+}
+
+fn desktops(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
+    machine.press("meta_l-2")?;
+    machine.expect("nook: desktop 2", STEP_BUDGET)?;
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, width, height)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "notepad\n")?;
+    machine.expect("nook: 1 windows on the taskbar", STEP_BUDGET)?;
+    machine.press("meta_l-1")?;
+    machine.expect("nook: desktop 1", STEP_BUDGET)?;
+    machine.expect("nook: 0 windows on the taskbar", STEP_BUDGET)?;
+    machine.press("meta_l-tab")?;
+    machine.expect("nook: overview marks desktop 1", STEP_BUDGET)?;
+    machine.press("esc")?;
+    machine.expect("nook: overview closed", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    let overview = reported(machine, "nook: desktops button at ")?;
+    click(machine, overview, width, height)?;
+    machine.expect("nook: overview marks desktop 1", STEP_BUDGET)?;
+    for (turn, marked) in [("wheel-down", 2), ("wheel-up", 1), ("wheel-down", 2)] {
+        send_input(machine, &[button(turn, true), button(turn, false)])?;
+        machine.expect(&format!("nook: overview marks desktop {marked}"), STEP_BUDGET)?;
+    }
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("overview")?;
+    carry_in_overview(machine, (width, height))?;
+    machine.press("ret")?;
+    machine.expect("nook: desktop 2", STEP_BUDGET)?;
+    machine.expect("nook: overview closed", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.press("f11")?;
+    machine.expect(&format!("nook-ui: window is {width}x{height}"), STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("full-screen")?;
+    machine.press("f11")?;
+    machine.expect("nook-ui: window is ", STEP_BUDGET)?;
+    machine.press("meta_l-shift-1")?;
+    machine.expect("nook: desktop 1", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("carried")?;
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, width, height)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "files\n")?;
+    machine.expect("nook: 2 windows on the taskbar", STEP_BUDGET)?;
+    send_input(machine, &[key("alt", true), key("tab", true), key("tab", false)])?;
+    machine.expect("nook: switcher marks ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("switcher")?;
+    send_input(machine, &[key("alt", false)])?;
+    machine.expect("nook: switcher closed", STEP_BUDGET)?;
+    machine.press("meta_l-left")?;
+    machine.expect("nook-ui: window sits Left", STEP_BUDGET)?;
+    machine.press("ctrl-q")?;
+    machine.expect(" exited with 0", STEP_BUDGET)?;
+    machine.press("meta_l-right")?;
+    machine.expect("nook-ui: window sits Right", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("snapped")?;
+    close_in_overview(machine, (width, height))?;
+    machine.expect(" exited with 0", STEP_BUDGET)?;
+    machine.press("esc")?;
+    machine.expect("nook: overview closed", STEP_BUDGET)?;
+    close_unsaved(machine, (width, height))
+}
+
+fn close_in_overview(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    machine.press("meta_l-tab")?;
+    machine.expect("nook: overview marks desktop 1", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    move_pointer(machine, (4, 4), screen)?;
+    move_pointer(machine, (screen.0 / 2, screen.1 * 9 / 20), screen)?;
+    machine.expect("nook: overview points at ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("overview-cross")?;
+    let cross = reported(machine, "nook: overview cross at ")?;
+    click(machine, cross, screen.0, screen.1)
+}
+
+fn close_unsaved(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, screen.0, screen.1)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "notepad\n")?;
+    machine.expect("nook: 1 windows on the taskbar", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    type_text(machine, "draft")?;
+    close_in_overview(machine, screen)?;
+    machine.expect("nook-notepad: asking to save", STEP_BUDGET)?;
+    machine.expect("nook: overview closed", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("overview-unsaved")?;
+    for key in ["tab", "tab", "ret"] {
+        machine.press(key)?;
+    }
+    machine.expect("nook-notepad: closed", STEP_BUDGET)
+}
+
+fn move_pointer(machine: &mut Machine, (x, y): (usize, usize), screen: (usize, usize)) -> Result<(), String> {
+    let axes = [
+        axis("abs", "x", absolute(x, screen.0)),
+        axis("abs", "y", absolute(y, screen.1)),
+    ];
+    send_input(machine, &axes)?;
+    std::thread::sleep(MOVE_SETTLE);
+    Ok(())
+}
+
+fn carry_in_overview(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let middle = (screen.0 / 2, screen.1 * 9 / 20);
+    let move_to = |machine: &mut Machine, place| move_pointer(machine, place, screen);
+    move_to(machine, (4, 4))?;
+    move_to(machine, middle)?;
+    machine.expect("nook: overview points at ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("overview-pointed")?;
+    for (edge, desktop) in [(screen.0 - 2, 3), (2, 2)] {
+        move_to(machine, middle)?;
+        send_input(machine, &[button("left", true)])?;
+        move_to(machine, (screen.0 / 2 + 40, middle.1))?;
+        machine.snapshot("overview-carried")?;
+        move_to(machine, (edge, middle.1))?;
+        machine.expect(&format!("nook: overview marks desktop {desktop}"), STEP_BUDGET)?;
+        send_input(machine, &[button("left", false)])?;
+        machine.expect(&format!("hxdisplay: window goes to desktop {desktop}"), STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+    }
+    machine.snapshot("overview-dropped")
 }
 
 fn login_mode_dialog(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
@@ -854,7 +1076,7 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     machine.expect("nook-settings: page theme", STEP_BUDGET)?;
     machine.expect("nook-settings: ready", STEP_BUDGET)?;
     machine.snapshot("settings")?;
-    for theme in ["Nook", "Nook-Dark"] {
+    for theme in ["Nook", "Nook-Paper", "Nook-Slate", "Nook-Dark", "Nook-Walnut"] {
         let at = reported(machine, &format!("nook-settings: theme {theme} at "))?;
         click(machine, at, width, height)?;
         machine.expect(&format!("nook-settings: theme {theme}"), STEP_BUDGET)?;
@@ -863,8 +1085,9 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     login_mode_dialog(machine, (width, height))?;
     time_zone(machine, (width, height))?;
     layouts(machine, (width, height))?;
+    new_pages(machine, (width, height))?;
     settings_page(machine, "theme", (width, height))?;
-    machine.expect("nook-settings: theme Nook-Dark at ", STEP_BUDGET)?;
+    machine.expect("nook-settings: theme Nook-Walnut at ", STEP_BUDGET)?;
     machine.expect("\n", STEP_BUDGET)?;
     drag_window(machine, (width, height), dump)?;
     machine.press("ctrl-q")?;
@@ -1469,10 +1692,10 @@ fn packaged_apps(machine: &mut Machine, ports: bool) -> Result<(), String> {
     Ok(())
 }
 
-const VIOLET: Colour = Colour(0xa4, 0x7f, 0xe0);
+const OLIVE: Colour = Colour(0xa3, 0xb0, 0x5a);
 const LOOK_CHANGE: [&str; 5] = [
-    "cd; cd .config; cp nook.conf /tmp/look\n",
-    "echo accent = Violet > new\n",
+    "cd; mkdir -p .config; cd .config; touch nook.conf; cp nook.conf /tmp/look\n",
+    "echo accent = Olive > new\n",
     "cat nook.conf >> new\n",
     "sleep 20 && mv new nook.conf &\n",
     "nook-browser --wayland\n",
@@ -1496,13 +1719,13 @@ fn wayland_browser(machine: &mut Machine, dump: &Path) -> Result<(), String> {
     std::thread::sleep(SETTLE);
     machine.snapshot("wayland-browser")?;
     let started = Instant::now();
-    while !screen_has(machine, dump, VIOLET)? {
+    while !screen_has(machine, dump, OLIVE)? {
         if started.elapsed() > STEP_BUDGET {
             return Err("the browser does not follow the accent of the system".into());
         }
         std::thread::sleep(HOVER_SETTLE);
     }
-    machine.snapshot("wayland-browser-violet")?;
+    machine.snapshot("wayland-browser-olive")?;
     type_text(machine, "typed")?;
     std::thread::sleep(SETTLE);
     machine.snapshot("wayland-browser-typed")?;
@@ -1713,7 +1936,7 @@ pub fn system(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     let image = test_volume(opts.arch);
     crate::volume::for_test(&image)?;
     session(opts, scratch)?;
-    let is_partial = opts.desktop_only || opts.ps2_only || opts.net == NetCard::Radio;
+    let is_partial = opts.desktop_only || !opts.parts.is_empty() || opts.ps2_only || opts.net == NetCard::Radio;
     match is_partial || !opts.commands.is_empty() || !opts.pages.is_empty() {
         true => Ok(()),
         false => crate::volume::verify_test(&image, crate::userland::FONTS[0].1),
@@ -2064,7 +2287,7 @@ fn desktop(machine: &mut Machine, opts: &Options, scratch: &Path) -> Result<(), 
     let installed = |program: &str| opts.ports && crate::ports::install_root(opts.arch).join(program).exists();
     nook(
         machine,
-        opts.arch,
+        opts,
         &scratch.join(format!("nook-{}.ppm", opts.arch.name())),
         Ports {
             light: opts.ports,
@@ -2123,8 +2346,10 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     if opts.ps2_only {
         return chosen_commands(&mut machine, &[PS2_ONLY_COMMAND.to_string()]);
     }
-    if opts.desktop_only {
-        pantry(&mut machine, repository, opts.ports)?;
+    if opts.desktop_only || !opts.parts.is_empty() {
+        if opts.parts.is_empty() || opts.parts.contains(&Part::Terminal) {
+            pantry(&mut machine, repository, opts.ports)?;
+        }
         return desktop(&mut machine, opts, &scratch);
     }
     let arch = opts.arch.name();

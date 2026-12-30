@@ -288,6 +288,10 @@ pub fn config_value(key: &str) -> Option<String> {
 }
 
 pub fn save_setting(key: &str, value: &str) -> Result<(), FileError> {
+    save_settings(&[(key, String::from(value))])
+}
+
+pub fn save_settings(settings: &[(&str, String)]) -> Result<(), FileError> {
     let directory = user_config_directory().ok_or(FileError::Open)?;
     if !is_directory(&directory) {
         make_dir(&directory)?;
@@ -295,10 +299,13 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), FileError> {
     let current = user_config();
     let mut lines: Vec<String> = current
         .lines()
-        .filter(|l| l.split('=').next().is_none_or(|k| k.trim() != key))
+        .filter(|l| {
+            let key = l.split('=').next().map(str::trim);
+            settings.iter().all(|&(changed, _)| key != Some(changed))
+        })
         .map(String::from)
         .collect();
-    lines.push(alloc::format!("{key} = {value}"));
+    lines.extend(settings.iter().map(|(key, value)| alloc::format!("{key} = {value}")));
     let mut text = lines.join("\n");
     text.push('\n');
     write_file(&alloc::format!("{directory}/{USER_CONFIG}"), text.as_bytes())

@@ -38,7 +38,9 @@
   --row-hover: #ffffff0a;
   --row-line: #ffffff0d;
   --thumb: #ffffff4c;
-  --popover: #363634;
+  --popover: #323230;
+  --menu-edge: color-mix(in srgb, var(--accent-deep), black 25%);
+  --menu-rim: #ffffff24;
   --desk-text: #f2f2ee;
   --desk-icon: #f2f2ee;
   --desk-shadow: 0 1px 2px #000000b3;

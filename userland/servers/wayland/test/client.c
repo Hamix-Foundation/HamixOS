@@ -365,12 +365,12 @@ static int check_decorations(void)
 	return 0;
 }
 
-static int configure_until_maximized(int maximized)
+static int configure_until(int state, int wanted)
 {
 	for (int tries = 0; tries < 8; tries++) {
 		if (ack_next_configure(XDG_SURFACE) < 0)
 			return -1;
-		if (has_state(1) == maximized)
+		if (has_state(state) == wanted)
 			return 0;
 	}
 	return -1;
@@ -379,13 +379,28 @@ static int configure_until_maximized(int maximized)
 static int check_maximize(void)
 {
 	send_request(TOPLEVEL, 9);
-	if (configure_until_maximized(1) < 0 || seen.configure_width <= WIDTH)
+	if (configure_until(1, 1) < 0 || seen.configure_width <= WIDTH)
 		return fail("maximize");
 	say("hxwayland-test: maximized to %ux%u\n", seen.configure_width, seen.configure_height);
 	send_request(TOPLEVEL, 10);
-	if (configure_until_maximized(0) < 0)
+	if (configure_until(1, 0) < 0)
 		return fail("restore");
 	say("hxwayland-test: restored to %ux%u\n", seen.configure_width, seen.configure_height);
+	return 0;
+}
+
+static int check_full_screen(void)
+{
+	begin(TOPLEVEL, 11);
+	put(0);
+	send_message(-1);
+	if (configure_until(2, 1) < 0 || seen.configure_width <= WIDTH)
+		return fail("full screen");
+	say("hxwayland-test: full screen at %ux%u\n", seen.configure_width, seen.configure_height);
+	send_request(TOPLEVEL, 12);
+	if (configure_until(2, 0) < 0)
+		return fail("leave full screen");
+	say("hxwayland-test: left full screen at %ux%u\n", seen.configure_width, seen.configure_height);
 	return 0;
 }
 
@@ -595,7 +610,7 @@ int main(void)
 		return 1;
 	if (!seen.keyboard_entered && wait_for(KEYBOARD, 1, NULL) < 0)
 		return fail("keyboard focus");
-	if (write_selection() || read_selection() || check_popup() || check_maximize())
+	if (write_selection() || read_selection() || check_popup() || check_maximize() || check_full_screen())
 		return 1;
 	begin(SURFACE, 3);
 	put(SECOND_FRAME);

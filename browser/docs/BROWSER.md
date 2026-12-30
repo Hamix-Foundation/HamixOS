@@ -64,11 +64,11 @@ cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий �
 |---|---|---|
 | `hxweb-tls` | `browser/tls` | інтерфейс захищеного каналу (`Guard`, `Channel`) і власні TLS 1.3 і 1.2, X.509, довірені корені для HamixOS |
 | `hxweb-tls-library` | `browser/tls-library` | той самий інтерфейс через `rustls` з `aws-lc-rs`, лише для Linux |
-| `hxweb-inflate` | `browser/inflate` | `gzip`, `deflate`, `zlib` |
+| `hxinflate` | `userland/inflate` | `gzip`, `deflate`, `zlib` |
 | `hxweb-brotli` | `browser/brotli` | `br` |
 | `hxweb-gl` | `browser/webgl` | WebGL 1 |
 | `hxweb-sandbox` | `browser/sandbox` | пісочниця процесів браузера на Linux |
-| `hxweb-image` | `browser/image` | PNG, JPEG, GIF, WebP |
+| `hximage` | `userland/image` | PNG, JPEG, GIF, WebP |
 | `hxweb-net` | `browser/net` | HTTP/1.1, перенаправлення, cookies, кеш, правила походження, черга запитів (`pool.rs`) |
 | `hxweb` | `browser/engine` | HTML, CSS, розкладка, SVG, форми, прив'язки DOM |
 | `hxweb-js` | `browser/js` | JavaScript: байткод-машина без JIT |

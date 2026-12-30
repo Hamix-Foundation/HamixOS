@@ -1,0 +1,41 @@
+
+@import "../Nook/nook.css";
+
+:root {
+  --window: #e3dfd5;
+  --view: #fbf9f3;
+  --text: #26241f;
+  --muted: #5f5b50;
+  --disabled-text: #98937f;
+  --border: #a59f8f;
+  --edge: #8d8776;
+  --edge-soft: #8d877699;
+  --accent: #2f6f8f;
+  --folder: #b5802a;
+  --button-bg: linear-gradient(#fffdf8, #e2ddd0);
+  --button-hover-bg: linear-gradient(#ffffff, #eeeadf);
+  --button-pressed-bg: #d3cdbe;
+  --title-bg: linear-gradient(#efebe2, #ddd8cb);
+  --title-idle-bg: #ddd8cb;
+  --check-bg: linear-gradient(#f3f0e8, #fbf9f3);
+  --tab-bg: linear-gradient(#ddd8cb, #d3cdbe);
+  --popover: #f7f4ec;
+  --panel-bg: #2b3942eb;
+  --task-glow: linear-gradient(transparent, #ffffff2b);
+}
+
+titlebar, panel:root {
+  --text: #f4f2ec;
+  --muted: #c3cbd0;
+  --disabled-text: #8a979e;
+  --edge: #6b7d87;
+  --border: #24313a;
+  --flat-hover-bg: #ffffff1a;
+  --flat-pressed-bg: #ffffff2b;
+  --view: #31424d;
+  --tab-bg: linear-gradient(#31424d, #2b3a44);
+  --button-bg: linear-gradient(#566a76, #435560);
+  --button-hover-bg: linear-gradient(#637985, #4f6470);
+}
+titlebar { background: linear-gradient(#465965, #364751); }
+titlebar:backdrop { background: #4e5f69; }

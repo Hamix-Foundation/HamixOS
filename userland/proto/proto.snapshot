@@ -289,9 +289,9 @@ protocol hxgpu 1.0
   error 4 NotAttached
   error 5 NotActive
   error 6 OutOfRange
-protocol hxinput 1.2
+protocol hxinput 2.0
   struct KeyEvent { code: u16, action: u8 }
-  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8 }
+  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8, scroll_x: i32, scroll_y: i32, touch: u8 }
   message 16 next() -> option<KeyEvent>
   message 17 notify(signal: cap) -> ()
   message 18 pointer() -> option<PointerEvent>
@@ -301,8 +301,8 @@ protocol hxinput 1.2
   error 1 NoMemory
   error 2 BadSignal
   error 3 TooManyClients
-protocol hxinputfeed 1.0
-  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8 }
+protocol hxinputfeed 2.0
+  struct PointerEvent { absolute: bool, x: i32, y: i32, wheel: i32, buttons: u8, scroll_x: i32, scroll_y: i32, touch: u8 }
   message 16 attach(repeats: bool) -> u32
   message 17 key(device: u32, code: u16, pressed: bool) -> ()
   message 18 pointer(device: u32, event: PointerEvent) -> ()
@@ -534,13 +534,16 @@ protocol hxswap 1.0
   error 13 NoMemory
   error 15 Io
   error 20 NotPermitted
-protocol hxwin 1.11
+protocol hxwin 1.12
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
   struct Toplevel { surface: u32, state: u8, title: bytes<96> }
   struct Point { x: i32, y: i32 }
   struct Keyboard { layouts: bytes<4>, current: u8, shortcut: u8 }
+  struct Effects { motion: u8, accent: u32, desktops: u8, switches_everywhere: bool, lifts_windows: bool }
+  struct Pointing { pointer_speed: u16, is_left_handed: bool, wheel_speed: u16, is_wheel_reversed: bool, wheel_glides: bool, touchpad_speed: u16, scroll_speed: u16, is_scroll_natural: bool, scroll_coasts: bool, taps_click: bool }
+  struct Desktops { count: u8, current: u8, marked: u8, is_overview: bool, pointed: u32, spot_x: i32, spot_y: i32, corner_x: i32, corner_y: i32 }
   message 16 session() -> cap
   message 17 screen() -> Size
   message 18 create(width: u32, height: u32) -> u32
@@ -573,6 +576,14 @@ protocol hxwin 1.11
   message 45 keyboard() -> Keyboard
   message 46 set_keyboard(layouts: bytes<4>, shortcut: u8) -> ()
   message 47 choose_layout(layout: u8) -> ()
+  message 48 set_effects(effects: Effects) -> ()
+  message 49 set_pointing(pointing: Pointing) -> ()
+  message 50 desktops() -> Desktops
+  message 51 choose_desktop(desktop: u8) -> ()
+  message 52 replace(old: u32, new: u32) -> ()
+  message 53 fill_screen(surface: u32, is_filling: bool) -> ()
+  message 54 candidate(index: u32) -> option<u32>
+  message 55 show_desktops() -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions
@@ -591,6 +602,9 @@ protocol hxwin 1.11
   error 16 BadConfinement
   error 17 NotPermitted
   error 18 BadLayout
+  error 19 BadEffects
+  error 20 BadPointing
+  error 21 BadDesktop
 protocol hxnet 1.10
   struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
   struct Time { seconds: i64, nanos: u32 }

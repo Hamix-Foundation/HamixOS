@@ -488,12 +488,14 @@ pub const UTILS_TEST_PATH: &str = "usr/share/hxutils/test.sh";
 pub const UTILS_TEST: &str = include_str!("../../../userland/utils/test/test.sh");
 pub const NOOK_CONFIG_PATH: &str = "etc/nook.conf";
 pub const NOOK_CONFIG: &str = include_str!("../../../userland/etc/nook.conf");
-pub const NOOK_DIRECTORIES: [&str; 5] = [
+pub const NOOK_DIRECTORIES: [&str; 7] = [
     "usr",
     "usr/share",
     "usr/share/nook",
     "usr/share/nook/themes",
     "usr/share/nook/sounds",
+    "usr/share/nook/wallpapers",
+    "usr/share/nook/wallpapers/previews",
 ];
 pub const NOOK_SOUNDS: [(&str, &[u8]); 1] = [(
     "usr/share/nook/sounds/startup.wav",
@@ -512,7 +514,13 @@ macro_rules! theme {
         )
     };
 }
-pub const NOOK_THEMES: [(&str, [&str; 3]); 2] = [theme!("Nook"), theme!("Nook-Dark")];
+pub const NOOK_THEMES: [(&str, [&str; 3]); 5] = [
+    theme!("Nook"),
+    theme!("Nook-Dark"),
+    theme!("Nook-Walnut"),
+    theme!("Nook-Slate"),
+    theme!("Nook-Paper"),
+];
 pub const ASSET_DIRECTORIES: [&str; 10] = [
     "etc/ssl",
     "usr/share/X11",
@@ -525,7 +533,13 @@ pub const ASSET_DIRECTORIES: [&str; 10] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 16] = [
+const ASSET_SOURCES: [(&str, &str, &str); 18] = [
+    (
+        "userland/nook/wallpapers/previews",
+        ".jpg",
+        "usr/share/nook/wallpapers/previews",
+    ),
+    ("userland/nook/wallpapers", ".jpg", "usr/share/nook/wallpapers"),
     ("browser/roots", ".pem", "etc/ssl"),
     ("browser/app/data", ".desktop", "usr/share/applications"),
     ("browser/app/data", ".svg", "usr/share/icons/hicolor/scalable/apps"),

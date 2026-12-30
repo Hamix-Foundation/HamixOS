@@ -33,9 +33,11 @@ impl Ui {
     pub fn add_radio_row(&mut self, parent: NodeId, title: &str, hint: &str, checked: bool) -> NodeId {
         let row = Spec::new("radio").class("list-row").row();
         let radio = self.add(parent, row.role(Role::Radio).checked(checked));
-        let words = self.add(radio, Spec::new("box").grow(1).shrink());
-        self.add(words, Spec::label(title));
-        if !hint.is_empty() {
+        if hint.is_empty() {
+            self.add(radio, Spec::label(title).grow(1));
+        } else {
+            let words = self.add(radio, Spec::new("box").grow(1).shrink());
+            self.add(words, Spec::label(title));
             self.add(words, Spec::label(hint).class("hint").wrap());
         }
         let middle = self.add(radio, Spec::new("box"));

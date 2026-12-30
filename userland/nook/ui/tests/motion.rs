@@ -1,5 +1,5 @@
 use hxdraw::{ImageMut, Rect};
-use nook_ui::{DEFAULT_THEME, Face, Fonts, Spec, Theme, Ui};
+use nook_ui::{DEFAULT_THEME, Face, Fonts, ScrollStep, Spec, Theme, Ui};
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 60;
@@ -135,4 +135,47 @@ fn changes_repaint_only_their_place_and_look_like_a_whole_redraw() {
         ui.repaint(&mut ImageMut::new(&mut whole, 400, 300, 400).unwrap(), area);
         assert!(pixels == whole, "step {index} left something behind");
     }
+}
+
+#[test]
+fn a_touchpad_moves_the_list_without_laying_it_out_again() {
+    let (mut ui, mut screen) = (ui(), Screen::new());
+    let list = ui.add(0, Spec::new("list").scroll().grow(1));
+    let rows: Vec<_> = (0..10).map(|_| ui.add(list, Spec::button(""))).collect();
+    ui.set_animated(true);
+    ui.set_time(10 * MILLISECOND);
+    screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
+    ui.pointer(20, 20);
+    screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
+    ui.scroll(ScrollStep::Touched);
+    ui.scroll(ScrollStep::Moved(16 * 25));
+    assert!(ui.is_animating() && !ui.is_dirty());
+    let changed = ui.animate(20 * MILLISECOND);
+    assert_eq!(changed.union(&ui.frame(list)), changed);
+    assert_eq!((ui.frame(rows[0]).y, ui.frame(rows[1]).y), (-25, 15));
+    ui.scroll(ScrollStep::Moved(-16 * 65));
+    ui.animate(30 * MILLISECOND);
+    assert!((1..40).contains(&ui.frame(rows[0]).y));
+    ui.scroll(ScrollStep::Released { coasts: true });
+    ui.restate();
+    screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
+    for step in 4..200 {
+        ui.animate(step * 10 * MILLISECOND);
+    }
+    assert_eq!(ui.frame(rows[0]).y, 0);
+    assert!(!ui.is_animating());
+}
+
+#[test]
+fn without_animations_the_list_stops_at_its_edge() {
+    let (mut ui, mut screen) = (ui(), Screen::new());
+    let list = ui.add(0, Spec::new("list").scroll().grow(1));
+    let row = ui.add(list, Spec::button(""));
+    ui.add(list, Spec::button(""));
+    screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
+    ui.pointer(20, 20);
+    ui.scroll(ScrollStep::Moved(-16 * 30));
+    ui.animate(20 * MILLISECOND);
+    assert_eq!(ui.frame(row).y, 0);
+    assert!(!ui.is_animating());
 }

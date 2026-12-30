@@ -13,6 +13,7 @@ bench = false
 
 [target.'cfg(target_os = "hamixos")'.dependencies]
 hxdraw = { path = "../../../draw" }
+hximage = { path = "../../../image" }
 hxproto = { path = "../../../proto" }
 hxdisplay = { path = "../../../servers/display" }
 hxrt = { path = "../../../rt" }

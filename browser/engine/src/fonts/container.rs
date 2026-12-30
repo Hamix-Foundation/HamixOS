@@ -63,7 +63,7 @@ fn first(data: &[u8]) -> Option<Tables> {
         r.long()?;
         let table = data.get(start..start.checked_add(packed)?)?;
         let table = match packed < length {
-            true => hxweb_inflate::zlib(table, length.min(MAX_FONT)).ok()?,
+            true => hxinflate::zlib(table, length.min(MAX_FONT)).ok()?,
             false => table.to_vec(),
         };
         tables.all.insert(tag, table);

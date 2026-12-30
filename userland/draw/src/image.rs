@@ -75,6 +75,10 @@ impl<'a> Image<'a> {
         Rect::sized(self.width, self.height)
     }
 
+    pub const fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub fn row(&self, y: u32, x: u32, len: usize) -> &'a [u32] {
         let start = y as usize * self.stride + x as usize;
         &self.pixels[start..start + len]

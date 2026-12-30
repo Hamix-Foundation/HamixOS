@@ -223,7 +223,7 @@ pub fn decode(data: &[u8]) -> Result<Bitmap, ImageError> {
     });
     let sizes: Vec<(u32, u32)> = sizes.collect();
     let total: usize = sizes.iter().map(|&(w, d)| (row_bytes(w) + 1) * d as usize).sum();
-    let mut raw = hxweb_inflate::zlib(&packed, total).map_err(|_| ImageError::Malformed)?;
+    let mut raw = hxinflate::zlib(&packed, total).map_err(|_| ImageError::Malformed)?;
     if raw.len() < total {
         return Err(ImageError::Truncated);
     }

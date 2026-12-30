@@ -105,7 +105,7 @@ fn menus(show_hidden: bool) -> Vec<Menu> {
             .item(
                 MenuItem::action("Open Terminal Here", TERMINAL_HERE)
                     .shortcut('t')
-                    .icon(&icons::TERMINAL),
+                    .icon(&icons::COMMAND_LINE),
             )
             .separator()
             .item(MenuItem::action("Quit", QUIT).shortcut('q')),
@@ -561,7 +561,7 @@ impl<'c> Files<'c> {
             Some(item) => {
                 let mut items = vec![MenuItem::action("Open", OPEN).icon(&icons::OPEN)];
                 match item.folder {
-                    true => items.push(MenuItem::action("Open in Terminal", OPEN_TERMINAL).icon(&icons::TERMINAL)),
+                    true => items.push(MenuItem::action("Open in Terminal", OPEN_TERMINAL).icon(&icons::COMMAND_LINE)),
                     false => items.push(MenuItem::action("Open with Notepad", OPEN_WITH_NOTEPAD).icon(&icons::NEW)),
                 }
                 items.extend([
@@ -580,7 +580,7 @@ impl<'c> Files<'c> {
                 MenuItem::Separator,
                 paste,
                 MenuItem::Separator,
-                MenuItem::action("Open Terminal Here", TERMINAL_HERE).icon(&icons::TERMINAL),
+                MenuItem::action("Open Terminal Here", TERMINAL_HERE).icon(&icons::COMMAND_LINE),
                 MenuItem::action("Show Hidden Files", SHOW_HIDDEN).checked(self.browser.show_hidden),
                 MenuItem::action("Refresh", REFRESH).icon(&icons::REFRESH),
             ],

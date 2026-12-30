@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 hxweb-brotli = { path = "../brotli" }
-hxweb-inflate = { path = "../inflate" }
+hxinflate = { path = "../../userland/inflate" }
 hxweb-tls = { path = "../tls" }
 hxweb-wire = { path = "../wire" }
 

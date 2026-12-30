@@ -6,6 +6,7 @@ use crate::keymap::Keymap;
 
 pub const REPEAT: u32 = 2;
 pub const WHEEL_STEP: f32 = 10.0;
+pub const FULL_SCREEN_KEY: u16 = 87;
 pub const BUTTON_CODES: [(u32, u32); 3] = [(1, 0x110), (2, 0x111), (4, 0x112)];
 
 const LEFT_SHIFT: u16 = 42;

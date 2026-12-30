@@ -1,4 +1,6 @@
-use hxproto::input::{ABSOLUTE_MAX, BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, PointerEvent};
+use hxproto::input::{
+    ABSOLUTE_MAX, BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, PointerEvent, TOUCHPAD,
+};
 
 use crate::virtio::{Axis, Event, Kind};
 
@@ -105,8 +107,10 @@ impl Report {
 }
 
 pub fn merge(last: &mut PointerEvent, next: &PointerEvent) -> bool {
-    let movement_only =
-        last.absolute == next.absolute && last.buttons == next.buttons && last.wheel == 0 && next.wheel == 0;
+    let is_plain = |event: &PointerEvent| event.wheel == 0 && event.touch & !TOUCHPAD == 0;
+    let movement_only = (last.absolute, last.buttons, last.touch) == (next.absolute, next.buttons, next.touch)
+        && is_plain(last)
+        && is_plain(next);
     if !movement_only {
         return false;
     }
@@ -115,6 +119,8 @@ pub fn merge(last: &mut PointerEvent, next: &PointerEvent) -> bool {
         false => {
             last.x = last.x.saturating_add(next.x);
             last.y = last.y.saturating_add(next.y);
+            last.scroll_x = last.scroll_x.saturating_add(next.scroll_x);
+            last.scroll_y = last.scroll_y.saturating_add(next.scroll_y);
         }
     }
     true

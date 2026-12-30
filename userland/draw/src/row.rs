@@ -32,8 +32,14 @@ pub fn blend_faded(target: &mut [u32], source: &[u32], cover: u32) {
     let covers = Four::covers([cover as u8; LANES]);
     let (targets, target_rest) = target.as_chunks_mut::<LANES>();
     let (sources, source_rest) = source.as_chunks::<LANES>();
+    let weight = (cover + (cover >> 7)) as u16;
     for (target, source) in targets.iter_mut().zip(sources) {
-        lay(target, Four::load(source).scale(covers));
+        let [a, b, c, d] = *source;
+        if a & b & c & d >= OPAQUE {
+            Four::load(target).mix(Four::load(source), weight).store(target);
+        } else if a | b | c | d != 0 {
+            lay(target, Four::load(source).scale(covers));
+        }
     }
     for (target, source) in target_rest.iter_mut().zip(source_rest) {
         *target = Color(*source).fade(cover).over(Color(*target)).0;

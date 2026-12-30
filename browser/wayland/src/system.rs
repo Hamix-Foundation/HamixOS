@@ -8,7 +8,7 @@ use crate::theme::Theme;
 const SYSTEM_CONFIG: &str = "/etc/nook.conf";
 const USER_CONFIG: &str = ".config/nook.conf";
 const THEMES: &str = "/usr/share/nook/themes";
-const DEFAULT_THEME: &str = "Nook-Dark";
+const DEFAULT_THEME: &str = "Nook-Walnut";
 const STYLE: &str = "nook.css";
 const MANIFEST: &str = "theme.conf";
 const MAX_IMPORTS: usize = 4;

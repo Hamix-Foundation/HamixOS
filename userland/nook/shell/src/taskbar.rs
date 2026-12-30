@@ -31,7 +31,7 @@ pub struct Taskbar {
     moved: bool,
 }
 
-fn icon_name(app: &[u8]) -> Option<&str> {
+pub fn icon_name(app: &[u8]) -> Option<&str> {
     core::str::from_utf8(app).ok().filter(|name| !name.contains('/'))
 }
 
@@ -47,8 +47,10 @@ impl Taskbar {
         }
     }
 
-    pub fn refresh(&mut self, connection: &Connection, ui: &mut Ui) -> Result<(), WindowError> {
-        let tasks: Vec<Task> = connection.toplevels()?.iter().map(Task::from_toplevel).collect();
+    pub fn refresh(&mut self, connection: &Connection, ui: &mut Ui, desktop: u8) -> Result<(), WindowError> {
+        let windows = connection.toplevels()?;
+        let here = windows.iter().filter(|window| window.desktop() == desktop);
+        let tasks: Vec<Task> = here.map(Task::from_toplevel).collect();
         if tasks == self.tasks {
             return Ok(());
         }
@@ -95,9 +97,9 @@ impl Taskbar {
         Ok(())
     }
 
-    pub fn report(&mut self, window: &AppWindow) {
+    pub fn report(&mut self, window: &AppWindow) -> bool {
         if !self.moved {
-            return;
+            return false;
         }
         self.moved = false;
         for (index, &button) in self.buttons.iter().enumerate() {
@@ -105,6 +107,7 @@ impl Taskbar {
             let (x, y) = (at.x + at.width as i32 / 2, at.y + at.height as i32 / 2);
             println!("nook: taskbar button {} at {x},{y}", index + 1);
         }
+        true
     }
 
     pub fn clicked(&self, connection: &Connection, id: NodeId) -> bool {

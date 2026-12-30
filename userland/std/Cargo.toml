@@ -21,10 +21,10 @@ opt-level = 3
 [profile.dev.package.hxweb-scene]
 opt-level = 3
 
-[profile.dev.package.hxweb-image]
+[profile.dev.package.hximage]
 opt-level = 3
 
-[profile.dev.package.hxweb-inflate]
+[profile.dev.package.hxinflate]
 opt-level = 3
 
 [profile.dev.package.hxweb-tls]

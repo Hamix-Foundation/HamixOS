@@ -442,6 +442,7 @@ struct Options {
     usb: UsbBus,
     ps2_only: bool,
     desktop_only: bool,
+    parts: Vec<system::Part>,
     kvm: bool,
     cpu: ArmCpu,
     serial_only: bool,
@@ -1644,10 +1645,10 @@ const HOST_LINTED: [&str; 38] = [
     "hxwayland-wire",
     "hxweb-tls",
     "hxweb-tls-library",
-    "hxweb-inflate",
+    "hxinflate",
     "hxweb-brotli",
     "hxweb-gl",
-    "hxweb-image",
+    "hximage",
     "hxweb-scene",
     "hxweb-wire",
     "hxweb-net",
@@ -1683,10 +1684,10 @@ const HOST_TESTED: [&str; 35] = [
     "hxwayland-wire",
     "hxweb-tls",
     "hxweb-tls-library",
-    "hxweb-inflate",
+    "hxinflate",
     "hxweb-brotli",
     "hxweb-gl",
-    "hxweb-image",
+    "hximage",
     "hxweb-scene",
     "hxweb-wire",
     "hxweb-net",
@@ -1893,6 +1894,8 @@ fn usage() -> ExitCode {
          --net <virtio|e1000|e1000e|igb|radio>   system: the network card (default virtio); radio tests Wi-Fi against a model\n  \
          --usb <xhci|ehci|ohci>            system: the USB host controller (default xhci)\n  \
          --disk <virtio|nvme|sata>         system: how the hxfs volume is attached (default virtio)\n  \
+         --desktop                         system: only the Nook desktop\n  \
+         --part <settings|desktops|tray|notepad|files|browser|terminal>\n                                           system: start Nook and check this part alone (may be repeated)\n  \
          --ps2                             system: x86_64 with only the PS/2 keyboard and mouse, input steps alone\n  \
          --kvm                             x86_64: run under KVM with the host CPU (needed for VMX guests)\n  \
          --cpu <max|cortex-a53>            aarch64: cortex-a53 also means GICv2, like small boards\n  \
@@ -1943,6 +1946,7 @@ fn main() -> ExitCode {
         usb: UsbBus::Xhci,
         ps2_only: false,
         desktop_only: false,
+        parts: Vec::new(),
         kvm: false,
         cpu: ArmCpu::Max,
         serial_only: false,
@@ -2001,6 +2005,10 @@ fn main() -> ExitCode {
             "--acpi" => opts.acpi = true,
             "--ps2" => opts.ps2_only = true,
             "--desktop" => opts.desktop_only = true,
+            "--part" => match args.next().as_deref().and_then(system::Part::parse) {
+                Some(part) => opts.parts.push(part),
+                None => return usage(),
+            },
             "--disk" => match args.next().as_deref().and_then(DiskBus::parse) {
                 Some(disk) => opts.disk = disk,
                 None => return usage(),

@@ -1,5 +1,8 @@
+use alloc::vec::Vec;
+
 use hxdriver::DeviceError;
 use hxdriver::wake::{Interrupt, ticks_after_ns};
+use hxhid::{Touchpad, synaptics};
 use hxproto::Cap;
 use hxproto::device::{Client, PS2_COMMAND, PS2_DATA};
 use hxproto::input::{
@@ -34,6 +37,11 @@ const KEYBOARD_OFF: u8 = 1 << 4;
 const POINTER_OFF: u8 = 1 << 5;
 const TRANSLATES: u8 = 1 << 6;
 
+const PLAIN_SCALE: u8 = 0xe6;
+const SET_RESOLUTION: u8 = 0xe8;
+const STATUS: u8 = 0xe9;
+const TOUCHPAD_MODE_RATE: u8 = 20;
+const NS_PER_MS: u64 = 1_000_000;
 const SET_RATE: u8 = 0xf3;
 const IDENTIFY: u8 = 0xf2;
 const REPORT: u8 = 0xf4;
@@ -205,11 +213,77 @@ impl Packets {
             y,
             wheel,
             buttons,
+            ..PointerEvent::default()
         };
         let has_news = (x, y, wheel) != (0, 0, 0) || buttons != self.buttons;
         self.buttons = buttons;
         has_news.then_some(event)
     }
+}
+
+struct Pad {
+    bytes: [u8; synaptics::PACKET_BYTES],
+    filled: usize,
+    touchpad: Touchpad,
+}
+
+impl Pad {
+    fn new() -> Self {
+        Self {
+            bytes: [0; synaptics::PACKET_BYTES],
+            filled: 0,
+            touchpad: Touchpad::new(synaptics::X_RANGE),
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> Vec<PointerEvent> {
+        if !synaptics::is_aligned(self.filled, byte) {
+            self.filled = 0;
+            return Vec::new();
+        }
+        self.bytes[self.filled] = byte;
+        self.filled += 1;
+        if self.filled < self.bytes.len() {
+            return Vec::new();
+        }
+        self.filled = 0;
+        let now = hxrt::time::monotonic_ns() / NS_PER_MS;
+        let contacts = synaptics::decode(&self.bytes);
+        let gestures = contacts.map(|contacts| self.touchpad.update(&contacts, now));
+        gestures.unwrap_or_default().iter().map(PointerEvent::from).collect()
+    }
+}
+
+enum Pointing {
+    Mouse(Packets),
+    Touchpad(Pad),
+}
+
+impl Pointing {
+    fn of(model: Model) -> Self {
+        match model {
+            Model::Mouse(model) => Self::Mouse(Packets {
+                bytes: [0; 4],
+                filled: 0,
+                model,
+                buttons: 0,
+            }),
+            Model::Touchpad => Self::Touchpad(Pad::new()),
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> Vec<PointerEvent> {
+        match self {
+            Self::Mouse(packets) => packets.take(byte).into_iter().collect(),
+            Self::Touchpad(pad) => pad.take(byte),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Model {
+    Mouse(u8),
+    Touchpad,
 }
 
 struct Ports {
@@ -315,8 +389,35 @@ impl Ports {
         self.ask(Unit::Keyboard, REPORT)
     }
 
-    fn start_pointer(&self) -> Result<u8, DeviceError> {
+    fn send_mode(&self, mode: u8) -> Result<(), DeviceError> {
+        self.ask(Unit::Pointer, PLAIN_SCALE)?;
+        (0..4).rev().try_for_each(|pair| {
+            self.ask(Unit::Pointer, SET_RESOLUTION)?;
+            self.ask(Unit::Pointer, mode >> (2 * pair) & 0b11)
+        })
+    }
+
+    fn is_touchpad(&self) -> Result<bool, DeviceError> {
+        self.send_mode(0)?;
+        self.ask(Unit::Pointer, STATUS)?;
+        let answer = [self.receive()?, self.receive()?, self.receive()?];
+        Ok(answer[1] == synaptics::IDENTITY)
+    }
+
+    fn start_touchpad(&self) -> Result<Model, DeviceError> {
+        self.send_mode(synaptics::ABSOLUTE_MODE)?;
+        self.rate(TOUCHPAD_MODE_RATE)?;
+        self.ask(Unit::Pointer, REPORT)?;
+        Ok(Model::Touchpad)
+    }
+
+    fn start_pointer(&self) -> Result<Model, DeviceError> {
         self.command(ENABLE_POINTER)?;
+        self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
+        if self.is_touchpad().unwrap_or(false) {
+            return self.start_touchpad();
+        }
+        self.discard_stale()?;
         self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
         let model = match self.model_after(WHEEL_KNOCK)? {
             HAS_WHEEL => self.model_after(BUTTON_KNOCK)?,
@@ -324,7 +425,7 @@ impl Ports {
         };
         self.rate(REPORTS_PER_SECOND)?;
         self.ask(Unit::Pointer, REPORT)?;
-        Ok(model)
+        Ok(Model::Mouse(model))
     }
 }
 
@@ -342,7 +443,7 @@ struct Line {
 pub struct Controller {
     ports: Ports,
     keyboard: Option<(Line, Scanner)>,
-    pointer: Option<(Line, Packets)>,
+    pointer: Option<(Line, Pointing)>,
 }
 
 impl Controller {
@@ -380,15 +481,7 @@ impl Controller {
             false => None,
         };
         let pointer = match model {
-            Some(model) => {
-                let packets = Packets {
-                    bytes: [0; 4],
-                    filled: 0,
-                    model,
-                    buttons: 0,
-                };
-                Some((line(Unit::Pointer)?, packets))
-            }
+            Some(model) => Some((line(Unit::Pointer)?, Pointing::of(model))),
             None => None,
         };
         let mut configuration = quiet | KEYBOARD_OFF | POINTER_OFF;
@@ -416,6 +509,8 @@ impl Controller {
 
     pub fn describe(&self) -> &'static str {
         match (&self.keyboard, &self.pointer) {
+            (Some(_), Some((_, Pointing::Touchpad(_)))) => "keyboard and touchpad",
+            (None, Some((_, Pointing::Touchpad(_)))) => "touchpad",
             (Some(_), Some(_)) => "keyboard and mouse",
             (Some(_), None) => "keyboard",
             (None, Some(_)) => "mouse",
@@ -444,10 +539,10 @@ impl Controller {
                     }
                 }
                 _ => {
-                    if let Some((line, packets)) = &mut self.pointer
-                        && let Some(event) = packets.take(byte)
-                    {
-                        let _ = hub.lock().pointer(line.source, event);
+                    if let Some((line, pointing)) = &mut self.pointer {
+                        for event in pointing.take(byte) {
+                            let _ = hub.lock().pointer(line.source, event);
+                        }
                     }
                 }
             }

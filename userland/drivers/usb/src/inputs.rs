@@ -1,4 +1,4 @@
-use hxhid::Pointer;
+use hxhid::{Gesture, Pointer};
 use hxproto::input::{ABSOLUTE_MAX, PointerEvent};
 use hxproto::input_feed::Client;
 use hxrt::ipc::Endpoint;
@@ -14,6 +14,8 @@ impl Inputs {
         Self(hxrt::lookup(FEED).and_then(|service| Client::connect(Endpoint(service)).ok()))
     }
 }
+
+const NS_PER_MS: u64 = 1_000_000;
 
 fn scale(value: i32, (min, max): (i32, i32)) -> i32 {
     let span = i64::from(max) - i64::from(min);
@@ -56,9 +58,20 @@ impl Feed for Inputs {
             y,
             wheel: p.wheel,
             buttons: p.buttons,
+            ..PointerEvent::default()
         };
         if let Some(feed) = &self.0 {
             let _ = feed.pointer(id, event);
         }
+    }
+
+    fn gesture(&self, id: u32, gesture: &Gesture) {
+        if let Some(feed) = &self.0 {
+            let _ = feed.pointer(id, PointerEvent::from(gesture));
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        hxrt::time::monotonic_ns() / NS_PER_MS
     }
 }

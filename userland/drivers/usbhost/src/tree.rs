@@ -231,6 +231,7 @@ impl<E: Engine> Controller<E> {
             value: u16::from(target.address) << 4,
             index: ONLY_TRANSLATOR,
             length: 0,
+            payload: 0,
         };
         let _ = self.request(target.route.translator, clear);
     }
@@ -242,6 +243,7 @@ impl<E: Engine> Controller<E> {
             value: feature,
             index: place.port.into(),
             length: 0,
+            payload: 0,
         };
         self.request(place.hub, request).map(drop)
     }
@@ -253,6 +255,7 @@ impl<E: Engine> Controller<E> {
             value: 0,
             index: place.port.into(),
             length: 4,
+            payload: 0,
         };
         match self.request(place.hub, request)?[..] {
             [a, b, c, d] => Ok((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))),
@@ -350,6 +353,7 @@ impl<E: Engine> Controller<E> {
             value: address.into(),
             index: 0,
             length: 0,
+            payload: 0,
         };
         self.control(target(packet), &assign)?;
         self.pause(RECOVERY_NS);
@@ -393,6 +397,7 @@ impl<E: Engine> Controller<E> {
             value: header[5].into(),
             index: 0,
             length: 0,
+            payload: 0,
         };
         self.request(address, choose)?;
         let what = match class {
@@ -438,6 +443,7 @@ impl<E: Engine> Controller<E> {
             value: DESCRIPTOR_HUB << 8,
             index: 0,
             length: HUB_DESCRIPTOR_BYTES,
+            payload: 0,
         };
         let hub = self.request(address, request)?;
         let &[_, _, ports, _, _, power_good, ..] = &hub[..] else {
@@ -574,6 +580,7 @@ impl<E: Engine> Controller<E> {
             value: 0,
             index: endpoint.into(),
             length: 0,
+            payload: 0,
         };
         let _ = self.request(address, clear);
         self.engine.restart(queue);

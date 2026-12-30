@@ -21,6 +21,26 @@ pub const FRAME: u8 = 9;
 pub const WINDOWS: u8 = 10;
 pub const RELATIVE: u8 = 11;
 pub const LAYOUT: u8 = 12;
+pub const SCROLL: u8 = 13;
+pub const DESKTOP: u8 = 14;
+pub const SWITCH: u8 = 15;
+pub const CLOSE_ASKED: u8 = 16;
+
+pub const SCROLL_MOVED: u16 = 0;
+pub const SCROLL_RELEASED: u16 = 1;
+pub const SCROLL_TOUCHED: u16 = 2;
+pub const SCROLL_COASTS: u16 = 1 << 8;
+pub const SCROLL_UNIT: i32 = 16;
+pub const WHEEL_GLIDES: u16 = 1 << 15;
+pub const WHEEL_PERCENT: u16 = WHEEL_GLIDES - 1;
+pub const PLAIN_PERCENT: u16 = 100;
+
+pub const MAX_DESKTOPS: u8 = 9;
+
+pub const MOTION_NONE: u8 = 0;
+pub const MOTION_GLIDE: u8 = 1;
+pub const MOTION_ZOOM: u8 = 2;
+pub const MOTION_UNFOLD: u8 = 3;
 
 pub const MAX_LAYOUTS: usize = 4;
 
@@ -30,6 +50,7 @@ pub const CONFINE_AREA: u8 = 2;
 
 pub const TOPLEVEL_FOCUSED: u8 = 1;
 pub const TOPLEVEL_MINIMIZED: u8 = 2;
+pub const TOPLEVEL_DESKTOP_SHIFT: u8 = 4;
 
 pub const LAYER_BACKGROUND: u8 = 0;
 pub const LAYER_NORMAL: u8 = 1;
@@ -105,7 +126,99 @@ crate::structure! {
     }
 }
 
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Effects {
+        pub motion: u8,
+        pub accent: u32,
+        pub desktops: u8,
+        pub switches_everywhere: bool,
+        pub lifts_windows: bool,
+    }
+}
+
+crate::structure! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Pointing {
+        pub pointer_speed: u16,
+        pub is_left_handed: bool,
+        pub wheel_speed: u16,
+        pub is_wheel_reversed: bool,
+        pub wheel_glides: bool,
+        pub touchpad_speed: u16,
+        pub scroll_speed: u16,
+        pub is_scroll_natural: bool,
+        pub scroll_coasts: bool,
+        pub taps_click: bool,
+    }
+}
+
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Desktops {
+        pub count: u8,
+        pub current: u8,
+        pub marked: u8,
+        pub is_overview: bool,
+        pub pointed: u32,
+        pub spot_x: i32,
+        pub spot_y: i32,
+        pub corner_x: i32,
+        pub corner_y: i32,
+    }
+}
+
+impl Default for Pointing {
+    fn default() -> Self {
+        Self {
+            pointer_speed: PLAIN_PERCENT,
+            is_left_handed: false,
+            wheel_speed: PLAIN_PERCENT,
+            is_wheel_reversed: false,
+            wheel_glides: true,
+            touchpad_speed: PLAIN_PERCENT,
+            scroll_speed: PLAIN_PERCENT,
+            is_scroll_natural: true,
+            scroll_coasts: true,
+            taps_click: true,
+        }
+    }
+}
+
+impl Toplevel {
+    pub const fn desktop(&self) -> u8 {
+        self.state >> TOPLEVEL_DESKTOP_SHIFT
+    }
+}
+
 impl Event {
+    pub const fn packed_scroll(dx: i32, dy: i32) -> u32 {
+        (dx as u16 as u32) << 16 | dy as u16 as u32
+    }
+
+    pub const fn scroll(&self) -> (i32, i32) {
+        ((self.value >> 16) as u16 as i16 as i32, self.value as u16 as i16 as i32)
+    }
+
+    pub const fn scroll_phase(&self) -> u16 {
+        self.code & !SCROLL_COASTS
+    }
+
+    pub const fn coasts(&self) -> bool {
+        self.code & SCROLL_COASTS != 0
+    }
+
+    pub const fn wheel_glides(&self) -> bool {
+        self.code & WHEEL_GLIDES != 0
+    }
+
+    pub const fn wheel_percent(&self) -> i32 {
+        match self.code & WHEEL_PERCENT {
+            0 => PLAIN_PERCENT as i32,
+            percent => percent as i32,
+        }
+    }
+
     pub fn key(surface: u32, code: u16, action: u8, layout: u8) -> Self {
         Self {
             kind: KEY,
@@ -126,7 +239,7 @@ pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 11);
+    version (1, 12);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -146,6 +259,9 @@ crate::protocol! {
         BadConfinement = 16,
         NotPermitted = 17,
         BadLayout = 18,
+        BadEffects = 19,
+        BadPointing = 20,
+        BadDesktop = 21,
     }
     messages {
         16 session() -> Cap;
@@ -180,5 +296,13 @@ crate::protocol! {
         45 keyboard() -> Keyboard;
         46 set_keyboard(layouts: Bytes<MAX_LAYOUTS>, shortcut: u8) -> ();
         47 choose_layout(layout: u8) -> ();
+        48 set_effects(effects: Effects) -> ();
+        49 set_pointing(pointing: Pointing) -> ();
+        50 desktops() -> Desktops;
+        51 choose_desktop(desktop: u8) -> ();
+        52 replace(old: u32, new: u32) -> ();
+        53 fill_screen(surface: u32, is_filling: bool) -> ();
+        54 candidate(index: u32) -> Option<u32>;
+        55 show_desktops() -> ();
     }
 }

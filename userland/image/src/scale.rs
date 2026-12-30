@@ -20,9 +20,12 @@ fn spans(from: u32, to: u32) -> Vec<Span> {
                 let (first, last) = (begin / ONE, (end - 1) / ONE);
                 let weights =
                     (first..=last).map(|p| (end.min((p + 1) * ONE) - begin.max(p * ONE)) * ONE / (end - begin));
+                let mut weights: Vec<u32> = weights.map(|w| w as u32).collect();
+                let lost = ONE as u32 - weights.iter().sum::<u32>();
+                weights[0] += lost;
                 return Span {
                     start: first as usize,
-                    weights: weights.map(|w| w as u32).collect(),
+                    weights,
                 };
             }
             let centre = (i * step + step / 2).saturating_sub(ONE / 2);

@@ -8,7 +8,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         };
         let started = Instant::now();
-        match hxweb_image::decode(&data) {
+        match hximage::decode(&data) {
             Ok(image) => {
                 eprintln!("{path}: {}x{} in {:?}", image.width, image.height, started.elapsed());
                 let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();

@@ -43,6 +43,12 @@ builtin!(DESKTOP, "user-desktop");
 builtin!(ABOUT, "help-about");
 builtin!(CLOCK, "preferences-system-time");
 builtin!(KEYBOARD, "input-keyboard");
+builtin!(COMMAND_LINE, "utilities-terminal");
+builtin!(PREFERENCES, "preferences-system");
+builtin!(MOUSE, "input-mouse");
+builtin!(APPLICATIONS, "view-app-grid");
+builtin!(DESKTOPS, "view-desktops");
+builtin!(EFFECTS, "preferences-desktop-effects");
 pub const TERMINAL: Icon = Icon {
     name: Cow::Borrowed("nook-terminal"),
     svg: Cow::Borrowed(include_str!("../../apps/terminal/data/nook-terminal.svg")),
@@ -85,7 +91,7 @@ pub const BROWSER: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../../../browser/app/data/nook-browser.svg")),
 };
 
-pub const BUILTIN: [&Icon; 46] = [
+pub const BUILTIN: [&Icon; 52] = [
     &BROWSER,
     &LOGO,
     &NOOK,
@@ -109,6 +115,12 @@ pub const BUILTIN: [&Icon; 46] = [
     &ABOUT,
     &CLOCK,
     &KEYBOARD,
+    &COMMAND_LINE,
+    &PREFERENCES,
+    &MOUSE,
+    &APPLICATIONS,
+    &DESKTOPS,
+    &EFFECTS,
     &TERMINAL,
     &SETTINGS,
     &MAXIMIZE,

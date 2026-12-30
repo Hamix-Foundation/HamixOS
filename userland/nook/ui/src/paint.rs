@@ -369,7 +369,7 @@ impl Ui {
                 let x = content.x + text.offset_of(line, from) as i32;
                 let width = text.offset_of(line, to).saturating_sub(text.offset_of(line, from));
                 let trailing = if row == last_row { 0 } else { SELECTION_NEWLINE };
-                let y = content.y + (row as u32 * step) as i32 - node.scroll as i32;
+                let y = content.y + (row as u32 * step) as i32 - node.offset();
                 target.fill(Rect::new(x, y, width + trailing, text.line_height()), highlight);
             }
         }
@@ -385,14 +385,14 @@ impl Ui {
             );
         }
         for (row, line) in shown.split('\n').enumerate().skip(first).take(visible) {
-            let y = content.y + (row as u32 * step) as i32 - node.scroll as i32;
+            let y = content.y + (row as u32 * step) as i32 - node.offset();
             text.draw(target, content.x, y, line, style.color);
         }
         if self.focus == Some(id) && !style.hidden {
             let (row, column) = row_column(&shown, node.caret.index);
             let line = shown.split('\n').nth(row).unwrap_or("");
             let x = content.x + text.offset_of(line, column) as i32;
-            let y = content.y + (row as u32 * step) as i32 - node.scroll as i32;
+            let y = content.y + (row as u32 * step) as i32 - node.offset();
             target.fill(Rect::new(x, y, CARET_WIDTH, text.line_height()), style.color);
         }
         target.set_clip(clip);
@@ -411,6 +411,13 @@ impl Ui {
         let thumb = thumb.max(MIN_THUMB).min(track);
         let range = node.extent - inner.height;
         let offset = (u64::from(track - thumb) * u64::from(node.scroll.min(range)) / u64::from(range.max(1))) as i32;
+        let squeezed = node.stretch.unsigned_abs().min(thumb.saturating_sub(SCROLLBAR_WIDTH));
+        let offset = if node.stretch > 0 {
+            offset + squeezed as i32
+        } else {
+            offset
+        };
+        let thumb = thumb - squeezed;
         let x = inner.x + inner.width as i32 - (SCROLLBAR_WIDTH + SCROLLBAR_MARGIN) as i32;
         let frame = Rect::new(x, inner.y + SCROLLBAR_MARGIN as i32 + offset, SCROLLBAR_WIDTH, thumb);
         paint_box(target, slider, frame);

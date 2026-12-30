@@ -21,6 +21,17 @@ name = "hxfont"
 version = "0.1.0"
 
 [[package]]
+name = "hximage"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+]
+
+[[package]]
+name = "hxinflate"
+version = "0.1.0"
+
+[[package]]
 name = "hxkeymap"
 version = "0.1.0"
 
@@ -89,11 +100,11 @@ name = "hxweb"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
+ "hximage",
+ "hxinflate",
  "hxsign",
  "hxweb-brotli",
  "hxweb-gl",
- "hxweb-image",
- "hxweb-inflate",
  "hxweb-js",
  "hxweb-scene",
  "hxweb-tls",
@@ -112,17 +123,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hxweb-image"
-version = "0.1.0"
-dependencies = [
- "hxweb-inflate",
-]
-
-[[package]]
-name = "hxweb-inflate"
-version = "0.1.0"
-
-[[package]]
 name = "hxweb-js"
 version = "0.1.0"
 
@@ -130,8 +130,8 @@ version = "0.1.0"
 name = "hxweb-net"
 version = "0.1.0"
 dependencies = [
+ "hxinflate",
  "hxweb-brotli",
- "hxweb-inflate",
  "hxweb-tls",
  "hxweb-wire",
 ]

@@ -71,6 +71,14 @@ impl Host for Controller {
 
     fn request(&mut self, slot: u8, request: Request) -> Result<Vec<u8>, UsbError> {
         let length = usize::from(request.length);
+        if !request.is_sendable() {
+            return Err(UsbError::Malformed);
+        }
+        if !request.is_incoming() {
+            let device = self.devices.get_mut(&slot).ok_or(UsbError::Gone)?;
+            let payload = request.payload.to_le_bytes();
+            device.buffer.bytes_mut(0, length).copy_from_slice(&payload[..length]);
+        }
         self.control(slot, request)?;
         let device = self.devices.get(&slot).ok_or(UsbError::Gone)?;
         Ok(device.buffer.bytes(0, length).to_vec())
@@ -300,6 +308,7 @@ impl Controller {
                 value: u16::from(header[5]),
                 index: 0,
                 length: 0,
+                payload: 0,
             },
         )?;
         let mut ready = Vec::new();

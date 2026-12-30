@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use hxdisplay::Connection;
 use hxdraw::{ImageMut, Rect};
-use hxproto::window::{BUTTONS, Event, KEY, LEAVE, MOTION, WHEEL};
+use hxproto::window::{BUTTONS, Event, KEY, LEAVE, MOTION, SCROLL, WHEEL};
 use hxrt::println;
 use hxrt::time::monotonic_ns;
 use hxweb_scene::Typefaces;
@@ -17,12 +17,13 @@ use nook_ui::app::{AppWindow, FileMode, home_directory, is_directory, join, writ
 use nook_ui::fonts::Text;
 use nook_ui::session::{Child, Launch, Session};
 use nook_ui::style::Fill;
-use nook_ui::{Cursor, Key, NodeId, Response, Ui, icons};
+use nook_ui::{Cursor, Key, NodeId, Response, ScrollStep, Ui, Wheel, icons};
 
 use crate::chrome::{Chrome, Facts, NAME};
 use crate::engine::{Engine, has_player};
 use crate::error::BrowserError;
 use crate::menus;
+use crate::rolling::Rolling;
 use crate::store::Store;
 use crate::tabs::Tab;
 use crate::transfer;
@@ -46,6 +47,7 @@ const NOTICE_NS: u64 = 4_000_000_000;
 const SAVE_EVERY_NS: u64 = 60_000_000_000;
 const FILES: &str = "/bin/nook-files";
 const FILES_NAME: &str = "nook-files";
+const PRESSED: u32 = 1;
 const KEY_ESCAPE: u16 = 1;
 const KEY_TAB: u16 = 15;
 const KEY_ENTER: u16 = 28;
@@ -72,6 +74,7 @@ pub struct Browser<'a> {
     size: (u32, u32),
     buttons: u32,
     grip: Option<i32>,
+    rolling: Option<Rolling>,
     pressed: bool,
     tasks: Vec<Task>,
     store: Store,
@@ -132,6 +135,7 @@ impl<'a> Browser<'a> {
             size: (0, 0),
             buttons: 0,
             grip: None,
+            rolling: None,
             pressed: false,
             tasks: Vec::new(),
             store: Store::open(),
@@ -562,6 +566,10 @@ impl<'a> Browser<'a> {
         if let Err(e) = self.window.set_fullscreen(fullscreen) {
             println!("nook-browser: cannot fill the screen: {e:?}");
         }
+        self.fit_fullscreen();
+    }
+
+    fn fit_fullscreen(&mut self) {
         let toolbar = self.chrome.toolbar;
         let is_fullscreen = self.window.is_fullscreen();
         self.window.ui().set_hidden(toolbar, is_fullscreen);
@@ -819,7 +827,8 @@ impl<'a> Browser<'a> {
             KEY_F5 => self.reload(),
             KEY_F6 => self.focus_address(),
             KEY_F10 => self.open_main_menu(),
-            KEY_F11 => self.perform(Task::FullScreen),
+            KEY_F11 if event.value == PRESSED => self.perform(Task::FullScreen),
+            KEY_F11 => {}
             KEY_TAB if keys.ctrl() => self.step_tab(!keys.shift()),
             KEY_PAGE_UP | KEY_PAGE_DOWN if keys.ctrl() => self.step_tab(event.code == KEY_PAGE_DOWN),
             KEY_UP | KEY_DOWN if has_offers => self.step_offer(event.code == KEY_DOWN),
@@ -926,15 +935,62 @@ impl<'a> Browser<'a> {
         }
     }
 
-    fn wheel(&mut self, x: i32, y: i32, amount: i32) {
+    fn wheel(&mut self, x: i32, y: i32, wheel: Wheel) {
         if self.window.modifiers().ctrl() {
-            return self.perform(Task::Zoom(amount > 0));
+            return self.perform(Task::Zoom(wheel.lines > 0));
         }
+        self.rolling = None;
+        let is_smooth = wheel.glides && self.window.is_lively();
         if let Some(tab) = self.tab() {
-            let step = -amount * WHEEL_STEP * PLAIN_ZOOM as i32 / tab.zoom as i32;
+            let step = wheel.pixels(WHEEL_STEP) * PLAIN_ZOOM as i32 / tab.zoom as i32;
             let (place, height) = (tab.point((x, y)), tab.size.1);
             tab.wheel(place, step, height);
+            if !is_smooth && tab.top != tab.goal {
+                tab.top = tab.goal;
+                tab.tell_scroll();
+            }
             self.stale = true;
+        }
+    }
+
+    fn feel(&mut self, (x, y): (i32, i32), step: ScrollStep) {
+        let (now, is_lively) = (monotonic_ns(), self.window.is_lively());
+        let Some(tab) = self.tabs.get(self.current) else {
+            return;
+        };
+        let is_known = self.rolling.as_ref().is_some_and(|r| r.belongs_to(tab) && r.is_held());
+        if !is_known && !matches!(step, ScrollStep::Released { .. }) {
+            let is_caught = self
+                .rolling
+                .as_ref()
+                .is_some_and(|r| r.belongs_to(tab) && r.stretch() != 0);
+            if !is_caught {
+                self.rolling = Some(Rolling::new(tab, tab.point((x, y))));
+            }
+        }
+        if let Some(rolling) = &mut self.rolling {
+            rolling.feel(step, is_lively, now);
+        }
+    }
+
+    fn roll(&mut self) {
+        let Some(mut rolling) = self.rolling.take() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(self.current).filter(|tab| rolling.belongs_to(tab)) else {
+            self.stale = true;
+            return;
+        };
+        if rolling.is_moving() {
+            rolling.advance(tab, monotonic_ns());
+            self.stale = true;
+        }
+        let is_moving = rolling.is_moving();
+        if is_moving || rolling.is_held() {
+            self.rolling = Some(rolling);
+        }
+        if is_moving {
+            self.window.wake_after(FRAME_NS);
         }
     }
 
@@ -944,7 +1000,7 @@ impl<'a> Browser<'a> {
         }
         let area = offers_area(&self.offers, self.view(), self.window.frame_of(self.chrome.address));
         let row = offer_at(&self.offers, area, (event.x, event.y));
-        if !area.contains(event.x, event.y) || !matches!(event.kind, MOTION | BUTTONS | WHEEL) {
+        if !area.contains(event.x, event.y) || !matches!(event.kind, MOTION | BUTTONS | WHEEL | SCROLL) {
             return false;
         }
         if event.kind == MOTION {
@@ -985,7 +1041,11 @@ impl<'a> Browser<'a> {
             }
             MOTION => self.window.set_cursor_override(None),
             WHEEL if inside => {
-                self.wheel(x, y, event.value as i32);
+                self.wheel(x, y, Wheel::of(event));
+                return true;
+            }
+            SCROLL if inside || self.rolling.is_some() => {
+                self.feel((x, y), ScrollStep::of(event));
                 return true;
             }
             BUTTONS => return self.buttons_changed(event, (x, y), inside, over_bar),
@@ -1133,7 +1193,12 @@ impl<'a> Browser<'a> {
                     self.select(index);
                 }
             }
-            Response::Resized(..) => self.stale = true,
+            Response::Resized(..) => {
+                self.stale = true;
+                if self.window.is_fullscreen() != self.window.ui().is_hidden(self.chrome.toolbar) {
+                    self.fit_fullscreen();
+                }
+            }
             _ => {}
         }
         if !self.is_page_focused() {
@@ -1325,6 +1390,7 @@ impl<'a> Browser<'a> {
             found,
             notice,
             grip,
+            rolling,
             current,
             ..
         } = self;
@@ -1333,6 +1399,7 @@ impl<'a> Browser<'a> {
         };
         let node = chrome.view;
         let active = grip.is_some();
+        let stretch = rolling.as_ref().map_or(0, Rolling::stretch);
         let field = window.frame_of(chrome.address);
         let area = window.frame_of(node);
         let rows = area.y.max(0) as u32..area.bottom().max(0) as u32;
@@ -1343,7 +1410,14 @@ impl<'a> Browser<'a> {
             let view = ui.frame(node);
             if tab.is_shown() {
                 canvas.update(tab, faces, (view.width.saturating_sub(BAR_WIDTH), view.height));
-                canvas.show(image, view);
+                let clip = image.set_clip(view.intersect(&image.clip()));
+                if stretch != 0
+                    && let Fill::Solid(background) = &style.fill
+                {
+                    image.fill(view, *background);
+                }
+                canvas.show(image, view.offset(0, -stretch));
+                image.set_clip(clip);
             }
             if let Some(found) = found {
                 draw_found(image, found, tab, view);
@@ -1394,6 +1468,7 @@ impl<'a> Browser<'a> {
                 self.new_tab(&url, select);
             }
             self.keep_time();
+            self.roll();
             self.glide();
             self.window.tick();
             self.draw()?;

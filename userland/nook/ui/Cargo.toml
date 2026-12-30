@@ -10,15 +10,16 @@ name = "nook_ui"
 bench = false
 
 [dependencies]
+hxproto = { path = "../../proto" }
 hxzone = { path = "../../zone" }
 hxdraw = { path = "../../draw" }
+hximage = { path = "../../image" }
 hxfont = { path = "../../font" }
 hxkeymap = { path = "../../keymap" }
 
 [target.'cfg(target_os = "hamixos")'.dependencies]
 hxdisplay = { path = "../../servers/display" }
 hxmath = { path = "../../math" }
-hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }
 
 [lints]

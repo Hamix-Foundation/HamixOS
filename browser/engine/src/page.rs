@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use hxweb_image::Bitmap;
+use hximage::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
 use hxweb_wire::{
     Allowed, Credentials, Destination, Drawn, Failure, Hardware, OPAQUE_PAGE, PickedFile, Referrer, Reply, Request,

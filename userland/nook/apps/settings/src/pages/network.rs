@@ -73,13 +73,12 @@ fn amount(bytes: u64) -> String {
 
 fn build_wired(ui: &mut Ui, page: NodeId) -> Wired {
     let panel = ui.add(page, Spec::new("box").class("group"));
-    let rows = rows::section(ui, panel, "Ethernet");
+    let rows = rows::group(ui, panel);
     let interface = rows::value(ui, rows, "Interface");
     let hardware = rows::value(ui, rows, "Hardware address");
     let address = rows::value(ui, rows, "IPv4 address");
     let gateway = rows::value(ui, rows, "Gateway");
     let dns = rows::value(ui, rows, "DNS server");
-    let rows = rows::section(ui, panel, "Traffic");
     let received = rows::value(ui, rows, "Received");
     let sent = rows::value(ui, rows, "Sent");
     Wired {
@@ -127,16 +126,14 @@ fn build_wireless(ui: &mut Ui, page: NodeId) -> Wireless {
 impl NetworkPage {
     pub fn build(ui: &mut Ui, page: NodeId) -> Self {
         let status = ui.add(page, Spec::label("").class("hint"));
-        let rows = rows::section(ui, page, "Connection type");
-        let choices = ui.add(rows, Spec::new("box").class("choices"));
-        let modes = MODES
-            .iter()
-            .map(|&(mode, title, hint)| {
-                let radio = ui.add_radio(choices, title, false);
-                ui.set_tooltip(radio, Some(hint));
-                (radio, mode)
-            })
-            .collect();
+        let rows = rows::group(ui, page);
+        let names = MODES.map(|(_, title, _)| title);
+        let segments = rows::choice(ui, rows, "Connect with", &names, None);
+        let modes = segments.into_iter().zip(MODES).map(|(segment, (mode, _, hint))| {
+            ui.set_tooltip(segment, Some(hint));
+            (segment, mode)
+        });
+        let modes = modes.collect();
         let wireless = build_wireless(ui, page);
         let wired = build_wired(ui, page);
         let off = ui.add(page, Spec::label(OFF_TEXT).class("hint").wrap());

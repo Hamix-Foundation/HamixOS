@@ -52,6 +52,10 @@
 | `zxdg_decoration_manager_v1` | 1 | завжди `server_side` |
 | `wp_cursor_shape_manager_v1` | 1 | форми курсора, наближені до курсорів Nook |
 
+Повний екран: `xdg_toplevel.set_fullscreen`/`unset_fullscreen` зі станом `fullscreen` у `configure`, також коли
+програма просить його до першого кадру. F11 отримує лише програма; Super+F розгортає її зовні. Тачпад надходить як
+`axis_source finger` з `axis_stop`, тож інерцію рахує сама програма.
+
 ### Вікна без переходу
 
 Кожне `xdg_toplevel` показується в такому самому вікні, як рідні програми Nook — `nook_ui::app::AppWindow` з

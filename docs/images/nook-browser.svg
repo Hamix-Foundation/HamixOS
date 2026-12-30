@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="#2f6fde" d="M66 14H190L242 66V190L190 242H66L14 190V66ZM194 62L104 104L62 194L152 152Z"/><path fill="#9dbcf5" d="M190 14H242V66ZM14 190V242H66ZM62 194L104 104L152 152Z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <path d="M66 14H242V190L190 242H14V66Z" fill="#22374f"/>
+  <path d="M70 24H232V186L186 232H24V70Z" fill="#4a76a3"/>
+  <path d="M186 24H232V70ZM24 186V232H70Z" fill="#86a8c8"/>
+  <path d="M194 62L104 104L152 152Z" fill="#f5f5f0"/>
+  <path d="M62 194L104 104L152 152Z" fill="#c75c43"/>
+</svg>

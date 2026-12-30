@@ -382,6 +382,21 @@ fn every_shipped_theme_loads_with_a_rendering_preview() {
             include_str!("../../themes/Nook-Dark/nook.css"),
             include_str!("../../themes/Nook-Dark/preview.svg"),
         ),
+        (
+            "Nook-Walnut",
+            include_str!("../../themes/Nook-Walnut/nook.css"),
+            include_str!("../../themes/Nook-Walnut/preview.svg"),
+        ),
+        (
+            "Nook-Slate",
+            include_str!("../../themes/Nook-Slate/nook.css"),
+            include_str!("../../themes/Nook-Slate/preview.svg"),
+        ),
+        (
+            "Nook-Paper",
+            include_str!("../../themes/Nook-Paper/nook.css"),
+            include_str!("../../themes/Nook-Paper/preview.svg"),
+        ),
     ];
     for (name, css, preview) in shipped {
         let mut read = |path: &str| match path {

@@ -15,6 +15,7 @@ use crate::ui::{NodeId, ROOT, Response, Role, Spec};
 const MIN_WIDTH: u32 = 150;
 const MAX_WIDTH: u32 = 340;
 const MARGIN: u32 = 16;
+const BUTTON_GAP: i32 = 2;
 const BRANCH_OVERLAP: i32 = 2;
 const SWITCH_DELAY_NS: u64 = 180_000_000;
 const AIM_SLOPE: i32 = 2;
@@ -146,8 +147,10 @@ enum Entry {
 }
 
 #[derive(Clone, Copy)]
-enum Anchor {
+pub enum Anchor {
     Point(i32, i32),
+    Below(Rect),
+    BelowRight(Rect),
     Beside(Rect),
 }
 
@@ -159,6 +162,15 @@ impl Anchor {
             Self::Point(x, y) => {
                 let top = if y + height <= bottom { y } else { y - height };
                 (x.min(right - width).max(bounds.x), top.max(bounds.y))
+            }
+            Self::Below(button) | Self::BelowRight(button) => {
+                let button_right = button.x + button.width as i32;
+                let hangs_left = matches!(self, Self::BelowRight(_)) || button.x + width > right;
+                let left = if hangs_left { button_right - width } else { button.x };
+                let under = button.y + button.height as i32 + BUTTON_GAP;
+                let above = button.y - BUTTON_GAP - height;
+                let top = if under + height <= bottom { under } else { above };
+                (left.min(right - width).max(bounds.x), top.max(bounds.y))
             }
             Self::Beside(row) => {
                 let after = row.x + row.width as i32 - BRANCH_OVERLAP;
@@ -195,7 +207,6 @@ impl<'c> PopupMenu<'c> {
         let area = Rect::new(0, 0, 2 * MARGIN + 1, 2 * MARGIN + 1);
         let mut window = AppWindow::fixed(connection, Spec::new("popup"), area, MARGIN)?;
         window.set_layer(LAYER_PANEL)?;
-        window.set_appears(true);
         window.ui().set_single_highlight();
         Ok(Self {
             window,
@@ -268,11 +279,7 @@ impl<'c> PopupMenu<'c> {
         }
     }
 
-    pub fn show(&mut self, x: i32, y: i32, bounds: Rect, items: &[MenuItem]) -> Result<(), WindowError> {
-        self.show_at(Anchor::Point(x, y), bounds, items)
-    }
-
-    fn show_at(&mut self, anchor: Anchor, bounds: Rect, items: &[MenuItem]) -> Result<(), WindowError> {
+    pub fn show(&mut self, anchor: Anchor, bounds: Rect, items: &[MenuItem]) -> Result<(), WindowError> {
         self.close_branch()?;
         self.build(items);
         let (natural, height) = self.window.ui().measure_root(MAX_WIDTH);
@@ -327,7 +334,7 @@ impl<'c> PopupMenu<'c> {
             None => Box::new(PopupMenu::new(self.window.connection())?),
         };
         let anchor = self.window.on_screen(self.branch_anchor(row));
-        menu.show_at(Anchor::Beside(anchor), self.bounds, items)?;
+        menu.show(Anchor::Beside(anchor), self.bounds, items)?;
         self.branch = Some(Branch { row, menu });
         self.mark_branch();
         Ok(())

@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use crate::request::{DEVICE_TO_HOST, Request, UsbError};
+use crate::request::{Request, UsbError};
 use crate::tree::{
     Board, Connection, Engine, MAX_CONTROL_BYTES, MILLISECOND, RECOVERY_NS, REPORT_BYTES, Report, Route, Speed, Target,
     deadline,
@@ -306,21 +306,26 @@ impl<B: Board> Engine for Ehci<B> {
     fn control(&mut self, target: Target, request: &Request) -> Result<Vec<u8>, UsbError> {
         let Target { address, route, packet } = target;
         let length = usize::from(request.length).min(MAX_CONTROL_BYTES);
-        let incoming = request.kind & DEVICE_TO_HOST != 0;
-        if length > 0 && !incoming {
+        let incoming = request.is_incoming();
+        if !request.is_sendable() {
             return Err(UsbError::Malformed);
         }
         let setup = request.packet(length as u16);
         self.board.store(SETUP_BUFFER, setup as u32);
         self.board.store(SETUP_BUFFER + 4, (setup >> 32) as u32);
+        if !incoming {
+            self.board.store(CONTROL_BUFFER, request.payload as u32);
+            self.board.store(CONTROL_BUFFER + 4, (request.payload >> 32) as u32);
+        }
         let link = |transfer| self.address(transfer_at(transfer));
         let after_setup = if length > 0 { DATA_TRANSFER } else { STATUS_TRANSFER };
         self.describe_transfer(SETUP_TRANSFER, link(after_setup), SETUP, SETUP_BUFFER, SETUP_BYTES);
         if length > 0 {
             let next = link(STATUS_TRANSFER);
-            self.describe_transfer(DATA_TRANSFER, next, TO_HOST | TOGGLE, CONTROL_BUFFER, length);
+            let way = if incoming { TO_HOST } else { TO_DEVICE };
+            self.describe_transfer(DATA_TRANSFER, next, way | TOGGLE, CONTROL_BUFFER, length);
         }
-        let status = if length > 0 { TO_DEVICE } else { TO_HOST };
+        let status = if length > 0 && incoming { TO_DEVICE } else { TO_HOST };
         self.describe_transfer(STATUS_TRANSFER, TERMINATE, status | TOGGLE, SETUP_BUFFER, 0);
         let head = queue_at(CONTROL_QUEUE);
         let slow = if route.speed == Speed::High { 0 } else { SLOW_CONTROL };

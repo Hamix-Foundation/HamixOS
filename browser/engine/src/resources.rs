@@ -95,7 +95,7 @@ pub fn decode_base64(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn load(bytes: Vec<u8>, is_readable: bool) -> Slot {
-    if let Ok((width, height)) = hxweb_image::size(&bytes) {
+    if let Ok((width, height)) = hximage::size(&bytes) {
         return Slot::Ready(Loaded {
             artwork: Artwork::Encoded(bytes),
             width: width as f32,

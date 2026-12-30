@@ -2,10 +2,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
-use hxdraw::{Color, ImageMut, Rect};
+use hxdraw::Rect;
 use hxrt::println;
-use nook_ui::app::{AppWindow, chosen_wallpaper};
-use nook_ui::{NodeId, ROOT, Response, Spec, icons, wallpaper};
+use nook_ui::app::{AppWindow, chosen_wallpaper, wallpaper_pixels};
+use nook_ui::{NodeId, ROOT, Response, Spec, icons};
 
 use crate::broker::{Broker, News, Person};
 
@@ -36,20 +36,12 @@ pub struct LoginScreen<'c> {
     is_waiting: bool,
 }
 
-fn background(width: u32, height: u32) -> Vec<u32> {
-    let mut pixels = alloc::vec![Color::BLACK.0; width as usize * height as usize];
-    if let Ok(mut image) = ImageMut::new(&mut pixels, width, height, width as usize) {
-        wallpaper::paint(&mut image, chosen_wallpaper());
-    }
-    pixels
-}
-
 impl<'c> LoginScreen<'c> {
     pub fn open(connection: &'c Connection) -> Result<Self, WindowError> {
         let screen = connection.screen()?;
         let area = Rect::new(0, 0, screen.width, screen.height);
         let mut window = AppWindow::fixed(connection, Spec::new("desktop"), area, 0)?;
-        window.set_underlay(background(screen.width, screen.height));
+        window.set_underlay(wallpaper_pixels(chosen_wallpaper(), screen.width, screen.height));
         let ui = window.ui();
         ui.add(ROOT, Spec::new("box").grow(1));
         let middle = ui.add(ROOT, Spec::new("box").row());

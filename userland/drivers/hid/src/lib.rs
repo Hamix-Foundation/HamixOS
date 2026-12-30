@@ -5,7 +5,10 @@ extern crate alloc;
 mod descriptor;
 mod keys;
 mod report;
+pub mod synaptics;
+mod touch;
 
-pub use descriptor::{Layout, ParseError, parse};
+pub use descriptor::{InputMode, Layout, ParseError, parse};
 pub use keys::{KeyChange, KeySet, Keyboard, evdev_code};
-pub use report::{Pointer, Report};
+pub use report::{Pointer, Report, Touches};
+pub use touch::{Contact, Contacts, Gesture, MAX_CONTACTS, Touchpad};

@@ -109,6 +109,9 @@ fn run() -> Result<(), TerminalError> {
         title: None,
         shown: Shown::default(),
         buttons: 0,
+        roller: None,
+        stretch: 0,
+        rest: 0,
     };
     state.redraw()?;
     state.window.show()?;
@@ -131,7 +134,10 @@ fn run() -> Result<(), TerminalError> {
                     return Ok(());
                 }
                 Some(Response::Key(key)) => state.key(key),
-                Some(Response::Wheel(lines)) => state.term.scroll_view(-lines * WHEEL_LINES),
+                Some(Response::Wheel(wheel)) => {
+                    state.term.scroll_view(-wheel.pixels(WHEEL_LINES));
+                }
+                Some(Response::Scroll(step)) => state.feel(step),
                 Some(Response::Resized(..)) => state.resize()?,
                 Some(Response::Menu(PASTE)) => state.paste(),
                 Some(Response::Menu(ABOUT)) => state.about(),
@@ -159,6 +165,7 @@ fn run() -> Result<(), TerminalError> {
             return Ok(());
         }
         state.window.tick();
+        dirty |= state.roll();
         if dirty || state.window.ui().is_dirty() {
             state.redraw()?;
         }

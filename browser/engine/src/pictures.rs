@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use hxweb_image::Bitmap;
+use hximage::Bitmap;
 
 use crate::atom::{QuickMap, QuickSet};
 use crate::css::{Rgba, Style, transform_matrix};
@@ -157,7 +157,7 @@ struct Encoded<'a> {
 
 impl Encoded<'_> {
     fn decode(&self) -> Option<(u32, Bitmap)> {
-        let full = hxweb_image::decode(self.bytes).ok()?;
+        let full = hximage::decode(self.bytes).ok()?;
         let bitmap = match (full.width, full.height) == self.size {
             true => full,
             false => full.resized(self.size.0, self.size.1).ok()?,

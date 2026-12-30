@@ -4,7 +4,7 @@ use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::window::Event;
 use nook_ui::LayoutNumber;
-use nook_ui::app::{AppWindow, Choice, MenuItem, PopupMenu};
+use nook_ui::app::{Anchor, AppWindow, Choice, MenuItem, PopupMenu};
 use nook_ui::icons::Icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl<'c> ContextMenu<'c> {
                 Entry::Separator => MenuItem::Separator,
             })
             .collect();
-        self.menu.show(x, y, self.bounds, &items)
+        self.menu.show(Anchor::Point(x, y), self.bounds, &items)
     }
 
     pub fn hide(&mut self) -> Result<(), WindowError> {

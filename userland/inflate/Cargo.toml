@@ -1,12 +1,9 @@
 [package]
-name = "hxweb-image"
+name = "hxinflate"
 license = "MPL-2.0"
 version.workspace = true
 edition.workspace = true
 publish = false
-
-[dependencies]
-hxweb-inflate = { path = "../inflate" }
 
 [lints]
 workspace = true

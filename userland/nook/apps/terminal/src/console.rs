@@ -3,12 +3,12 @@ use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
 use hxproto::vfs;
-use hxproto::window::{BUTTONS, Event, MOTION, WHEEL};
+use hxproto::window::{BUTTONS, Event, MOTION, SCROLL, WHEEL};
 use hxrt::println;
 use nook_ui::app::{AppWindow, Frame, Menu, MenuItem};
 use nook_ui::fonts::Text;
 use nook_ui::terminal::{MouseAction, MouseButton, MouseEvent, MouseTracking, Terminal, key_bytes};
-use nook_ui::{Cursor, Key, NodeId, Spec, Ui, icons};
+use nook_ui::{Cursor, Key, NodeId, Roller, ScrollStep, Spec, Ui, icons};
 
 use crate::painter::{Metrics, Painter, Shown, background_of, inner, metrics};
 
@@ -37,6 +37,9 @@ pub struct Console<'c> {
     pub title: Option<String>,
     pub shown: Shown,
     pub buttons: u32,
+    pub roller: Option<Roller>,
+    pub stretch: i32,
+    pub rest: i32,
 }
 
 const LEFT: u32 = 1;
@@ -48,6 +51,8 @@ const BUTTON_BITS: [(u32, MouseButton); 3] = [
     (RIGHT, MouseButton::Right),
 ];
 const WHEEL_ARROWS: usize = 3;
+const FRAME_NS: u64 = 16_000_000;
+const TOUCH_UNIT: i32 = 16;
 const ARROW_UP: &[u8] = b"\x1b[A";
 const ARROW_DOWN: &[u8] = b"\x1b[B";
 const ARROW_UP_APPLICATION: &[u8] = b"\x1bOA";
@@ -56,7 +61,7 @@ const ARROW_DOWN_APPLICATION: &[u8] = b"\x1bOB";
 fn menus() -> Vec<Menu> {
     alloc::vec![
         Menu::new("File")
-            .item(MenuItem::action("New Window", NEW_WINDOW).icon(&icons::TERMINAL))
+            .item(MenuItem::action("New Window", NEW_WINDOW).icon(&icons::COMMAND_LINE))
             .separator()
             .item(MenuItem::action("Close", CLOSE).icon(&icons::CLOSE)),
         Menu::new("Edit").item(MenuItem::action("Paste", PASTE).icon(&icons::PASTE)),
@@ -132,24 +137,91 @@ impl Console<'_> {
             .map_or(MouseButton::None, |&(_, b)| b)
     }
 
-    fn wheel_arrows(&self, value: i32) -> bool {
+    fn history_range(&self) -> u32 {
+        self.term.history() as u32 * self.metrics.height
+    }
+
+    fn page_height(&self) -> u32 {
+        self.term.size().0 as u32 * self.metrics.height
+    }
+
+    pub fn feel(&mut self, step: ScrollStep) {
+        let (now, is_lively) = (hxrt::time::monotonic_ns(), self.window.is_lively());
+        let (range, page) = (self.history_range(), self.page_height());
+        if range == 0 {
+            return;
+        }
+        let place = range - self.term.view() as u32 * self.metrics.height;
+        let roller = self.roller.get_or_insert_with(|| Roller::new(place, range, page));
+        match step {
+            ScrollStep::Touched => roller.touch(now),
+            ScrollStep::Moved(moved) => roller.drag(moved, now),
+            ScrollStep::Released { coasts } => roller.let_go(coasts && is_lively, now),
+        }
+        if !is_lively && roller.stretch() != 0 {
+            roller.settle();
+        }
+    }
+
+    pub fn roll(&mut self) -> bool {
+        let (range, page) = (self.history_range(), self.page_height());
+        let Some(roller) = self.roller.as_mut() else {
+            return false;
+        };
+        if !roller.is_moving() {
+            if !roller.is_held() {
+                self.roller = None;
+            }
+            return false;
+        }
+        roller.fit(range, page);
+        roller.advance(hxrt::time::monotonic_ns());
+        let (left, stretch) = (range - roller.place().min(range), roller.stretch());
+        let view = left.div_ceil(self.metrics.height) as i32;
+        self.term.scroll_view(view - self.term.view() as i32);
+        if self.stretch != stretch {
+            self.stretch = stretch;
+            self.shown = Shown::default();
+        }
+        self.window.wake_after(FRAME_NS);
+        true
+    }
+
+    fn lines_of(&mut self, event: &Event) -> i32 {
+        if event.kind == WHEEL {
+            return event.value as i32;
+        }
+        let ScrollStep::Moved(moved) = ScrollStep::of(event) else {
+            self.rest = 0;
+            return 0;
+        };
+        let line = self.metrics.height as i32 * TOUCH_UNIT;
+        self.rest -= moved;
+        let lines = self.rest / line;
+        self.rest -= lines * line;
+        lines
+    }
+
+    fn wheel_arrows(&mut self, event: &Event) -> bool {
         if !self.term.alternate_screen() || self.term.mouse_tracking() != MouseTracking::Off {
             return false;
         }
+        let value = self.lines_of(event);
+        let count = if event.kind == WHEEL { WHEEL_ARROWS } else { 1 };
         let arrow = match (value > 0, self.term.application_cursor()) {
             (true, false) => ARROW_UP,
             (true, true) => ARROW_UP_APPLICATION,
             (false, false) => ARROW_DOWN,
             (false, true) => ARROW_DOWN_APPLICATION,
         };
-        for _ in 0..WHEEL_ARROWS * value.unsigned_abs() as usize {
+        for _ in 0..count * value.unsigned_abs() as usize {
             self.send(arrow);
         }
         true
     }
 
     pub fn mouse(&mut self, event: &Event) -> bool {
-        if !matches!(event.kind, MOTION | BUTTONS | WHEEL) {
+        if !matches!(event.kind, MOTION | BUTTONS | WHEEL | SCROLL) {
             return false;
         }
         let tracking = self.term.mouse_tracking() != MouseTracking::Off && !self.window.modifiers().shift();
@@ -162,8 +234,8 @@ impl Console<'_> {
             }
             return false;
         };
-        if event.kind == WHEEL && !tracking {
-            return self.wheel_arrows(event.value as i32);
+        if matches!(event.kind, WHEEL | SCROLL) && !tracking {
+            return self.wheel_arrows(event);
         }
         if !tracking {
             if event.kind == BUTTONS {
@@ -173,12 +245,15 @@ impl Console<'_> {
         }
         let mut reports = Vec::new();
         match event.kind {
-            WHEEL => {
-                let button = match (event.value as i32) > 0 {
+            WHEEL | SCROLL => {
+                let lines = self.lines_of(event);
+                let button = match lines > 0 {
                     true => MouseButton::WheelUp,
                     false => MouseButton::WheelDown,
                 };
-                reports.push(self.mouse_event(MouseAction::Press, button, cell));
+                let report = self.mouse_event(MouseAction::Press, button, cell);
+                let count = if event.kind == WHEEL { 1 } else { lines.unsigned_abs() };
+                reports.extend((0..count).map(|_| report));
             }
             BUTTONS => {
                 let (before, now) = (self.buttons, event.value);
@@ -214,9 +289,10 @@ impl Console<'_> {
             term,
             metrics,
             focused,
+            stretch,
             ..
         } = self;
-        let (view, metrics, focused) = (*view, *metrics, *focused);
+        let (view, metrics, focused, stretch) = (*view, *metrics, *focused, *stretch);
         let frame = window.frame_of(view);
         let top = window.ui().style(view).map_or(0, |style| inner(frame, style).y);
         let pixels = top + (rows.start as u32 * metrics.height) as i32..top + (rows.end as u32 * metrics.height) as i32;
@@ -235,9 +311,11 @@ impl Console<'_> {
                     foreground: style.color,
                     background: background_of(style),
                     metrics,
-                    origin: (area.x, area.y),
+                    origin: (area.x, area.y - stretch),
                 };
+                let clip = image.set_clip(ui.frame(view).intersect(&image.clip()));
                 painter.paint(term, image, focused, rows.clone());
+                image.set_clip(clip);
             })
             .map(drop)
     }

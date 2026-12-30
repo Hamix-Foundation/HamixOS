@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use crate::request::{DEVICE_TO_HOST, Request, UsbError};
+use crate::request::{Request, UsbError};
 use crate::tree::{
     Board, Connection, Engine, MAX_CONTROL_BYTES, MILLISECOND, RECOVERY_NS, REPORT_BYTES, Report, Speed, Target,
     deadline,
@@ -327,20 +327,26 @@ impl<B: Board> Engine for Ohci<B> {
 
     fn control(&mut self, target: Target, request: &Request) -> Result<Vec<u8>, UsbError> {
         let length = usize::from(request.length).min(MAX_CONTROL_BYTES);
-        if length > 0 && request.kind & DEVICE_TO_HOST == 0 {
+        let incoming = request.is_incoming();
+        if !request.is_sendable() {
             return Err(UsbError::Malformed);
         }
         let setup = request.packet(length as u16);
         self.board.store(SETUP_BUFFER, setup as u32);
         self.board.store(SETUP_BUFFER + 4, (setup >> 32) as u32);
+        if !incoming {
+            self.board.store(CONTROL_BUFFER, request.payload as u32);
+            self.board.store(CONTROL_BUFFER + 4, (request.payload >> 32) as u32);
+        }
         let after_setup = if length > 0 { DATA_TRANSFER } else { STATUS_TRANSFER };
         let packet = (SETUP_BUFFER, SETUP_BYTES);
         self.describe(SETUP_TRANSFER, after_setup, SETUP | TOGGLE_ZERO, packet);
         if length > 0 {
-            let bits = TO_HOST | TOGGLE_ONE | SHORT_ALLOWED;
+            let way = if incoming { TO_HOST } else { TO_DEVICE };
+            let bits = way | TOGGLE_ONE | SHORT_ALLOWED;
             self.describe(DATA_TRANSFER, STATUS_TRANSFER, bits, (CONTROL_BUFFER, length));
         }
-        let status = if length > 0 { TO_DEVICE } else { TO_HOST };
+        let status = if length > 0 && incoming { TO_DEVICE } else { TO_HOST };
         self.describe(STATUS_TRANSFER, LAST_TRANSFER, status | TOGGLE_ONE, (SETUP_BUFFER, 0));
         self.empty_queue(CONTROL_QUEUE, endpoint_word(target, 0, 0), LAST_TRANSFER);
         let first = self.address(transfer_at(SETUP_TRANSFER));

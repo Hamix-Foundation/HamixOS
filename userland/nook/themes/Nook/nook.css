@@ -45,7 +45,9 @@
   --row-hover: #0000000a;
   --row-line: #0000000d;
   --thumb: #0000004c;
-  --popover: #f4f4f2;
+  --popover: #eeeeeb;
+  --menu-edge: var(--accent-edge);
+  --menu-rim: var(--accent-rim);
   --desk-text: #20201e;
   --desk-icon: #3e4045;
   --desk-shadow: 0 0 2px #ffffffd9;
@@ -266,7 +268,7 @@ panel button {
 }
 panel button:hover { color: var(--text); background: var(--flat-hover-bg); }
 panel button:active, panel button:checked { color: var(--text); background: var(--flat-pressed-bg); }
-panel button.start { icon-size: 18px; color: var(--text); }
+panel button.start { icon-size: 16px; gap: 8px; padding: 0 14px; color: var(--text); font-weight: 600; }
 panel button.task {
   width: 152px;
   gap: 8px;
@@ -284,14 +286,14 @@ menu, popup {
   gap: 0;
   background: var(--popover);
   border: 1px solid var(--edge);
-  box-shadow: inset 0 1px var(--rim), 0 4px 12px var(--drop);
+  box-shadow: inset 0 1px var(--rim), 0 3px 8px var(--drop);
 }
 menu button, popup button {
   border-radius: var(--radius-item);
   min-width: 0;
   min-height: 26px;
   margin: 0;
-  padding: 2px 9px;
+  padding: 1px 10px 1px 8px;
   gap: 8px;
   color: var(--text);
   border: 1px solid transparent;
@@ -299,23 +301,26 @@ menu button, popup button {
   box-shadow: none;
   text-align: left;
   icon-size: 16px;
+  transition: none;
 }
 menu button { min-height: 32px; icon-size: 20px; }
 menu button:hover, menu button:focus-visible, popup button:hover, popup button:focus-visible, popup button:checked {
   color: var(--selected-text);
   background: var(--selected-bg);
-  border-color: transparent;
+  border-color: var(--menu-edge);
+  box-shadow: inset 0 1px var(--menu-rim);
   outline: none;
 }
 menu button:active, popup button:active {
   color: var(--selected-text);
   background: var(--primary-pressed-bg);
-  border-color: transparent;
+  border-color: var(--menu-edge);
+  box-shadow: inset 0 1px 2px var(--sunk);
 }
 popup .menu-icon { width: 16px; icon-size: 16px; color: var(--muted); }
-popup .menu-arrow { width: 12px; icon-size: 12px; margin: 0 0 0 12px; color: var(--muted); }
-label.accel { color: var(--muted); font-size: 12px; }
-popup button:hover .menu-icon, popup button:focus-visible .menu-icon,
+popup .menu-arrow { width: 10px; icon-size: 10px; margin: 0 0 0 14px; color: var(--muted); }
+label.accel { color: var(--muted); font-size: 11px; margin: 0 0 0 18px; }
+popup button:hover .menu-icon, popup button:focus-visible .menu-icon, popup button:checked .menu-icon,
 popup button:hover label.accel, popup button:focus-visible label.accel,
 popup button:hover .menu-arrow, popup button:focus-visible .menu-arrow, popup button:checked .menu-arrow { color: var(--selected-text); }
 popup button:disabled, popup button.menu-item:disabled label, popup button.menu-item:disabled label.accel,
@@ -323,11 +328,17 @@ popup button:disabled .menu-icon {
   color: var(--disabled-text);
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
 }
 popup button.danger, popup button.danger .menu-icon { color: var(--danger); }
 popup button.danger:hover, popup button.danger:hover .menu-icon { color: var(--danger-text); }
 popup button.danger:hover { background: var(--danger); }
-popup .separator, menu .separator { height: 1px; background: var(--edge-soft); margin: 4px 2px; }
+popup .separator, menu .separator {
+  height: 2px;
+  margin: 3px 1px;
+  border-top: 1px solid var(--edge-soft);
+  background: var(--rim);
+}
 
 label.menu-title {
   font-weight: 700;
@@ -366,7 +377,37 @@ menu.popover button {
 menu.popover button:hover { color: var(--text); border-color: var(--edge-hover); background: var(--button-hover-bg); }
 menu.popover button:active { color: var(--text); background: var(--button-pressed-bg); }
 
-desktop { padding: 14px 12px; gap: 6px; color: var(--desk-text); }
+switcher {
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--popover);
+  box-shadow: inset 0 1px var(--rim), 0 4px 12px var(--drop);
+}
+switcher list { border: none; background: transparent; box-shadow: none; }
+switcher item { min-height: 36px; padding: 2px 12px; gap: 12px; border: none; border-radius: var(--radius-item); }
+switcher item image { icon-size: 22px; width: 22px; }
+switcher item label.value { color: var(--muted); }
+switcher item:checked label.value { color: var(--selected-text); }
+
+window-tag {
+  padding: 4px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--popover);
+  font-weight: 600;
+}
+window-cross {
+  padding: 5px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--popover);
+}
+overview { gap: 4px; }
+label.overview-name { color: #f2f2ee; font-size: 20px; font-weight: 700; text-align: center; text-shadow: 0 1px 3px #000000b3; }
+
+desktop { padding: 14px 12px; gap: 6px; }
+desktop:root { color: var(--desk-text); }
 box.icon-column { width: 104px; gap: 6px; }
 tile {
   height: 90px;
@@ -384,7 +425,6 @@ tile image {
   height: 42px;
   text-align: center;
   color: var(--desk-icon);
-  text-shadow: var(--desk-shadow);
 }
 tile.folder image { color: var(--folder); }
 tile label { font-size: 12px; text-align: center; text-shadow: var(--desk-shadow); }
@@ -401,13 +441,13 @@ window.settings box.content { padding: 0; gap: 0; }
 box.settings-body { gap: 0; }
 box.nav {
   width: 212px;
-  padding: 12px;
-  gap: 2px;
+  padding: 10px 12px 6px;
+  gap: 1px;
   background: var(--window);
   border-right: 1px solid var(--border);
   border-radius: 0 0 0 var(--radius-window-inner);
 }
-box.nav label.side-title { margin: 8px 8px 4px; }
+box.nav label.side-title { margin: 6px 8px 2px; }
 button.side-item {
   min-width: 0;
   padding: 3px 8px;
@@ -430,8 +470,12 @@ box.settings-main {
   background: var(--view);
   border-radius: 0 0 var(--radius-window-inner) 0;
 }
-label.page-title { padding: 16px 20px 2px; font-size: 21px; font-weight: 700; }
-box.page { padding: 8px 20px 16px; gap: 8px; }
+box.nav entry.nav-search { margin: 0 0 4px; }
+box.page-head { padding: 14px 20px 10px; gap: 8px; }
+box.page-head button.tool { min-width: 30px; min-height: 30px; margin: 5px 4px 5px 0; }
+label.page-title { font-size: 20px; font-weight: 700; }
+box.page { padding: 2px 20px 18px; gap: 10px; }
+box.group { gap: 10px; }
 
 card {
   border-radius: var(--radius-large);
@@ -473,9 +517,9 @@ swatch {
 swatch:hover { border-color: var(--edge-soft); background: var(--flat-hover-bg); }
 swatch:checked { border-color: var(--text); }
 box.thumb { height: 80px; border: 1px solid var(--edge); border-radius: var(--radius-field); }
-box.wallpapers card { width: 100px; padding: 5px; }
+box.wallpapers card { padding: 5px; }
 box.wallpapers card:checked { padding: 4px; }
-box.wallpapers box.thumb { height: 54px; }
+box.wallpapers box.thumb { height: 70px; }
 
 box.rows {
   border-radius: var(--radius-large);
@@ -484,7 +528,46 @@ box.rows {
   box-shadow: inset 0 1px var(--rim);
   gap: 0;
 }
-box.list-row, radio.list-row { min-height: 40px; padding: 4px 12px; gap: 8px; border-bottom: 1px solid var(--row-line); }
+button.list-row {
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+button.list-row:hover { background: var(--row-hover); }
+button.list-row:active { background: var(--flat-pressed-bg); box-shadow: none; }
+button.list-row label { text-align: left; }
+button.list-row label.value { color: var(--muted); }
+button.list-row .chevron { width: 12px; icon-size: 12px; color: var(--muted); }
+box.words { padding: 4px 0; }
+entry.trial { width: 240px; }
+box.segments {
+  margin: 1px 0;
+  padding: 1px;
+  gap: 1px;
+  border: 1px solid var(--edge-soft);
+  border-radius: var(--radius);
+  background: var(--track-bg);
+}
+segment {
+  min-width: 26px;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  color: var(--muted);
+  text-align: center;
+  transition: all var(--quick);
+}
+segment:hover { color: var(--text); background: var(--flat-hover-bg); }
+segment:checked { color: var(--text); font-weight: 600; border-color: var(--edge); background: var(--button-bg); box-shadow: inset 0 1px var(--rim); }
+segment:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+image.motion-picture { icon-size: 96px; height: 64px; text-align: center; color: var(--accent); }
+box.card-grid { gap: 8px; }
+box.card-grid card { width: 60px; }
+list.scroll-trial { height: 132px; }
+label.trial-line { min-height: 26px; padding: 0 12px; border-bottom: 1px solid var(--row-line); }
+box.list-row, button.list-row, radio.list-row { min-height: 40px; padding: 4px 12px; gap: 8px; border-bottom: 1px solid var(--row-line); }
 box.list-row label.value { color: var(--muted); }
 box.choices { padding: 6px 10px; gap: 6px; }
 box.section-head { gap: 8px; }
@@ -519,7 +602,7 @@ tooltip {
 }
 
 checkbox, radio { gap: 8px; padding: 2px 0; }
-radio.list-row { min-height: 48px; padding: 6px 12px; gap: 12px; }
+radio.list-row { gap: 12px; }
 radio.list-row:hover { background: var(--row-hover); }
 checkbox indicator, radio indicator {
   width: 16px;
@@ -565,7 +648,7 @@ switch knob {
 switch:hover knob { background: var(--button-hover-bg); }
 
 scale { height: 18px; padding: 0; }
-scale.wide { width: 260px; }
+scale.wide { width: 220px; }
 box.list-row label.percent { width: 44px; text-align: right; }
 scale fill {
   margin: 5px 0;

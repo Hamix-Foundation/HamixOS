@@ -234,6 +234,20 @@ version = "0.1.0"
 [[package]]
 name = "hxhid"
 version = "0.1.0"
+dependencies = [
+ "hxproto",
+]
+
+[[package]]
+name = "hximage"
+version = "0.1.0"
+dependencies = [
+ "hxinflate",
+]
+
+[[package]]
+name = "hxinflate"
+version = "0.1.0"
 
 [[package]]
 name = "hxinit"
@@ -254,6 +268,7 @@ name = "hxinput"
 version = "0.1.0"
 dependencies = [
  "hxdriver",
+ "hxhid",
  "hxproto",
  "hxrt",
 ]
@@ -489,11 +504,11 @@ name = "hxweb"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
+ "hximage",
+ "hxinflate",
  "hxsign",
  "hxweb-brotli",
  "hxweb-gl",
- "hxweb-image",
- "hxweb-inflate",
  "hxweb-jit",
  "hxweb-js",
  "hxweb-net",
@@ -512,10 +527,10 @@ name = "hxweb-fuzz"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
+ "hximage",
+ "hxinflate",
  "hxweb",
  "hxweb-brotli",
- "hxweb-image",
- "hxweb-inflate",
  "hxweb-js",
  "hxweb-scene",
  "hxweb-tls",
@@ -528,17 +543,6 @@ version = "0.1.0"
 dependencies = [
  "hxweb-scene",
 ]
-
-[[package]]
-name = "hxweb-image"
-version = "0.1.0"
-dependencies = [
- "hxweb-inflate",
-]
-
-[[package]]
-name = "hxweb-inflate"
-version = "0.1.0"
 
 [[package]]
 name = "hxweb-jit"
@@ -555,9 +559,9 @@ version = "0.1.0"
 name = "hxweb-net"
 version = "0.1.0"
 dependencies = [
+ "hxinflate",
  "hxweb-brotli",
  "hxweb-fuzz",
- "hxweb-inflate",
  "hxweb-tls",
  "hxweb-tls-library",
  "hxweb-wire",
@@ -786,6 +790,7 @@ version = "0.1.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
+ "hximage",
  "hxproto",
  "hxrt",
  "nook-ui-framework",
@@ -809,6 +814,7 @@ dependencies = [
  "hxdisplay",
  "hxdraw",
  "hxfont",
+ "hximage",
  "hxkeymap",
  "hxmath",
  "hxproto",
