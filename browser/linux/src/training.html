@@ -23,6 +23,7 @@
 <body>
 <header><strong>HamixOS</strong><a class="external" href="https://example.com/">посилання</a><input value="пошук"><button>Знайти</button></header>
 <main></main>
+<canvas width="300" height="150"></canvas><div contenteditable="true"></div>
 <svg width="200" height="60" viewBox="0 0 200 60"><path d="M10 50 C 40 10, 70 10, 100 50 S 160 90, 190 30" fill="none" stroke="#ea4335" stroke-width="3"/><circle cx="40" cy="30" r="18" fill="#fbbc04"/></svg>
 <script>
 (function () {
@@ -57,6 +58,68 @@
     var spread = [...parsed.map(({ id, ...rest }) => ({ ...rest, id }))];
     return found.length + spread.length + sum + counter.total;
   };
+  var interact = function (turn) {
+    var canvas = document.querySelector('canvas'), pen = canvas.getContext('2d');
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    pen.fillStyle = turn & 1 ? '#3186ff' : 'rgba(52, 168, 83, .6)';
+    pen.font = '12px sans-serif';
+    for (var i = 0; i < 200; i++) {
+      pen.save();
+      pen.translate((i * 7) % 300, (i * 13) % 150);
+      pen.beginPath();
+      pen.moveTo(0, 0);
+      pen.lineTo(8, 4);
+      pen.arc(4, 4, 3, 0, Math.PI * 2);
+      pen.fill();
+      pen.stroke();
+      if (i % 10 === 0) pen.fillText(String(i) + pen.measureText('ширина').width, 0, 10);
+      pen.restore();
+    }
+    var editor = document.querySelector('[contenteditable]');
+    for (var line = 0; line < 20; line++) {
+      var row = editor.appendChild(document.createElement('div'));
+      row.appendChild(document.createTextNode(say(line, 8)));
+      var range = document.createRange();
+      range.setStart(row.firstChild, 1);
+      range.setEnd(row.firstChild, 4);
+      range.getBoundingClientRect();
+      var selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      row.firstChild.insertData(2, 'х');
+      row.setAttribute('data-line', line);
+      row.dataset.turn = turn;
+    }
+    while (editor.childNodes.length > 40) editor.removeChild(editor.firstChild);
+    var heard = 0;
+    var listen = function (event) { heard += event.detail + (event.target.closest('main') ? 1 : 0); };
+    main.addEventListener('nudge', listen);
+    for (var card of Array.from(main.children).slice(0, 100)) card.dispatchEvent(new CustomEvent('nudge', { bubbles: true, detail: 1 }));
+    main.removeEventListener('nudge', listen);
+    return heard;
+  };
+  var observed = 0;
+  new MutationObserver((records) => { observed += records.length; }).observe(main, { subtree: true, childList: true, attributes: true });
+  class Base { get label() { return this.name; } describe(a, b) { return this.label + a + b; } }
+  class Derived extends Base { #hits = 0; get label() { return super.label + '!'; } describe(a, b) { this.#hits++; return super.describe(a, b); } }
+  var later = async function (value) { await null; return value + 1; };
+  var chores = async function () {
+    var item = new Derived(), total = 0;
+    item.name = 'n';
+    var watched = new Proxy(item, { get: (target, key, receiver) => Reflect.get(target, key, receiver) });
+    var add = (a, b) => a + b;
+    for (var i = 0; i < 40000; i++) {
+      total = add(total, item.describe(i, 1).length);
+      total = add.call(null, total, watched.name.length);
+    }
+    var pattern = /(\d+)-(\w+)/g, hay = '1-a 22-bb 333-ccc '.repeat(200), match;
+    while ((match = pattern.exec(hay))) total += match[1].length;
+    var queue = [];
+    for (var j = 0; j < 300; j++) queue.push(later(j));
+    var done = await Promise.all(queue);
+    for (var value of new Set(done)) total += value & 1;
+    return total + Object.entries({ a: 1, b: 2 }).flat().join().length + new Intl.NumberFormat('uk').format(total).length;
+  };
   var round = 0;
   var step = function () {
     if (round < 6) {
@@ -64,6 +127,8 @@
       for (var i = 0; i < 60; i++) fragment.appendChild(card(round * 60 + i));
       main.appendChild(fragment);
       compute();
+      interact(round);
+      chores();
     } else if (round < 40) {
       var cards = main.children;
       var one = cards[(round * 13) % cards.length];
