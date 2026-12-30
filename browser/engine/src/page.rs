@@ -183,6 +183,8 @@ pub struct Page {
     sprites: QuickSet<Rc<str>>,
     pub looks: Looks,
     is_unpainted: bool,
+    layouts: u32,
+    painted_layouts: u32,
     sheets: Vec<Style>,
     default: Rc<Stylesheet>,
     cascade: Option<Rc<Scopes>>,
@@ -263,6 +265,8 @@ impl Page {
             sprites: QuickSet::default(),
             looks: Looks::default(),
             is_unpainted: false,
+            layouts: 0,
+            painted_layouts: 0,
             sheets: Vec::new(),
             default: Rc::new(parse_stylesheet(
                 if scripting { SCRIPTED_SHEET } else { DEFAULT_SHEET },
@@ -1075,6 +1079,7 @@ impl Page {
         self.places = OnceCell::new();
         self.is_unpainted = false;
         self.laid_version = self.document.version;
+        self.layouts = self.layouts.wrapping_add(1);
     }
 
     fn lay_pass(&mut self, changes: &[Change]) {
@@ -1286,7 +1291,24 @@ impl Page {
         self.repaint();
     }
 
+    pub fn nodes_at(&mut self, x: f32, y: f32) -> Vec<NodeId> {
+        if self.painted_layouts != self.layouts {
+            self.repaint();
+        }
+        let Some(web) = &self.web else {
+            return Vec::new();
+        };
+        let is_outside = x < 0.0 || y < 0.0 || x >= self.medium.width || y >= self.medium.height;
+        if is_outside {
+            return Vec::new();
+        }
+        let offsets = |id| web.scrolled.get(&NodeId(id)).copied().unwrap_or(0);
+        let stack = self.painted.stack_at(x, y, web.top as i32, &offsets);
+        stack.map(|(node, ..)| node).collect()
+    }
+
     pub fn repaint(&mut self) {
+        self.painted_layouts = self.layouts;
         let canvas = Canvas::new(
             &self.document,
             &self.frames,

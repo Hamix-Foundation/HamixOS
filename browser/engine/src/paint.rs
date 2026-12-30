@@ -2045,16 +2045,21 @@ impl Painted {
     }
 
     pub fn find(&self, x: f32, y: f32, top: i32, offsets: &dyn Fn(u32) -> i32) -> Option<(NodeId, f32, f32)> {
+        self.stack_at(x, y, top, offsets).next()
+    }
+
+    pub fn stack_at<'a>(
+        &'a self,
+        x: f32,
+        y: f32,
+        top: i32,
+        offsets: &'a dyn Fn(u32) -> i32,
+    ) -> impl Iterator<Item = (NodeId, f32, f32)> + 'a {
         let mut known: Vec<Option<Option<(f32, f32)>>> = vec![None; self.spaces.len()];
-        for hit in self.hits.iter().rev() {
+        self.hits.iter().rev().filter_map(move |hit| {
             let place = *known[hit.space].get_or_insert_with(|| self.to_space(hit.space, (x, y), top, offsets));
-            if let Some((px, py)) = place
-                && !hit.inert
-                && hit.area.contains(px, py)
-            {
-                return Some((hit.node, px, py));
-            }
-        }
-        None
+            let (px, py) = place?;
+            (!hit.inert && hit.area.contains(px, py)).then_some((hit.node, px, py))
+        })
     }
 }

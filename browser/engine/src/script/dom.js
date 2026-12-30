@@ -409,6 +409,16 @@
     },
     get styleSheets() { return [...this.querySelectorAll("style")].map((node) => node.sheet).filter(Boolean); },
   };
+  const elementsAt = (root, x, y) => {
+    const found = [];
+    for (let node of native.under(Number(x), Number(y))) {
+      while (node && !(node.nodeType === 1 && node.getRootNode() === root)) node = node.parentNode || (node instanceof ShadowRoot ? node.host : null);
+      if (node && !found.includes(node)) found.push(node);
+    }
+    const whole = root.documentElement;
+    if (whole && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !found.includes(whole)) found.push(whole);
+    return found;
+  };
   class ShadowRoot extends DocumentFragment {
     constructor() { illegal(); }
     get host() { return native.host(this); }
@@ -424,8 +434,8 @@
       this.replaceChildren(made);
     }
     getHTML() { return this.innerHTML; }
-    elementFromPoint() { return null; }
-    elementsFromPoint() { return []; }
+    elementFromPoint(x, y) { return elementsAt(this, x, y)[0] ?? null; }
+    elementsFromPoint(x, y) { return elementsAt(this, x, y); }
     getSelection() { return selection; }
     getAnimations() { return []; }
   }
@@ -2880,8 +2890,8 @@
     execCommand() { return false; }
     queryCommandSupported() { return false; }
     getSelection() { return selection; }
-    elementFromPoint() { return null; }
-    elementsFromPoint() { return []; }
+    elementFromPoint(x, y) { return elementsAt(this, x, y)[0] ?? null; }
+    elementsFromPoint(x, y) { return elementsAt(this, x, y); }
     exitFullscreen() { return Promise.resolve(); }
     open() { return this; }
     close() {}

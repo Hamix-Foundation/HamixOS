@@ -1719,3 +1719,20 @@ fn a_streamed_template_replaces_its_placeholder() {
     );
     assert!(log.iter().any(|l| l == "streamed"), "{log:?}");
 }
+
+#[test]
+fn an_element_is_found_under_a_point() {
+    let log = scripted(
+        "<body style='margin:0'><div id=under style='height:50px'><span>words</span></div>\
+         <div id=host></div><script>\
+         const root = document.getElementById('host').attachShadow({ mode: 'open' });\
+         root.innerHTML = '<p style=\"margin:0;height:40px\">inside</p>';\
+         const at = (x, y) => { const e = document.elementFromPoint(x, y); return e ? e.id || e.tagName : e };\
+         console.log([at(5, 5), at(200, 30), at(5, 60), root.elementFromPoint(5, 60).tagName, at(-1, 0),\
+           document.elementsFromPoint(200, 30).map((e) => e.id || e.tagName).join()].join(' '))\
+         </script>",
+        &[],
+        Duration::from_millis(400),
+    );
+    assert!(log.iter().any(|l| l == "SPAN under host P  under,BODY,HTML"), "{log:?}");
+}

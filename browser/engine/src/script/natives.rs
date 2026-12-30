@@ -957,6 +957,14 @@ const NATIVES: &[Method] = &[
             None => Ok(Value::Null),
         }
     }),
+    ("under", 2, |vm, page, call| {
+        let x = vm.number_arg(page, &call, 0)? as f32;
+        let y = vm.number_arg(page, &call, 1)? as f32;
+        page.ensure_layout();
+        let nodes = page.nodes_at(x, y);
+        let found = nodes.into_iter().map(|node| page.wrap(vm, node)).collect();
+        Ok(vm.array(found).into())
+    }),
     ("extent", 0, |vm, page, _| {
         page.ensure_layout();
         let (width, height) = page.extent();
