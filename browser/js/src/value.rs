@@ -318,6 +318,7 @@ impl Obj {
 
 pub type Shared = Rc<RefCell<Value>>;
 
+#[repr(C, u8)]
 #[derive(Clone, Debug, Default)]
 pub enum Value {
     #[default]

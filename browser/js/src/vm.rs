@@ -10,6 +10,7 @@ use crate::code::{ABSENT, Cache, Closure, MemberKind, OWN_HOLDER, Op, Proto, Sit
 use crate::heap::{
     HIDDEN, Heap, Key, Kind, PLAIN, PromiseState, QuickMap, Reaction, WRITABLE, Walk, reach, reach_all, reach_cells,
 };
+use crate::jit;
 use crate::number;
 use crate::regex::{Captures, Regex};
 use crate::value::{Obj, Shared, Str, Value};
@@ -3336,7 +3337,15 @@ impl<H: Host> Vm<H> {
                     let value = self.stepped(host, &value, by)?;
                     self.stack.push(value);
                 }
-                Op::Jump(target) => jump!(target),
+                Op::Jump(target) => {
+                    let end = pc as u32;
+                    jump!(target);
+                    if target < end
+                        && let Some(next) = jit::enter(&proto, target, end, &mut self.stack, base, &mut self.budget)
+                    {
+                        pc = next as usize;
+                    }
+                }
                 Op::JumpIfFalse(target) => {
                     if !self.pop().truthy() {
                         jump!(target);

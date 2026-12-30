@@ -19,6 +19,7 @@ hxweb-scene = { path = "../scene" }
 
 [dev-dependencies]
 hxweb-net = { path = "../net" }
+hxweb-jit = { path = "../jit" }
 
 [lints]
 workspace = true

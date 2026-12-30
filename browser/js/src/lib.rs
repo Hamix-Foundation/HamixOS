@@ -6,6 +6,7 @@ mod builtins;
 mod code;
 mod compiler;
 pub mod heap;
+pub mod jit;
 mod lexer;
 mod module;
 mod number;

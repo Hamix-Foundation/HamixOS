@@ -409,6 +409,7 @@ dependencies = [
  "hxweb-gl",
  "hxweb-image",
  "hxweb-inflate",
+ "hxweb-jit",
  "hxweb-js",
  "hxweb-net",
  "hxweb-scene",
@@ -452,6 +453,13 @@ dependencies = [
 [[package]]
 name = "hxweb-inflate"
 version = "0.1.0"
+
+[[package]]
+name = "hxweb-jit"
+version = "0.1.0"
+dependencies = [
+ "hxweb-js",
+]
 
 [[package]]
 name = "hxweb-js"
@@ -597,6 +605,7 @@ dependencies = [
  "hxkeymap",
  "hxwayland-wire",
  "hxweb",
+ "hxweb-jit",
  "hxweb-net",
  "hxweb-sandbox",
  "hxweb-scene",

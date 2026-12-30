@@ -20,9 +20,11 @@ pub const OWN_PROGRAM: &str = "/proc/self/exe";
 pub const PAGE: &str = "--page";
 const FETCH: &str = "--fetch";
 const TRAIN: &str = "--train";
+const COMPILER: &str = "--compiler";
 const IDLE: Duration = Duration::from_secs(3600);
 const PAGE_MEMORY: u64 = 2 << 30;
 const FETCH_MEMORY: u64 = 1 << 30;
+const COMPILER_MEMORY: u64 = 256 << 20;
 const ROOTS: &str = include_str!("../../roots/cert.pem");
 const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
@@ -100,6 +102,7 @@ fn tell_of_panics() {
 fn page() -> io::Result<()> {
     let broken = || io::Error::from(io::ErrorKind::BrokenPipe);
     hxweb_sandbox::yield_memory_first();
+    start_compiler();
     let mut child = Program::new(OWN_PROGRAM)
         .arg(FETCH)
         .env_clear()
@@ -137,6 +140,25 @@ fn page() -> io::Result<()> {
     engine.join().map_err(|_| broken())?
 }
 
+fn compiler() -> io::Result<()> {
+    let file = std::env::args().nth(2).ok_or(io::ErrorKind::InvalidInput)?;
+    hxweb_sandbox::limit_memory(COMPILER_MEMORY)?;
+    hxweb_jit::serve(&file, || {
+        hxweb_sandbox::hide_files(Files::Nothing)?;
+        hxweb_sandbox::confine(Calls::Page)
+    })
+}
+
+fn start_compiler() {
+    let mut command = Program::new(OWN_PROGRAM);
+    command.arg(COMPILER).env_clear();
+    if let Err(error) = hxweb_jit::start(command)
+        && error.kind() != io::ErrorKind::Unsupported
+    {
+        eprintln!("nook-browser-linux: no compiler for scripts: {error}");
+    }
+}
+
 fn fetch() -> io::Result<()> {
     let random = File::open("/dev/urandom")?;
     hxweb_sandbox::limit_memory(FETCH_MEMORY)?;
@@ -152,6 +174,7 @@ pub fn run() -> Option<ExitCode> {
         PAGE => page(),
         FETCH => fetch(),
         TRAIN => training::run(),
+        COMPILER => compiler(),
         _ => return None,
     };
     match outcome {

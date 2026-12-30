@@ -67,6 +67,7 @@ fn empty_proto(name: &Name, source: &Rc<str>, text: (u32, u32)) -> Proto {
         code: Vec::new(),
         constants: Vec::new(),
         names: Vec::new(),
+        loops: Default::default(),
         caches: OnceCell::new(),
         functions: Vec::new(),
         templates: Vec::new(),

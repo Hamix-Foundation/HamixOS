@@ -1,0 +1,12 @@
+[package]
+name = "hxweb-jit"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hxweb-js = { path = "../js" }
+
+[lints]
+workspace = true

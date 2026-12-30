@@ -1,4 +1,4 @@
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::ast::{Binary, BindingKind};
@@ -229,6 +229,7 @@ pub struct Proto {
     pub constants: Vec<Value>,
     pub names: Vec<Key>,
     pub caches: OnceCell<Box<[Ways]>>,
+    pub(crate) loops: RefCell<Vec<crate::jit::Loop>>,
     pub functions: Vec<Rc<Proto>>,
     pub templates: Vec<TemplateParts>,
     pub template_objects: Vec<Cell<Option<Obj>>>,

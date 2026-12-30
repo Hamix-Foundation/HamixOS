@@ -221,6 +221,9 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var_os("HXWEB_NO_JIT").is_none() {
+        let _ = hxweb_jit::start_here();
+    }
     let number = |i: usize, default: u32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(default);
     let [url, roots, out, ..] = args.as_slice() else {
         eprintln!("usage: snapshot <url> <roots.pem> <out.ppm> [width] [height] [scroll] [probe.js]");

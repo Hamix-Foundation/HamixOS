@@ -1614,7 +1614,7 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 35] = [
+const HOST_LINTED: [&str; 36] = [
     "hxweb-fuzz",
     "xtask",
     "nook-browser-linux",
@@ -1650,9 +1650,11 @@ const HOST_LINTED: [&str; 35] = [
     "hxweb-net",
     "hxweb",
     "hxweb-js",
+    "hxweb-jit",
 ];
 
-const HOST_TESTED: [&str; 32] = [
+const HOST_TESTED: [&str; 33] = [
+    "hxweb-jit",
     "hxweb-fuzz",
     "xtask",
     "hxheap",
