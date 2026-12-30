@@ -584,6 +584,19 @@ fn outline(values: &[CssValue]) -> Option<Expanded> {
     Some(out)
 }
 
+const SIZE_WORDS: [&str; 10] = [
+    "xx-small",
+    "x-small",
+    "small",
+    "medium",
+    "large",
+    "x-large",
+    "xx-large",
+    "xxx-large",
+    "smaller",
+    "larger",
+];
+
 fn font(values: &[CssValue]) -> Option<Expanded> {
     if let [CssValue::Keyword(_)] = values {
         return Some(Vec::new());
@@ -598,7 +611,8 @@ fn font(values: &[CssValue]) -> Option<Expanded> {
                 "italic" | "oblique" => style = value.clone(),
                 "bold" | "bolder" | "lighter" => weight = value.clone(),
                 "normal" | "small-caps" | "condensed" => {}
-                _ => break value.clone(),
+                name if SIZE_WORDS.contains(&name) => break value.clone(),
+                _ => return None,
             },
             CssValue::Number(_) => weight = value.clone(),
             _ => break value.clone(),
