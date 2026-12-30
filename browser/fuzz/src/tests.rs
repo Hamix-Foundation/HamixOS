@@ -28,11 +28,17 @@ const STYLED: &str = "<style>:root{--a:4px}@media (min-width:10px){.f{display:fl
     transform:rotate(3deg)} li:nth-child(2n+1){float:left;width:30%}</style><div class=f><p>one two</p></div>\
     <div class=g><span>x</span></div><table><tr><td colspan=2 rowspan=3>c</td></tr></table><ul><li>a<li>b</ul>\
     <select><option>first</select><textarea>t</textarea><svg viewBox='0 0 8 8'><path d='M0 0h8v8z'/></svg>";
-const SCRIPTS: [&str; 4] = [
+const SCRIPTS: [&str; 7] = [
     "class A extends Array { #x = 1; get y() { return this.#x } } const { a, ...b } = { a: 1, c: [..'ab'] }; `t${a}`",
     "function* g() { try { yield 1 } finally { yield 2 } } for (const v of g()) { if (v) continue } label: ;",
     "let s = 'abcabc'.replace(/(?<n>b)|c/g, '$<n>'); new Map([[s, 1n << 3n]]); JSON.parse('{\"a\":[1,2.5e3]}')",
     "async () => { await new Promise((r) => r?.(1 ?? 2)); }; [1,2,3].sort((a, b) => b - a).join().padStart(9, '-')",
+    "class B extends Object { set v(x) { super.v = x } m() { return super.toString() } } Reflect.set({}, 'k', 1, new B()); \
+    (1.25).toPrecision(3); (-9e99).toExponential(20); Math.hypot(1e308, NaN); JSON.stringify(JSON.rawJSON('1'))",
+    "const a = [1, , 3]; a.length = 2 ** 32 - 1; a.push(4); a.slice(-2); a.indexOf(3, -1e9); a.lastIndexOf(1, 9e15); \
+    for (const [k] of new Set([1]).union(new Map([[2, 3]]))) Array.from({ length: 2, 0: k }); Object.assign([], 'ab')",
+    "new Uint8Array(new ArrayBuffer(8), 2, 3); [..'x'.matchAll(/(?:x|[^y])*/g)]; JSON.parse('[\\\"\\\\ud800\\\"]', (k, v, c) => v); \
+    [1].values().map((v) => v).take(1).toArray(); Object.defineProperty([], 'length', { writable: false }).push(1)",
 ];
 
 fn faces() -> &'static Typefaces<'static> {
