@@ -346,11 +346,8 @@ impl Builder<'_> {
         };
         let pc = self.pcs[at];
         let instruction = self.unit.code[at];
-        let first = at == 0 || self.pcs[at - 1] != pc;
-        let entry = match first {
-            true => depth,
-            false => depth.checked_sub(1)?,
-        };
+        let first = self.pcs[..at].iter().rposition(|p| *p != pc).map_or(0, |last| last + 1);
+        let entry = self.depths[first]?;
         let bail = self.bail(pc, entry);
         let top = || depth.checked_sub(1).map(Self::operand);
         match instruction {
@@ -453,11 +450,20 @@ impl Builder<'_> {
 }
 
 fn splits_safely(unit: &Unit) -> bool {
+    use Instruction as I;
+    let changes = |i: &Instruction| {
+        matches!(
+            i,
+            I::Store(_) | I::Take(_) | I::Step(..) | I::Jump(_) | I::JumpIf(..) | I::JumpUnless(..)
+        )
+    };
     let mut from = 0;
     unit.ends.iter().all(|&end| {
         let parts = &unit.code[from..end as usize];
         from = end as usize;
-        matches!(parts, [_] | [Instruction::Load(_), Instruction::Load(_)])
+        parts
+            .split_last()
+            .is_some_and(|(_, before)| !before.iter().any(changes))
     })
 }
 

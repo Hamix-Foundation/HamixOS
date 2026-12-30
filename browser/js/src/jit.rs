@@ -166,6 +166,19 @@ fn translate(proto: &Proto, op: Op, out: &mut Vec<Instruction>) -> Option<()> {
             out.push(I::Load(first.into()));
             I::Load(second.into())
         }
+        Op::Combine(operator, first, second, to) => {
+            out.extend([I::Load(first.into()), I::Load(second.into())]);
+            out.push(I::Calculate(Operator::of(operator)?));
+            I::Take(to.into())
+        }
+        Op::JumpUnlessInt(operator, slot, by, target) => {
+            out.extend([I::Load(slot.into()), I::Number(by.into())]);
+            I::JumpUnless(Operator::of(operator)?, target)
+        }
+        Op::JumpUnlessLocals(operator, first, second, target) => {
+            out.extend([I::Load(first.into()), I::Load(second.into())]);
+            I::JumpUnless(Operator::of(operator)?, target)
+        }
         Op::SetLocal(slot) => I::Store(slot),
         Op::PopLocal(slot) => I::Take(slot),
         Op::Int(value) => I::Number(value.into()),

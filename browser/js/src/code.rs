@@ -34,6 +34,9 @@ pub enum Op {
     Pick(u32),
     GetLocal(u32),
     GetLocals(u16, u16),
+    GetLocalField(u16, u32),
+    GetThisField(u32),
+    Combine(Binary, u16, u16, u16),
     StepLocal(u16, i16),
     SetLocal(u32),
     PopLocal(u32),
@@ -86,6 +89,8 @@ pub enum Op {
     Jump(Target),
     JumpIfFalse(Target),
     JumpUnless(Binary, Target),
+    JumpUnlessInt(Binary, u16, i32, Target),
+    JumpUnlessLocals(Binary, u16, u16, Target),
     JumpIfTrue(Target),
     JumpIfFalseKeep(Target),
     JumpIfTrueKeep(Target),
@@ -131,6 +136,8 @@ pub enum Op {
     CheckObject,
     PrivateIn(u32),
 }
+
+const _: () = assert!(std::mem::size_of::<Op>() <= 12);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Capture {

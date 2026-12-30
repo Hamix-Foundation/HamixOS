@@ -144,16 +144,31 @@ pub fn compile(script: &Script, source: Rc<str>, heap: &mut Heap, around: Option
     compiler.finish()
 }
 
-fn join(last: Op, next: Op) -> Option<Op> {
-    match (last, next) {
-        (Op::SetLocal(slot), Op::Pop) => Some(Op::PopLocal(slot)),
-        (Op::GetLocal(a), Op::GetLocal(b)) => Some(Op::GetLocals(a.try_into().ok()?, b.try_into().ok()?)),
-        (Op::Int(value), Op::Binary(operator)) => Some(Op::BinaryInt(operator, value.try_into().ok()?)),
-        (Op::Binary(operator), Op::JumpIfFalse(target)) if operator.compares() => {
-            Some(Op::JumpUnless(operator, target))
+fn fuse(open: &[Op]) -> Option<(usize, Op)> {
+    let small = |slot: u32| u16::try_from(slot).ok();
+    Some(match *open {
+        [.., Op::GetLocal(from), Op::Increment(by), Op::PopLocal(to)] if from == to => {
+            (3, Op::StepLocal(small(from)?, by.try_into().ok()?))
         }
-        _ => None,
-    }
+        [.., Op::GetLocals(a, b), Op::Binary(operator), Op::PopLocal(to)] => {
+            (3, Op::Combine(operator, a, b, small(to)?))
+        }
+        [.., Op::GetLocal(slot), Op::Int(value), Op::JumpUnless(operator, target)] => {
+            (3, Op::JumpUnlessInt(operator, small(slot)?, value, target))
+        }
+        [.., Op::GetLocals(a, b), Op::JumpUnless(operator, target)] => {
+            (2, Op::JumpUnlessLocals(operator, a, b, target))
+        }
+        [.., Op::SetLocal(slot), Op::Pop] => (2, Op::PopLocal(slot)),
+        [.., Op::GetLocal(a), Op::GetLocal(b)] => (2, Op::GetLocals(small(a)?, small(b)?)),
+        [.., Op::GetLocal(slot), Op::GetField(name)] => (2, Op::GetLocalField(small(slot)?, name)),
+        [.., Op::This, Op::GetField(name)] => (2, Op::GetThisField(name)),
+        [.., Op::Int(value), Op::Binary(operator)] => (2, Op::BinaryInt(operator, value.try_into().ok()?)),
+        [.., Op::Binary(operator), Op::JumpIfFalse(target)] if operator.compares() => {
+            (2, Op::JumpUnless(operator, target))
+        }
+        _ => return None,
+    })
 }
 
 impl<'a> Compiler<'a> {
@@ -193,22 +208,16 @@ impl<'a> Compiler<'a> {
     fn emit(&mut self, op: Op) -> usize {
         let state = self.state();
         let code = &mut state.proto.code;
-        let is_open = code.len() > state.label;
-        if let Some(joined) = code.last().filter(|_| is_open).and_then(|last| join(*last, op)) {
-            code.pop();
-            code.push(joined);
-            if let [.., Op::GetLocal(from), Op::Increment(by), Op::PopLocal(to)] = code[state.label..]
-                && from == to
-                && let (Ok(slot), Ok(by)) = (u16::try_from(from), i16::try_from(by))
-            {
-                code.truncate(code.len() - 3);
-                code.push(Op::StepLocal(slot, by));
-            }
+        let before = code.len();
+        code.push(op);
+        while let Some((count, fused)) = fuse(&code[state.label..]) {
+            code.truncate(code.len() - count);
+            code.push(fused);
+        }
+        if code.len() <= before {
             let end = code.len() as Target;
             let places = state.proto.places.iter_mut().rev();
             places.take_while(|p| p.0 >= end).for_each(|p| p.0 = end - 1);
-        } else {
-            code.push(op);
         }
         state.proto.code.len() - 1
     }
@@ -238,6 +247,8 @@ impl<'a> Compiler<'a> {
             Op::Jump(t)
             | Op::JumpIfFalse(t)
             | Op::JumpUnless(_, t)
+            | Op::JumpUnlessInt(_, _, _, t)
+            | Op::JumpUnlessLocals(_, _, _, t)
             | Op::JumpIfTrue(t)
             | Op::JumpIfFalseKeep(t)
             | Op::JumpIfTrueKeep(t)

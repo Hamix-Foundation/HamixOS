@@ -318,8 +318,8 @@ impl Obj {
 
 pub type Shared = Rc<RefCell<Value>>;
 
-#[repr(C, u8)]
-#[derive(Clone, Debug, Default)]
+#[repr(C, u64)]
+#[derive(Debug, Default)]
 pub enum Value {
     #[default]
     Undefined,
@@ -335,7 +335,47 @@ pub enum Value {
     Accessor(Rc<(Value, Value)>),
 }
 
+impl Clone for Value {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Number(n) => Self::Number(*n),
+            Self::Object(o) => Self::Object(*o),
+            other => other.copied(),
+        }
+    }
+}
+
 impl Value {
+    fn copied(&self) -> Self {
+        match self {
+            Self::Undefined => Self::Undefined,
+            Self::Null => Self::Null,
+            Self::Bool(b) => Self::Bool(*b),
+            Self::Number(n) => Self::Number(*n),
+            Self::String(s) => Self::String(s.clone()),
+            Self::Symbol(s) => Self::Symbol(*s),
+            Self::Big(b) => Self::Big(b.clone()),
+            Self::Object(o) => Self::Object(*o),
+            Self::Hole => Self::Hole,
+            Self::Cell(c) => Self::Cell(c.clone()),
+            Self::Accessor(a) => Self::Accessor(a.clone()),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn discard(self) {
+        match self {
+            Self::String(_) | Self::Big(_) | Self::Cell(_) | Self::Accessor(_) => drop(self),
+            _ => std::mem::forget(self),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn put(&mut self, value: Self) {
+        std::mem::replace(self, value).discard();
+    }
+
     pub const fn is_nullish(&self) -> bool {
         matches!(self, Self::Undefined | Self::Null)
     }

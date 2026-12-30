@@ -69,6 +69,11 @@ pub struct Frame {
     callee: Obj,
     home: Option<Obj>,
     new_target: Option<Obj>,
+    rare: Option<Box<Rare>>,
+}
+
+#[derive(Default)]
+struct Rare {
     arguments: Vec<Value>,
     tries: Vec<(u32, usize, bool)>,
     coroutine: Option<Obj>,
@@ -85,15 +90,29 @@ pub struct Suspended {
 impl Frame {
     fn trace(&self, out: &mut Vec<Obj>) {
         reach_cells(&self.cells, out);
-        reach_all(self.arguments.iter().chain(&self.returning).chain([&self.this]), out);
-        let objects = [
-            Some(self.callee),
-            self.home,
-            self.new_target,
-            self.coroutine,
-            self.promise,
-        ];
+        reach_all([&self.this].into_iter(), out);
+        let objects = [Some(self.callee), self.home, self.new_target];
         out.extend(objects.into_iter().flatten());
+        if let Some(rare) = &self.rare {
+            reach_all(rare.arguments.iter().chain(&rare.returning), out);
+            out.extend([rare.coroutine, rare.promise].into_iter().flatten());
+        }
+    }
+
+    fn rare(&mut self) -> &mut Rare {
+        self.rare.get_or_insert_default()
+    }
+
+    fn arguments(&self) -> &[Value] {
+        self.rare.as_ref().map_or(&[], |r| &r.arguments)
+    }
+
+    fn coroutine(&self) -> Option<Obj> {
+        self.rare.as_ref()?.coroutine
+    }
+
+    fn promise(&self) -> Option<Obj> {
+        self.rare.as_ref()?.promise
     }
 }
 
@@ -1588,12 +1607,13 @@ impl<H: Host> Vm<H> {
             return self.range_error("Maximum call stack size exceeded");
         }
         let base = at + 2;
-        let arguments = if proto.keeps_arguments {
-            self.stack[base..base + count].to_vec()
-        } else {
-            Vec::new()
-        };
-        self.stack.truncate(base + (proto.params as usize).min(count));
+        let rare = proto.keeps_arguments.then(|| {
+            Box::new(Rare {
+                arguments: self.stack[base..base + count].to_vec(),
+                ..Rare::default()
+            })
+        });
+        self.cut(base + (proto.params as usize).min(count));
         self.stack.resize(base + proto.locals as usize, Value::Undefined);
         self.frames.push(Frame {
             proto,
@@ -1605,11 +1625,7 @@ impl<H: Host> Vm<H> {
             callee,
             home,
             new_target,
-            arguments,
-            tries: Vec::new(),
-            coroutine: None,
-            promise: None,
-            returning: None,
+            rare,
         });
         Ok(())
     }
@@ -1643,7 +1659,7 @@ impl<H: Host> Vm<H> {
             }
             false => self.heap.alloc(None, Kind::Finished),
         };
-        suspended.frame.coroutine = Some(coroutine);
+        suspended.frame.rare().coroutine = Some(coroutine);
         self.stack.truncate(at);
         if proto.is_generator {
             self.heap.get_mut(coroutine).kind = Kind::Coroutine(Box::new(suspended));
@@ -1651,7 +1667,7 @@ impl<H: Host> Vm<H> {
             return Ok(false);
         }
         let promise = self.promise();
-        suspended.frame.promise = Some(promise);
+        suspended.frame.rare().promise = Some(promise);
         self.heap.get_mut(coroutine).kind = Kind::Coroutine(Box::new(suspended));
         self.stack.push(promise.into());
         self.drive(host, coroutine, Resume::Next(Value::Undefined));
@@ -1663,7 +1679,7 @@ impl<H: Host> Vm<H> {
         self.stack.truncate(at);
         self.stack.push(callee.into());
         let inner = self.heap.alloc(None, Kind::Finished);
-        suspended.frame.coroutine = Some(inner);
+        suspended.frame.rare().coroutine = Some(inner);
         self.heap.get_mut(inner).kind = Kind::Coroutine(Box::new(suspended));
         let parent = self.prototype_for(host, callee, self.protos.async_generator)?;
         let outer = self.heap.alloc(parent, Kind::Plain);
@@ -1714,14 +1730,15 @@ impl<H: Host> Vm<H> {
         }
         let floor = self.stack.len();
         let Suspended { mut frame, stack, .. } = *suspended;
-        for entry in &mut frame.tries {
-            entry.1 = entry.1 - frame.base + floor;
+        let base = frame.base;
+        for entry in frame.rare.iter_mut().flat_map(|r| &mut r.tries) {
+            entry.1 = entry.1 - base + floor;
         }
         (frame.base, frame.floor) = (floor, floor);
         if let Resume::Return(value) = &with {
-            frame.returning = Some(value.clone());
+            frame.rare().returning = Some(value.clone());
         }
-        let returning = frame.returning.clone();
+        let returning = frame.rare.as_ref().and_then(|r| r.returning.clone());
         self.stack.extend(stack);
         self.frames.push(frame);
         let frames = self.frames.len() - 1;
@@ -1763,7 +1780,7 @@ impl<H: Host> Vm<H> {
 
     fn drive(&mut self, host: &mut H, coroutine: Obj, with: Resume) {
         let promise = match &self.heap.get(coroutine).kind {
-            Kind::Coroutine(suspended) => suspended.frame.promise,
+            Kind::Coroutine(suspended) => suspended.frame.promise(),
             _ => None,
         };
         let Some(promise) = promise else {
@@ -2003,7 +2020,7 @@ impl<H: Host> Vm<H> {
             let Some(frame) = self.frames.last_mut() else {
                 break;
             };
-            while let Some((target, height, is_finally)) = frame.tries.pop() {
+            while let Some((target, height, is_finally)) = frame.rare.as_mut().and_then(|r| r.tries.pop()) {
                 if self.terminated || matches!(error, Value::Hole) && !is_finally {
                     continue;
                 }
@@ -2113,6 +2130,16 @@ impl<H: Host> Vm<H> {
         self.heap.alloc(self.protos.function, Kind::Function(Box::new(closure)))
     }
 
+    #[inline(always)]
+    fn cut(&mut self, height: usize) {
+        while self.stack.len() > height
+            && let Some(value) = self.stack.pop()
+        {
+            value.discard();
+        }
+    }
+
+    #[inline(always)]
     fn pop(&mut self) -> Value {
         self.stack.pop().unwrap_or_default()
     }
@@ -2183,8 +2210,8 @@ impl<H: Host> Vm<H> {
     }
 
     #[inline]
-    fn quick_field(&self, proto: &Proto, name: u32) -> Option<Value> {
-        let Some(Value::Object(obj)) = self.stack.last() else {
+    fn quick_field(&self, receiver: Option<&Value>, proto: &Proto, name: u32) -> Option<Value> {
+        let Some(Value::Object(obj)) = receiver else {
             return None;
         };
         let shape = self.heap.shape_of(*obj)?;
@@ -2924,8 +2951,14 @@ impl<H: Host> Vm<H> {
                     let value = self.stack[base + second as usize].clone();
                     self.stack.push(value);
                 }
-                Op::SetLocal(slot) => self.stack[base + slot as usize] = top!(self),
-                Op::PopLocal(slot) => self.stack[base + slot as usize] = self.pop(),
+                Op::SetLocal(slot) => {
+                    let value = top!(self);
+                    self.stack[base + slot as usize].put(value);
+                }
+                Op::PopLocal(slot) => {
+                    let value = self.pop();
+                    self.stack[base + slot as usize].put(value);
+                }
                 Op::GetCell(slot) => {
                     let value = match &self.stack[base + slot as usize] {
                         Value::Cell(cell) => cell.borrow().clone(),
@@ -3019,9 +3052,9 @@ impl<H: Host> Vm<H> {
                     return self.type_error("Assignment to constant variable.");
                 }
                 Op::GetField(name) => {
-                    if let Some(value) = self.quick_field(&proto, name) {
+                    if let Some(value) = self.quick_field(self.stack.last(), &proto, name) {
                         if let Some(top) = self.stack.last_mut() {
-                            *top = value;
+                            top.put(value);
                         }
                         continue;
                     }
@@ -3030,8 +3063,35 @@ impl<H: Host> Vm<H> {
                     let value = self.get_cached(host, &receiver, &proto, name)?;
                     self.stack.push(value);
                 }
+                Op::GetLocalField(slot, name) => {
+                    let receiver = &self.stack[base + slot as usize];
+                    if let Some(value) = self.quick_field(Some(receiver), &proto, name) {
+                        self.stack.push(value);
+                        continue;
+                    }
+                    save!();
+                    let receiver = receiver.clone();
+                    let value = self.get_cached(host, &receiver, &proto, name)?;
+                    self.stack.push(value);
+                }
+                Op::GetThisField(name) => {
+                    let this = self.frames.last().map(|f| &f.this);
+                    if let Some(value) = self.quick_field(this, &proto, name) {
+                        self.stack.push(value);
+                        continue;
+                    }
+                    let this = this.cloned().unwrap_or_default();
+                    save!();
+                    let receiver = match this {
+                        Value::Undefined | Value::Null => Value::Object(self.global),
+                        Value::Hole => return Err(self.fault(Fault::Reference, UNREADY_THIS)),
+                        this => this,
+                    };
+                    let value = self.get_cached(host, &receiver, &proto, name)?;
+                    self.stack.push(value);
+                }
                 Op::GetMethod(name) => {
-                    if let Some(value) = self.quick_field(&proto, name) {
+                    if let Some(value) = self.quick_field(self.stack.last(), &proto, name) {
                         self.stack.push(value);
                         let height = self.stack.len();
                         self.stack.swap(height - 1, height - 2);
@@ -3213,12 +3273,12 @@ impl<H: Host> Vm<H> {
                     let rest = self
                         .frames
                         .last()
-                        .map(|f| f.arguments.iter().skip(from as usize).cloned().collect());
+                        .map(|f| f.arguments().iter().skip(from as usize).cloned().collect());
                     let rest = self.array(rest.unwrap_or_default());
                     self.stack.push(rest.into());
                 }
                 Op::Arguments => {
-                    let list = self.frames.last().map(|f| f.arguments.clone()).unwrap_or_default();
+                    let list = self.frames.last().map(|f| f.arguments().to_vec()).unwrap_or_default();
                     let arguments = self.heap.alloc(self.protos.object, Kind::Arguments);
                     let length = self.known.length;
                     self.heap.define(arguments, length, list.len().into(), HIDDEN);
@@ -3237,8 +3297,8 @@ impl<H: Host> Vm<H> {
                     if let [.., Value::Number(a), Value::Number(b)] = &self.stack[..] {
                         let (a, b) = (*a, *b);
                         if let Some(value) = numeric(operator, a, b) {
-                            self.stack.pop();
-                            self.stack[height - 2] = value;
+                            self.stack.pop().map(Value::discard);
+                            self.stack[height - 2].put(value);
                             continue;
                         }
                     }
@@ -3252,7 +3312,7 @@ impl<H: Host> Vm<H> {
                         && let Some(value) = numeric(operator, *a, f64::from(by))
                     {
                         if let Some(top) = self.stack.last_mut() {
-                            *top = value;
+                            top.put(value);
                         }
                         continue;
                     }
@@ -3262,17 +3322,60 @@ impl<H: Host> Vm<H> {
                     self.stack.push(value);
                 }
                 Op::JumpUnless(operator, target) => {
-                    let (b, a) = (self.pop(), self.pop());
-                    let holds = match (&a, &b) {
-                        (Value::Number(a), Value::Number(b)) => holds(operator, *a, *b),
-                        _ => {
-                            save!();
-                            self.binary(host, operator, &a, &b)?.truthy()
-                        }
+                    let is_met = if let [.., Value::Number(a), Value::Number(b)] = self.stack[..] {
+                        self.cut(self.stack.len() - 2);
+                        holds(operator, a, b)
+                    } else {
+                        save!();
+                        let (b, a) = (self.pop(), self.pop());
+                        self.binary(host, operator, &a, &b)?.truthy()
                     };
-                    if !holds {
+                    if !is_met {
                         jump!(target);
                     }
+                }
+                Op::JumpUnlessInt(operator, slot, by, target) => {
+                    let by = f64::from(by);
+                    let is_met = if let Value::Number(a) = self.stack[base + slot as usize] {
+                        holds(operator, a, by)
+                    } else {
+                        save!();
+                        let a = self.stack[base + slot as usize].clone();
+                        self.binary(host, operator, &a, &Value::Number(by))?.truthy()
+                    };
+                    if !is_met {
+                        jump!(target);
+                    }
+                }
+                Op::JumpUnlessLocals(operator, first, second, target) => {
+                    let (first, second) = (base + first as usize, base + second as usize);
+                    let is_met = if let (Value::Number(a), Value::Number(b)) = (&self.stack[first], &self.stack[second])
+                    {
+                        holds(operator, *a, *b)
+                    } else {
+                        save!();
+                        let (a, b) = (self.stack[first].clone(), self.stack[second].clone());
+                        self.binary(host, operator, &a, &b)?.truthy()
+                    };
+                    if !is_met {
+                        jump!(target);
+                    }
+                }
+                Op::Combine(operator, first, second, to) => {
+                    let (first, second) = (base + first as usize, base + second as usize);
+                    let quick = match (&self.stack[first], &self.stack[second]) {
+                        (Value::Number(a), Value::Number(b)) => numeric(operator, *a, *b),
+                        _ => None,
+                    };
+                    let value = match quick {
+                        Some(value) => value,
+                        None => {
+                            save!();
+                            let (a, b) = (self.stack[first].clone(), self.stack[second].clone());
+                            self.binary(host, operator, &a, &b)?
+                        }
+                    };
+                    self.stack[base + to as usize].put(value);
                 }
                 Op::StepLocal(slot, by) => {
                     let at = base + slot as usize;
@@ -3439,7 +3542,7 @@ impl<H: Host> Vm<H> {
                 }
                 Op::SuperForward => {
                     save!();
-                    let list = self.frames.last().map(|f| f.arguments.clone()).unwrap_or_default();
+                    let list = self.frames.last().map(|f| f.arguments().to_vec()).unwrap_or_default();
                     let this = self.super_call(host, &list)?;
                     self.stack.push(this);
                 }
@@ -3627,12 +3730,15 @@ impl<H: Host> Vm<H> {
                 Op::PushTry(target) | Op::PushFinally(target) => {
                     let height = self.stack.len();
                     if let Some(frame) = self.frames.last_mut() {
-                        frame.tries.push((target, height, matches!(op, Op::PushFinally(_))));
+                        frame
+                            .rare()
+                            .tries
+                            .push((target, height, matches!(op, Op::PushFinally(_))));
                     }
                 }
                 Op::PopTry => {
                     if let Some(frame) = self.frames.last_mut() {
-                        frame.tries.pop();
+                        frame.rare().tries.pop();
                     }
                 }
                 Op::Throw => {
@@ -3651,7 +3757,7 @@ impl<H: Host> Vm<H> {
                             return Err(self.fault(Fault::Reference, message));
                         }
                     }
-                    self.stack.truncate(frame.floor);
+                    self.cut(frame.floor);
                     if self.frames.len() == floor {
                         return Ok(Exit::Return(value));
                     }
@@ -3665,7 +3771,7 @@ impl<H: Host> Vm<H> {
                         && !self
                             .frames
                             .last()
-                            .is_some_and(|f| f.promise.is_some() || f.proto.is_async)
+                            .is_some_and(|f| f.promise().is_some() || f.proto.is_async)
                     {
                         return self.type_error("await is only valid in async functions");
                     }
@@ -3713,7 +3819,7 @@ impl<H: Host> Vm<H> {
 
     fn park(&mut self) {
         if let Some(suspended) = self.suspend()
-            && let Some(coroutine) = suspended.frame.coroutine
+            && let Some(coroutine) = suspended.frame.coroutine()
         {
             self.heap.get_mut(coroutine).kind = Kind::Coroutine(Box::new(suspended));
         }
