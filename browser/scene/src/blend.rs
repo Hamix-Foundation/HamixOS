@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxdraw::math::{atan2, floor, sqrt};
-use hxdraw::{Color, ImageMut, Radii, Rect, Shape};
+use hxdraw::{Color, ImageMut, Radii, Rect, Shape, row};
 
 use crate::item::{Blend, Shade, Stop};
 
@@ -41,9 +41,11 @@ impl Ramp {
         }
     }
 
-    fn at(&self, t: f32) -> Color {
-        let index = ((t - self.from) * self.scale + 0.5) as usize;
-        self.colors[index.min(STEPS - 1)]
+    fn fill(&self, row: &mut [Color], places: &[f32]) {
+        for (color, t) in row.iter_mut().zip(places) {
+            let index = ((t - self.from) * self.scale + 0.5) as i32;
+            *color = self.colors[index.clamp(0, STEPS as i32 - 1) as usize];
+        }
     }
 }
 
@@ -59,6 +61,20 @@ impl Wrap {
         match self.repeats {
             true => offset - floor(offset / self.size) * self.size,
             false => offset,
+        }
+    }
+}
+
+pub(crate) enum Run<'a> {
+    Same(Color),
+    Colors(&'a [Color]),
+}
+
+impl Run<'_> {
+    pub fn at(&self, index: usize) -> Color {
+        match self {
+            Self::Same(color) => *color,
+            Self::Colors(colors) => colors.get(index).copied().unwrap_or_default(),
         }
     }
 }
@@ -80,7 +96,7 @@ impl Blend {
         (self.tile.width * x.abs() + self.tile.height * y.abs()).max(1e-3)
     }
 
-    pub(crate) fn each_row(&self, area: Rect, clip: Rect, mut row_of: impl FnMut(i32, &[Color])) {
+    pub(crate) fn each_row(&self, area: Rect, clip: Rect, mut row_of: impl FnMut(i32, Run)) {
         let clip = area.intersect(&clip);
         if clip.is_empty() {
             return;
@@ -88,23 +104,22 @@ impl Blend {
         let (across, along) = self.wraps(area);
         let (first, end) = (clip.x, clip.x + clip.width as i32);
         let columns: Vec<f32> = (first..end).map(|x| across.of(x as f32 + 0.5)).collect();
-        let mut row: Vec<Color> = Vec::with_capacity(columns.len());
+        let mut row = alloc::vec![Color::TRANSPARENT; columns.len()];
+        let mut places = alloc::vec![0.0f32; columns.len()];
         let ramp = Ramp::new(&self.stops);
         let rows = clip.y..clip.y + clip.height as i32;
         match self.shade {
             Shade::Linear { x, y } if y.abs() < 1e-6 => {
                 let (length, middle) = (self.length(x, y), self.tile.width / 2.0);
                 let color = |c: &f32| color_at(&self.stops, (c - middle) * x / length + 0.5);
-                row.extend(columns.iter().map(color));
-                rows.for_each(|line| row_of(line, &row));
+                row.iter_mut().zip(&columns).for_each(|(out, c)| *out = color(c));
+                rows.for_each(|line| row_of(line, Run::Colors(&row)));
             }
             Shade::Linear { x, y } if x.abs() < 1e-6 => {
                 let (length, middle) = (self.length(x, y), self.tile.height / 2.0);
                 for line in rows {
                     let at = (along.of(line as f32 + 0.5) - middle) * y / length + 0.5;
-                    row.clear();
-                    row.resize(columns.len(), color_at(&self.stops, at));
-                    row_of(line, &row);
+                    row_of(line, Run::Same(color_at(&self.stops, at)));
                 }
             }
             Shade::Linear { x, y } => {
@@ -112,9 +127,11 @@ impl Blend {
                 let (cx, cy) = (self.tile.width / 2.0, self.tile.height / 2.0);
                 for line in rows {
                     let base = (along.of(line as f32 + 0.5) - cy) * y / length + 0.5;
-                    row.clear();
-                    row.extend(columns.iter().map(|c| ramp.at(base + (c - cx) * x / length)));
-                    row_of(line, &row);
+                    for (place, c) in places.iter_mut().zip(&columns) {
+                        *place = base + (c - cx) * x / length;
+                    }
+                    ramp.fill(&mut row, &places);
+                    row_of(line, Run::Colors(&row));
                 }
             }
             Shade::Radial {
@@ -126,23 +143,24 @@ impl Blend {
                 let (wide, tall) = (wide.max(1e-3), tall.max(1e-3));
                 for line in rows {
                     let dy = (along.of(line as f32 + 0.5) - y) / tall;
-                    row.clear();
-                    row.extend(columns.iter().map(|c| {
+                    for (place, c) in places.iter_mut().zip(&columns) {
                         let dx = (c - x) / wide;
-                        ramp.at(sqrt(dx * dx + dy * dy))
-                    }));
-                    row_of(line, &row);
+                        *place = sqrt(dx * dx + dy * dy);
+                    }
+                    ramp.fill(&mut row, &places);
+                    row_of(line, Run::Colors(&row));
                 }
             }
             Shade::Conic { x, y, turn } => {
                 for line in rows {
                     let dy = along.of(line as f32 + 0.5) - y;
-                    row.clear();
-                    row.extend(columns.iter().map(|c| {
+                    for (place, c) in places.iter_mut().zip(&columns) {
                         let angle = atan2(c - x, -dy) / TURN - turn;
-                        ramp.at(angle - floor(angle))
-                    }));
-                    row_of(line, &row);
+                        let part = angle - angle as i32 as f32;
+                        *place = if part < 0.0 { part + 1.0 } else { part };
+                    }
+                    ramp.fill(&mut row, &places);
+                    row_of(line, Run::Colors(&row));
                 }
             }
         }
@@ -154,16 +172,28 @@ impl Blend {
         let r = shape.radii;
         let (upper, lower) = (r.top_left.max(r.top_right), r.bottom_left.max(r.bottom_right));
         let (top, bottom) = (area.y + upper as i32, area.y + area.height as i32 - lower as i32);
-        self.each_row(area, clip, |line, colors| {
+        let mut covers = alloc::vec![0u8; clip.width as usize];
+        let mut pixels = alloc::vec![0u32; clip.width as usize];
+        self.each_row(area, clip, |line, run| {
             let is_whole = (top..bottom).contains(&line);
-            let row = &mut target.row_mut(line as u32)[clip.x as usize..][..colors.len()];
-            for (i, (pixel, color)) in row.iter_mut().zip(colors).enumerate() {
-                let mut color = if alpha == 255 { *color } else { color.fade(alpha) };
-                if !is_whole {
-                    let cover = shape.coverage(clip.x + i as i32, line);
-                    color = color.fade(cover * 255 / Shape::FULL);
+            let row = &mut target.row_mut(line as u32)[clip.x as usize..][..pixels.len()];
+            if !is_whole {
+                shape.covers(line, clip.x, &mut covers);
+                covers.iter_mut().for_each(|c| *c = (u32::from(*c) * alpha / 255) as u8);
+            }
+            match run {
+                Run::Same(color) if is_whole => row::tint(row, color.fade(alpha)),
+                Run::Same(color) => row::tint_covered(row, color, &covers),
+                Run::Colors(colors) => {
+                    pixels
+                        .iter_mut()
+                        .zip(colors)
+                        .for_each(|(pixel, color)| *pixel = color.0);
+                    match is_whole {
+                        true => row::blend_faded(row, &pixels, alpha),
+                        false => row::blend_covered(row, &pixels, &covers),
+                    }
                 }
-                *pixel = color.over(Color(*pixel)).0;
             }
         });
     }

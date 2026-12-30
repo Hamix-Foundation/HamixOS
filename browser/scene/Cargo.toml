@@ -5,6 +5,13 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+threads = []
+
+[[example]]
+name = "effects"
+required-features = ["threads"]
+
 [dependencies]
 hxdraw = { path = "../../userland/draw" }
 hxfont = { path = "../../userland/font" }

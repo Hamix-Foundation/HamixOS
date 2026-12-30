@@ -229,3 +229,68 @@ fn a_new_picture_beside_a_scaled_group_repaints_only_its_own_place() {
         "{second:?}"
     );
 }
+
+#[test]
+fn a_scene_painted_in_strips_is_the_scene_painted_whole() {
+    const SIZE: u32 = 160;
+    let faces = Typefaces::parse(SANS, BOLD, MONO).unwrap();
+    let card = Rect::new(20, 20, 110, 100);
+    let shadow = Item::Shadow {
+        area: card,
+        corners: Radii::all(12),
+        blur: 15,
+        color: Color::rgba(0, 0, 0, 120),
+        hole: card,
+        hole_corners: Radii::all(12),
+    };
+    let blurred = Group {
+        area: Rect::new(30, 30, 70, 90),
+        matrix: Matrix::IDENTITY,
+        opacity: 200,
+        blur: 18,
+        veil: None,
+    };
+    let fixed = Group {
+        blur: 9,
+        ..blurred.clone()
+    };
+    let scene = Scene {
+        width: SIZE,
+        height: SIZE,
+        background: Color::WHITE,
+        items: vec![
+            shadow,
+            Item::PushGroup(Box::new(blurred)),
+            solid(Rect::new(40, 40, 50, 60), RED),
+            Item::Pop,
+            Item::PushGroup(Box::new(fixed)),
+            Item::PushLayer(Layer::Fixed),
+            solid(Rect::new(60, 50, 30, 60), Color::BLACK),
+            Item::Pop,
+            Item::Pop,
+        ],
+    };
+    let painter = Painter {
+        faces: &faces,
+        pictures: &BTreeMap::new(),
+        offsets: &BTreeMap::new(),
+        sketches: &BTreeMap::new(),
+    };
+    let view = View {
+        area: Rect::sized(SIZE, SIZE),
+        scroll: 0,
+    };
+    let drawn = |strips: u32| {
+        let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
+        let mut image = ImageMut::new(&mut pixels, SIZE, SIZE, SIZE as usize).unwrap();
+        let height = SIZE.div_ceil(strips);
+        for strip in 0..strips {
+            image.set_clip(Rect::new(0, (strip * height) as i32, SIZE, height));
+            painter.paint(&mut image, &scene, view);
+        }
+        pixels
+    };
+    let whole = drawn(1);
+    assert!(whole.iter().any(|p| *p != Color::WHITE.0));
+    assert!(drawn(7) == whole);
+}

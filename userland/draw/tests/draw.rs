@@ -271,3 +271,55 @@ fn a_path_wider_than_the_largest_mask_fills_the_part_in_view() {
     assert_eq!(Color(pixels[3 * 8 + 7]), Color::WHITE);
     assert_eq!(pixels[7 * 8], 0);
 }
+
+#[test]
+fn whole_rows_blend_exactly_as_single_pixels_do() {
+    use hxdraw::row;
+    let pixel = |i: u32| Color::rgba((i * 7) as u8, (i * 13) as u8, (i * 29) as u8, i as u8);
+    let source: Vec<u32> = (0..259).map(|i| pixel(i % 256).0).collect();
+    let below: Vec<u32> = (0..259).map(|i| pixel(255 - (i * 3) % 256).0).collect();
+    let covers: Vec<u8> = (0..259).map(|i| (i * 11) as u8).collect();
+    let drawn = |draw: &dyn Fn(&mut [u32])| {
+        let mut target = below.clone();
+        draw(&mut target);
+        target
+    };
+    let expected = |source_at: &dyn Fn(usize) -> Color| -> Vec<u32> {
+        let each = below.iter().enumerate();
+        each.map(|(i, p)| source_at(i).over(Color(*p)).0).collect()
+    };
+    let cover = |i: usize| u32::from(covers[i]);
+    let color = pixel(130);
+    assert_eq!(drawn(&|t| row::blend(t, &source)), expected(&|i| Color(source[i])));
+    assert_eq!(
+        drawn(&|t| row::blend_faded(t, &source, 77)),
+        expected(&|i| Color(source[i]).fade(77))
+    );
+    assert_eq!(
+        drawn(&|t| row::blend_covered(t, &source, &covers)),
+        expected(&|i| Color(source[i]).fade(cover(i)))
+    );
+    assert_eq!(drawn(&|t| row::tint(t, color)), expected(&|_| color));
+    assert_eq!(
+        drawn(&|t| row::tint_covered(t, color, &covers)),
+        expected(&|i| color.fade(cover(i)))
+    );
+    for weight in [0, 1, 100, 255, 256] {
+        let mixed = |i: usize| Color(source[i]).mix(Color(below[i]), weight).0;
+        let expected: Vec<u32> = (0..259).map(mixed).collect();
+        assert_eq!(drawn(&|t| row::mix(t, &source, &below, weight)), expected);
+    }
+}
+
+#[test]
+fn bands_cover_the_clip_and_nothing_else() {
+    let mut pixels = vec![0u32; 20 * 17];
+    let mut image = ImageMut::new(&mut pixels, 20, 17, 20).unwrap();
+    image.set_clip(Rect::new(3, 2, 10, 13));
+    for (top, mut band) in image.bands(4) {
+        let height = band.bounds().height;
+        band.fill(Rect::new(0, 0, 20, height), Color(0xff00_0000 | top as u32));
+    }
+    let is_filled = |i: usize| (3..13).contains(&(i % 20)) && (2..15).contains(&(i / 20));
+    assert!((0..20 * 17).all(|i| (pixels[i] != 0) == is_filled(i)));
+}

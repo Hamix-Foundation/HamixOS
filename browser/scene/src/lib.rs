@@ -6,8 +6,10 @@ extern crate alloc;
 mod blend;
 mod changes;
 pub mod codec;
+mod crew;
 mod item;
 mod paint;
+mod smear;
 mod typeface;
 
 pub use changes::{changes, picture_places, still_places};

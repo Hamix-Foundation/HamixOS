@@ -1,10 +1,10 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
 use hxdraw::{Color, ImageMut, Mask, Path, Transform};
 use hxfont::{Outline, TrueType};
 
+use crate::crew::Shared;
 use crate::item::{FontStyle, TextRun};
 
 const PHASES: f32 = 4.0;
@@ -43,7 +43,7 @@ struct GlyphKey {
     italic: bool,
 }
 
-type Masks = RefCell<BTreeMap<GlyphKey, Option<Mask>>>;
+type Masks = Shared<BTreeMap<GlyphKey, Option<Mask>>>;
 
 pub struct Typeface<'a> {
     outlines: TrueType<'a>,
@@ -61,7 +61,7 @@ impl<'a> Typeface<'a> {
         Some(Self {
             outlines,
             tabled,
-            masks: RefCell::new(BTreeMap::new()),
+            masks: Masks::default(),
         })
     }
 
@@ -155,15 +155,12 @@ impl Line {
         let size = (self.size * SIZE_STEPS + 0.5) as u16;
         let clip = target.clip();
         let (left, right) = (clip.x as f32 - 2.0 * self.size, clip.right() as f32);
-        let mut masks = masks.borrow_mut();
-        if masks.len() > MAX_CACHED {
-            masks.clear();
-        }
         let mut pen = self.x;
+        let mut placed: Vec<(GlyphKey, i32)> = Vec::with_capacity(text.len());
         for c in text.chars() {
             let (glyph, advance) = glyph_of(c);
             if pen > right {
-                return pen;
+                break;
             }
             if pen >= left && c != ' ' && (advance > 0.0 || !is_private(c)) {
                 let steps = floor(pen * PHASES + 0.5);
@@ -174,13 +171,35 @@ impl Line {
                     phase: (steps - whole * PHASES) as u8,
                     italic: self.italic,
                 };
-                let mask = masks.entry(key).or_insert_with(|| rasterize(key));
-                if let Some(mask) = mask {
-                    target.draw_mask(mask, whole as i32, self.baseline, self.color);
-                }
+                placed.push((key, whole as i32));
             }
             pen += advance + self.spacing;
         }
+        let missing: Vec<GlyphKey> = masks.read(|known| {
+            let is_missing = |(key, _): &(GlyphKey, i32)| (!known.contains_key(key)).then_some(*key);
+            placed.iter().filter_map(is_missing).collect()
+        });
+        if !missing.is_empty() {
+            masks.write(|known| {
+                if known.len() > MAX_CACHED {
+                    known.clear();
+                }
+                for key in missing {
+                    known.entry(key).or_insert_with(|| rasterize(key));
+                }
+            });
+        }
+        masks.read(|known| {
+            for (key, x) in &placed {
+                let made = match known.get(key) {
+                    Some(_) => None,
+                    None => rasterize(*key),
+                };
+                if let Some(mask) = known.get(key).unwrap_or(&made) {
+                    target.draw_mask(mask, *x, self.baseline, self.color);
+                }
+            }
+        });
         pen
     }
 }

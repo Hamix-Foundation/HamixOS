@@ -1,4 +1,6 @@
-use crate::{Color, Rect};
+use alloc::vec::Vec;
+
+use crate::{Color, Rect, row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeError {
@@ -42,8 +44,6 @@ pub enum Axis {
 }
 
 const FULL_COVER: u32 = 256;
-const OPAQUE_ALPHA: u32 = 0xff00_0000;
-const BLEND_RUN: usize = 16;
 
 fn ramp(position: i64, start: i64, end: i64, blur: i64) -> u32 {
     let outside = match position {
@@ -56,18 +56,6 @@ fn ramp(position: i64, start: i64, end: i64, blur: i64) -> u32 {
     }
     let linear = ((2 * (blur - outside) + 1) * i64::from(FULL_COVER) / (2 * blur + 1)) as u32;
     linear * linear * (3 * FULL_COVER - 2 * linear) / (FULL_COVER * FULL_COVER)
-}
-
-fn blend_row(target: &mut [u32], source: &[u32]) {
-    for (target, source) in target.chunks_mut(BLEND_RUN).zip(source.chunks(BLEND_RUN)) {
-        match source.iter().fold(OPAQUE_ALPHA, |all, p| all & p) {
-            OPAQUE_ALPHA => target.copy_from_slice(source),
-            _ => target
-                .iter_mut()
-                .zip(source)
-                .for_each(|(t, &s)| *t = Color(s).over(Color(*t)).0),
-        }
-    }
 }
 
 impl<'a> Image<'a> {
@@ -124,6 +112,27 @@ impl<'a> ImageMut<'a> {
         core::mem::replace(&mut self.clip, clip)
     }
 
+    pub fn bands(&mut self, count: u32) -> Vec<(i32, ImageMut<'_>)> {
+        let clip = self.clip;
+        let height = clip.height.div_ceil(count.max(1)).max(1);
+        let from = clip.y as usize * self.stride;
+        let end = (from + clip.height as usize * self.stride).min(self.pixels.len());
+        let rows = self.pixels[from.min(end)..end].chunks_mut(height as usize * self.stride);
+        rows.zip((clip.y..).step_by(height as usize))
+            .map(|(pixels, top)| {
+                let height = height.min((clip.y + clip.height as i32 - top) as u32);
+                let band = ImageMut {
+                    pixels,
+                    width: self.width,
+                    height,
+                    stride: self.stride,
+                    clip: Rect::new(clip.x, 0, clip.width, height),
+                };
+                (top, band)
+            })
+            .collect()
+    }
+
     pub fn as_image(&self) -> Image<'_> {
         Image {
             pixels: self.pixels,
@@ -165,10 +174,7 @@ impl<'a> ImageMut<'a> {
         }
         for y in clip.y..clip.y + clip.height as i32 {
             let row = self.span(clip.x as u32, y as u32, clip.width as usize);
-            match color.is_opaque() {
-                true => row.fill(color.0),
-                false => row.iter_mut().for_each(|p| *p = color.over(Color(*p)).0),
-            }
+            row::tint(row, color);
         }
     }
 
@@ -204,7 +210,7 @@ impl<'a> ImageMut<'a> {
             let dst = self.span(target.x as u32, target.y as u32 + row, target.width as usize);
             match blend {
                 false => dst.copy_from_slice(src),
-                true => blend_row(dst, src),
+                true => row::blend(dst, src),
             }
         }
     }

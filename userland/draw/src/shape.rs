@@ -1,6 +1,10 @@
+use alloc::vec::Vec;
+
 use crate::color::Color;
 use crate::image::ImageMut;
+use crate::math::sqrt;
 use crate::rect::Rect;
+use crate::row;
 
 const SAMPLES: i64 = 4;
 const SUBPIXEL: i64 = 2 * SAMPLES;
@@ -64,12 +68,6 @@ pub struct Shape {
     pub radii: Radii,
 }
 
-struct Corner {
-    centre_x: i64,
-    centre_y: i64,
-    radius: i64,
-}
-
 impl Shape {
     pub const FULL: u32 = (SAMPLES * SAMPLES) as u32;
 
@@ -78,69 +76,6 @@ impl Shape {
             area,
             radii: radii.fit(area),
         }
-    }
-
-    fn corner(&self, x: i32, y: i32) -> Option<Corner> {
-        let a = self.area;
-        let (x, y) = (i64::from(x), i64::from(y));
-        let (left, top, right, bottom) = (i64::from(a.x), i64::from(a.y), a.right(), a.bottom());
-        let r = &self.radii;
-        let candidates = [
-            (
-                r.top_left,
-                x < left + i64::from(r.top_left) && y < top + i64::from(r.top_left),
-                true,
-                true,
-            ),
-            (
-                r.top_right,
-                x >= right - i64::from(r.top_right) && y < top + i64::from(r.top_right),
-                false,
-                true,
-            ),
-            (
-                r.bottom_right,
-                x >= right - i64::from(r.bottom_right) && y >= bottom - i64::from(r.bottom_right),
-                false,
-                false,
-            ),
-            (
-                r.bottom_left,
-                x < left + i64::from(r.bottom_left) && y >= bottom - i64::from(r.bottom_left),
-                true,
-                false,
-            ),
-        ];
-        let (radius, _, on_left, on_top) = candidates
-            .into_iter()
-            .find(|&(radius, inside, ..)| radius > 0 && inside)?;
-        let radius = i64::from(radius);
-        Some(Corner {
-            centre_x: if on_left { left + radius } else { right - radius },
-            centre_y: if on_top { top + radius } else { bottom - radius },
-            radius,
-        })
-    }
-
-    pub fn coverage(&self, x: i32, y: i32) -> u32 {
-        if !self.area.contains(x, y) {
-            return 0;
-        }
-        let Some(corner) = self.corner(x, y) else {
-            return FULL;
-        };
-        let limit = (corner.radius * SUBPIXEL) * (corner.radius * SUBPIXEL);
-        let mut inside = 0;
-        for sy in 0..SAMPLES {
-            let dy = i64::from(y) * SUBPIXEL + 1 + 2 * sy - corner.centre_y * SUBPIXEL;
-            for sx in 0..SAMPLES {
-                let dx = i64::from(x) * SUBPIXEL + 1 + 2 * sx - corner.centre_x * SUBPIXEL;
-                if dx * dx + dy * dy <= limit {
-                    inside += 1;
-                }
-            }
-        }
-        inside
     }
 
     fn solid_span(&self, y: i32) -> Option<Span> {
@@ -170,7 +105,7 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Span {
     left: i64,
     solid_from: i64,
@@ -188,15 +123,247 @@ impl Span {
     }
 }
 
-fn cover_at(shape: &Shape, span: Span, x: i32, y: i32) -> u32 {
-    match span.solid(i64::from(x)) {
-        true => FULL,
-        false => shape.coverage(x, y),
+type Chords = [i64; SAMPLES as usize];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Bend {
+    centre: i64,
+    chords: Chords,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Line {
+    span: Span,
+    left: Bend,
+    right: Bend,
+}
+
+impl Bend {
+    fn cover(&self, x: i64) -> u32 {
+        let start = (x - self.centre) * SUBPIXEL + 1;
+        let is_inside = |chord: &i64, step: i64| u32::from((start + 2 * step).abs() <= *chord);
+        self.chords
+            .iter()
+            .map(|chord| (0..SAMPLES).map(|step| is_inside(chord, step)).sum::<u32>())
+            .sum()
     }
 }
 
-const DISTANCE_UNIT: i64 = 16;
-const FADE_ONE: i64 = 1 << 12;
+impl Line {
+    fn cover(&self, x: i64) -> u32 {
+        match x {
+            _ if !self.span.covers(x) => 0,
+            _ if self.span.solid(x) => FULL,
+            _ if x < self.span.solid_from => self.left.cover(x),
+            _ => self.right.cover(x),
+        }
+    }
+}
+
+impl Shape {
+    fn line(&self, y: i32) -> Option<Line> {
+        let span = self.solid_span(y)?;
+        let (y, top, bottom) = (i64::from(y), i64::from(self.area.y), self.area.bottom());
+        let bend = |radius: i64, centre: i64| {
+            let middle = if y < top + radius {
+                top + radius
+            } else {
+                bottom - radius
+            };
+            let limit = (radius * SUBPIXEL) * (radius * SUBPIXEL);
+            let chord = |step: usize| {
+                let dy = (y - middle) * SUBPIXEL + 1 + 2 * step as i64;
+                let rest = limit - dy * dy;
+                if rest < 0 { -1 } else { rest.isqrt() }
+            };
+            Bend {
+                centre,
+                chords: core::array::from_fn(chord),
+            }
+        };
+        Some(Line {
+            span,
+            left: bend(span.solid_from - span.left, span.solid_from),
+            right: bend(span.right - span.solid_to, span.solid_to),
+        })
+    }
+
+    pub fn covers(&self, y: i32, x: i32, out: &mut [u8]) {
+        match self.line(y) {
+            Some(line) => out
+                .iter_mut()
+                .zip(i64::from(x)..)
+                .for_each(|(out, x)| *out = (line.cover(x) * 255 / FULL) as u8),
+            None => out.fill(0),
+        }
+    }
+}
+
+struct Piece<'a> {
+    first: i64,
+    pixels: &'a mut [u32],
+    covers: Option<&'a [u8]>,
+}
+
+impl ImageMut<'_> {
+    fn pieces(&mut self, shape: &Shape, hole: Option<&Shape>, mut paint: impl FnMut(i32, Piece)) {
+        let clip = shape.area.intersect(&self.clip());
+        if clip.is_empty() {
+            return;
+        }
+        let (first, end) = (i64::from(clip.x), clip.right());
+        let mut covers = Vec::new();
+        for y in clip.y..clip.y + clip.height as i32 {
+            let Some(outer) = shape.line(y) else {
+                continue;
+            };
+            let inner = hole.and_then(|h| h.line(y));
+            let ends = |line: Line| {
+                [
+                    line.span.left,
+                    line.span.solid_from,
+                    line.span.solid_to,
+                    line.span.right,
+                ]
+            };
+            let [a, b, c, d] = ends(outer);
+            let [e, f, g, h] = inner.map_or([end; 4], ends);
+            let mut stops = [first, end, a, b, c, d, e, f, g, h].map(|x| x.clamp(first, end));
+            stops.sort_unstable();
+            for pair in stops.windows(2).filter(|pair| pair[0] < pair[1]) {
+                let (from, to) = (pair[0], pair[1]);
+                let is_whole = outer.span.solid(from);
+                let is_bare = inner.is_none_or(|line| !line.span.covers(from));
+                if !outer.span.covers(from) || inner.is_some_and(|line| line.span.solid(from)) {
+                    continue;
+                }
+                let pixels = self.span(from as u32, y as u32, (to - from) as usize);
+                let mask = !(is_whole && is_bare);
+                if mask {
+                    covers.clear();
+                    covers.extend((from..to).map(|x| {
+                        let gone = inner.map_or(0, |line| line.cover(x));
+                        (outer.cover(x).saturating_sub(gone) * 255 / FULL) as u8
+                    }));
+                }
+                paint(
+                    y,
+                    Piece {
+                        first: from,
+                        pixels,
+                        covers: mask.then_some(&covers),
+                    },
+                );
+            }
+        }
+    }
+
+    pub fn fill_shape(&mut self, shape: Shape, hole: Option<Shape>, color_at: impl Fn(i32, i32) -> Color) {
+        self.pieces(&shape, hole.as_ref(), |y, piece| {
+            for (i, pixel) in piece.pixels.iter_mut().enumerate() {
+                let cover = piece.covers.map_or(255, |c| c[i].into());
+                if cover != 0 {
+                    let color = color_at((piece.first + i as i64) as i32, y);
+                    let color = if cover == 255 { color } else { color.fade(cover) };
+                    *pixel = color.over(Color(*pixel)).0;
+                }
+            }
+        });
+    }
+
+    pub fn tint_shape(&mut self, shape: Shape, hole: Option<Shape>, color: Color) {
+        self.pieces(&shape, hole.as_ref(), |_, piece| match piece.covers {
+            Some(covers) => row::tint_covered(piece.pixels, color, covers),
+            None => row::tint(piece.pixels, color),
+        });
+    }
+
+    fn soften(
+        &mut self,
+        clip: Rect,
+        edge: &SoftEdge,
+        color: Color,
+        same: impl Fn(i32) -> Option<Line>,
+        cover_at: impl Fn(Option<Line>, i64, u32) -> u32,
+        skipped: impl Fn(i32, Option<Line>) -> (i64, i64),
+    ) {
+        if clip.is_empty() || color.alpha() == 0 {
+            return;
+        }
+        let (first, end) = (i64::from(clip.x), clip.right());
+        let width = clip.width as usize;
+        let mut slope = Vec::new();
+        let mut covers = alloc::vec![0; width];
+        let mut known = None;
+        for y in clip.y..clip.y + clip.height as i32 {
+            let line = same(y);
+            let height = SoftEdge::outside(y.into(), edge.top, edge.bottom);
+            let (from, to) = skipped(y, line);
+            let (from, to) = (from.clamp(first, end), to.clamp(first, end));
+            let parts = match from < to {
+                true => [(first, from), (to, end)],
+                false => [(first, end), (end, end)],
+            };
+            let parts = parts.map(|(from, to)| (from - first) as usize..(to - first) as usize);
+            if known != Some((height, line, from, to)) {
+                edge.slope(height, &mut slope);
+                for part in parts.clone() {
+                    let start = first + part.start as i64;
+                    for (cover, x) in covers[part].iter_mut().zip(start..) {
+                        let distance = SoftEdge::outside(x, edge.left, edge.right);
+                        let alpha = slope.get(distance as usize).copied().unwrap_or(0);
+                        *cover = cover_at(line, x, alpha.into()) as u8;
+                    }
+                }
+                known = Some((height, line, from, to));
+            }
+            let row = self.span(clip.x as u32, y as u32, width);
+            for part in parts {
+                row::tint_covered(&mut row[part.clone()], color, &covers[part]);
+            }
+        }
+    }
+
+    pub fn inner_shadow(&mut self, shape: Shape, blur: u32, color: Color, hole: Shape) {
+        if hole.area.is_empty() {
+            return self.tint_shape(shape, None, color);
+        }
+        let edge = SoftEdge::new(hole, blur);
+        let calm = edge.inset.max(edge.blur);
+        let (left, right) = (i64::from(hole.area.x) + calm, hole.area.right() - calm);
+        let (top, bottom) = (i64::from(hole.area.y) + calm, hole.area.bottom() - calm);
+        self.soften(
+            shape.area.intersect(&self.clip()),
+            &edge,
+            color,
+            |y| shape.line(y),
+            |line, x, alpha| (255 - alpha) * line.map_or(0, |line| line.cover(x)) / FULL,
+            |y, _| match (top..bottom).contains(&i64::from(y)) {
+                true => (left, right),
+                false => (0, 0),
+            },
+        );
+    }
+
+    pub fn soft_shadow(&mut self, shape: Shape, blur: u32, color: Color, hole: Shape) {
+        let reach = i32::try_from(blur).unwrap_or(i32::MAX);
+        let a = shape.area;
+        let around = Rect::new(
+            a.x.saturating_sub(reach),
+            a.y.saturating_sub(reach),
+            a.width.saturating_add(2 * blur),
+            a.height.saturating_add(2 * blur),
+        );
+        self.soften(
+            around.intersect(&self.clip()),
+            &SoftEdge::new(shape, blur),
+            color,
+            |y| hole.line(y),
+            |line, x, alpha| alpha * (FULL - line.map_or(0, |line| line.cover(x))) / FULL,
+            |_, line| line.map_or((0, 0), |line| (line.span.solid_from, line.span.solid_to)),
+        );
+    }
+}
 
 struct SoftEdge {
     left: i64,
@@ -227,129 +394,15 @@ impl SoftEdge {
         (start - position).max(position + 1 - end).max(0)
     }
 
-    fn alpha(&self, x: i64, y: i64) -> u32 {
-        let dx = Self::outside(x, self.left, self.right);
-        let dy = Self::outside(y, self.top, self.bottom);
-        let distance = match dx == 0 || dy == 0 {
-            true => (dx + dy) * DISTANCE_UNIT,
-            false => ((dx * dx + dy * dy) * DISTANCE_UNIT * DISTANCE_UNIT).isqrt(),
-        };
-        let depth = (self.inset + self.blur) * DISTANCE_UNIT - distance;
-        let span = 2 * self.blur * DISTANCE_UNIT;
-        let t = depth.clamp(0, span) * FADE_ONE / span;
-        let smooth = t * t / FADE_ONE * (3 * FADE_ONE - 2 * t) / FADE_ONE;
-        (smooth * 255 / FADE_ONE) as u32
-    }
-}
-
-impl ImageMut<'_> {
-    pub fn fill_shape(&mut self, shape: Shape, hole: Option<Shape>, color_at: impl Fn(i32, i32) -> Color) {
-        let clip = shape.area.intersect(&self.clip());
-        if clip.is_empty() {
-            return;
-        }
-        let (first, end) = (i64::from(clip.x), i64::from(clip.x) + i64::from(clip.width));
-        for y in clip.y..clip.y + clip.height as i32 {
-            let Some(outer) = shape.solid_span(y) else {
-                continue;
-            };
-            let inner = hole.and_then(|h| h.solid_span(y).map(|span| (h, span)));
-            let skipped = match inner {
-                Some((_, span)) if span.solid_from < span.solid_to => {
-                    span.solid_from.clamp(first, end)..span.solid_to.clamp(first, end)
-                }
-                _ => end..end,
-            };
-            let row = self.span(clip.x as u32, y as u32, clip.width as usize);
-            for x in (first..skipped.start).chain(skipped.end.max(first)..end) {
-                let x = x as i32;
-                let mut cover = cover_at(&shape, outer, x, y);
-                if let Some((h, span)) = inner
-                    && span.covers(i64::from(x))
-                {
-                    cover = cover.saturating_sub(cover_at(&h, span, x, y));
-                }
-                if cover == 0 {
-                    continue;
-                }
-                let pixel = &mut row[(i64::from(x) - first) as usize];
-                let color = match cover {
-                    FULL => color_at(x, y),
-                    partial => color_at(x, y).fade(partial * 255 / FULL),
-                };
-                *pixel = color.over(Color(*pixel)).0;
-            }
-        }
-    }
-
-    pub fn inner_shadow(&mut self, shape: Shape, blur: u32, color: Color, hole: Shape) {
-        if hole.area.is_empty() {
-            return self.fill_shape(shape, None, |_, _| color);
-        }
-        let edge = SoftEdge::new(hole, blur);
-        let clip = shape.area.intersect(&self.clip());
-        let (first, end) = (i64::from(clip.x), clip.right());
-        let calm = edge.inset.max(edge.blur);
-        let (left, right) = (i64::from(hole.area.x) + calm, hole.area.right() - calm);
-        let (top, bottom) = (i64::from(hole.area.y) + calm, hole.area.bottom() - calm);
-        for y in clip.y..clip.y + clip.height as i32 {
-            let Some(outer) = shape.solid_span(y) else {
-                continue;
-            };
-            let is_calm = left < right && (top..bottom).contains(&i64::from(y));
-            let skipped = match is_calm {
-                true => left.clamp(first, end)..right.clamp(first, end),
-                false => end..end,
-            };
-            let row = self.span(clip.x as u32, y as u32, clip.width as usize);
-            for x in (first..skipped.start).chain(skipped.end..end) {
-                let lit = 255 - edge.alpha(x, i64::from(y));
-                let alpha = lit * cover_at(&shape, outer, x as i32, y) / FULL;
-                if alpha != 0 {
-                    let pixel = &mut row[(x - first) as usize];
-                    *pixel = color.fade(alpha).over(Color(*pixel)).0;
-                }
-            }
-        }
-    }
-
-    pub fn soft_shadow(&mut self, shape: Shape, blur: u32, color: Color, hole: Shape) {
-        let edge = SoftEdge::new(shape, blur);
-        let reach = i32::try_from(blur).unwrap_or(i32::MAX);
-        let a = shape.area;
-        let clip = Rect::new(
-            a.x.saturating_sub(reach),
-            a.y.saturating_sub(reach),
-            a.width.saturating_add(2 * blur),
-            a.height.saturating_add(2 * blur),
-        )
-        .intersect(&self.clip());
-        let (first, end) = (i64::from(clip.x), clip.right());
-        for y in clip.y..clip.y + clip.height as i32 {
-            let covered = hole.solid_span(y);
-            let skipped = match covered {
-                Some(span) if span.solid_from < span.solid_to => {
-                    span.solid_from.clamp(first, end)..span.solid_to.clamp(first, end)
-                }
-                _ => end..end,
-            };
-            let row = self.span(clip.x as u32, y as u32, clip.width as usize);
-            let straight = edge.alpha(edge.left, i64::from(y));
-            for x in (first..skipped.start).chain(skipped.end..end) {
-                let open = match covered {
-                    Some(span) if span.covers(x) => FULL - cover_at(&hole, span, x as i32, y),
-                    _ => FULL,
-                };
-                let faded = match x >= edge.left && x < edge.right {
-                    true => straight,
-                    false => edge.alpha(x, i64::from(y)),
-                };
-                let alpha = faded * open / FULL;
-                if alpha != 0 {
-                    let pixel = &mut row[(x - first) as usize];
-                    *pixel = color.fade(alpha).over(Color(*pixel)).0;
-                }
-            }
-        }
+    fn slope(&self, height: i64, out: &mut Vec<u8>) {
+        let reach = self.inset + self.blur;
+        let (height, span) = (height as f32, 2.0 * self.blur as f32);
+        out.clear();
+        out.extend((0..=reach as i32).map(|across| {
+            let across = across as f32;
+            let distance = sqrt(across * across + height * height);
+            let t = ((reach as f32 - distance) / span).clamp(0.0, 1.0);
+            (t * t * (3.0 - 2.0 * t) * 255.0) as i32 as u8
+        }));
     }
 }

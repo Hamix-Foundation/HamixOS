@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use hxdraw::{ImageMut, Rect};
 use hxweb::{STACK_SIZE, Tab};
 use hxweb_net::Fetcher;
-use hxweb_scene::{Bitmap, Offsets, Painter, Picture, Sketch, Sketches, Typefaces, View};
+use hxweb_scene::{Bitmap, Layers, Offsets, Painter, Picture, Sketch, Sketches, Typefaces, View};
 use hxweb_tls::TrustStore;
 use hxweb_wire::{Command, Destination, Reply, Report, Request, Response};
 
 const NOTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../userland/font/fonts/noto/");
 const WORKERS: usize = 8;
 const LONGEST: Duration = Duration::from_secs(32);
+const REPEATS: usize = 10;
 const CALM: Duration = Duration::from_millis(1700);
 const TICK: Duration = Duration::from_millis(20);
 const SLOW: Duration = Duration::from_millis(40);
@@ -202,10 +203,17 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
         area: Rect::new(0, 0, size.0, size.1),
         scroll,
     };
-    painter.paint(&mut target, &scene, view);
+    let mut layers = Layers::default();
+    painter.paint_keeping(&mut target, &scene, view, &mut layers);
+    let first = started.elapsed();
+    let mut again = || {
+        let started = Instant::now();
+        painter.paint_keeping(&mut target, &scene, view, &mut layers);
+        started.elapsed()
+    };
+    let again = (0..REPEATS).map(|_| again()).min().unwrap_or_default();
     eprintln!(
-        "paint {:?}, {} items, page {}x{}",
-        started.elapsed(),
+        "paint {first:?}, again {again:?}, {} items, page {}x{}",
         scene.items.len(),
         scene.width,
         scene.height

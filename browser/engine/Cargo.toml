@@ -18,6 +18,7 @@ hxweb-wire = { path = "../wire" }
 hxweb-scene = { path = "../scene" }
 
 [dev-dependencies]
+hxweb-scene = { path = "../scene", features = ["threads"] }
 hxweb-net = { path = "../net" }
 hxweb-jit = { path = "../jit" }
 

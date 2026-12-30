@@ -5,9 +5,11 @@ extern crate alloc;
 mod color;
 mod damage;
 mod image;
+mod lanes;
 pub mod math;
 mod path;
 mod rect;
+pub mod row;
 mod shape;
 mod text;
 
