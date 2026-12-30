@@ -42,6 +42,14 @@ fn word_after(chars: &[char], caret: usize) -> usize {
         .map_or(chars.len(), |i| word + i)
 }
 
+pub fn letters_before(text: &str, units: usize) -> usize {
+    let ends = text.chars().scan(0, |end, c| {
+        *end += c.len_utf16();
+        Some(*end)
+    });
+    ends.take_while(|end| *end <= units).count()
+}
+
 pub fn between(text: &str, one: usize, other: usize) -> &str {
     &text[byte_at(text, one.min(other))..byte_at(text, one.max(other))]
 }

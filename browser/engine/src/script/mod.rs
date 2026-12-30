@@ -88,6 +88,8 @@ pub enum Effect {
     Scroll(f32),
     ScrollBox(NodeId, i32),
     Focus(Option<NodeId>),
+    Mark(NodeId, (usize, usize)),
+    Copy(Option<String>),
     Submit(NodeId, Option<NodeId>),
     Activate(NodeId),
     OpenTab(Url),

@@ -47,6 +47,7 @@ pub struct Tab<L> {
     pub pictures: Picture,
     pub pictured: u64,
     may_ask: Cell<bool>,
+    may_copy: Cell<bool>,
     may_pop: Cell<bool>,
     pub offsets: Offsets,
     pub sketches: Sketches,
@@ -110,6 +111,7 @@ impl<L: Link> Tab<L> {
             pictures: Picture::new(),
             pictured: 0,
             may_ask: Cell::new(false),
+            may_copy: Cell::new(false),
             may_pop: Cell::new(false),
             offsets: Offsets::new(),
             sketches: Sketches::new(),
@@ -185,6 +187,7 @@ impl<L: Link> Tab<L> {
         );
         if is_gesture {
             self.may_ask.set(true);
+            self.may_copy.set(true);
             self.may_pop.set(true);
         }
         if let Some(engine) = &self.engine {
@@ -476,7 +479,8 @@ impl<L: Link> Tab<L> {
                 }
                 Report::Editing(editing) => self.editing = editing,
                 Report::Copied(text) => {
-                    if core::mem::take(&mut self.copying) {
+                    let is_asked = core::mem::take(&mut self.copying);
+                    if is_asked || self.may_copy.take() {
                         news.copied = Some(text);
                     }
                 }

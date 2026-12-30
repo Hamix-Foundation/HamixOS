@@ -1444,15 +1444,32 @@
       else complaints.delete(this);
     },
   };
+  const marked = { node: null, range: null };
+  const markOf = (element) => {
+    if (marked.node === element) return marked.range;
+    const length = element.value.length;
+    return native.marked(element) || [length, length];
+  };
   const typed = {
     get value() { return native.value(this); },
     set value(value) { native.value(this, value === null || value === undefined ? "" : value); },
-    select() { this.focus(); },
-    get selectionStart() { return this.value.length; },
-    set selectionStart(value) {},
-    get selectionEnd() { return this.value.length; },
-    set selectionEnd(value) {},
-    setSelectionRange() {},
+    select() {
+      this.focus();
+      this.setSelectionRange(0, this.value.length);
+    },
+    get selectionStart() { return markOf(this)[0]; },
+    set selectionStart(value) { this.setSelectionRange(value, Math.max(value, this.selectionEnd)); },
+    get selectionEnd() { return markOf(this)[1]; },
+    set selectionEnd(value) { this.setSelectionRange(Math.min(value, this.selectionStart), value); },
+    get selectionDirection() { return "none"; },
+    setSelectionRange(start, end) {
+      const length = this.value.length;
+      const last = Math.min(Math.max(Number(end) || 0, 0), length);
+      const first = Math.min(Math.max(Number(start) || 0, 0), last);
+      marked.node = this;
+      marked.range = [first, last];
+      native.mark(this, first, last);
+    },
   };
   const HTMLInputElement = html("input");
   const HTMLTextAreaElement = html("textarea");
@@ -2891,8 +2908,9 @@
       return node;
     }
     hasFocus() { return true; }
-    execCommand() { return false; }
-    queryCommandSupported() { return false; }
+    execCommand(name) { return /^(copy|cut)$/i.test(name) && copyChosen(this, String(name).toLowerCase()); }
+    queryCommandSupported(name) { return /^(copy|cut)$/i.test(name); }
+    queryCommandEnabled(name) { return this.queryCommandSupported(name) && navigator.userActivation.isActive; }
     getSelection() { return selection; }
     elementFromPoint(x, y) { return elementsAt(this, x, y)[0] ?? null; }
     elementsFromPoint(x, y) { return elementsAt(this, x, y); }
@@ -3113,7 +3131,10 @@
     get anchorOffset() { return chosenAt("startOffset", 0); },
     get focusNode() { return chosenAt("endContainer", null); },
     get focusOffset() { return chosenAt("endOffset", 0); },
-    addRange(range) { chosen.range = chosen.range || range; },
+    addRange(range) {
+      marked.node = null;
+      chosen.range = chosen.range || range;
+    },
     removeRange(range) { if (chosen.range === range) chosen.range = null; },
     removeAllRanges() { chosen.range = null; },
     empty() { chosen.range = null; },
@@ -3124,6 +3145,7 @@
     modify() {},
     selectAllChildren(node) { this.setBaseAndExtent(node, 0, node, node.childNodes.length); },
     setBaseAndExtent(first, from, last, to) {
+      marked.node = null;
       chosen.range = null;
       if (!first) return;
       chosen.range = new Range();
@@ -4896,6 +4918,37 @@
   const IDLE_SLICE = 12;
   const activation = { at: null };
   const activating = new Set(["pointerdown", "mousedown", "pointerup", "click", "keydown"]);
+  const giveText = (text) => {
+    if (!navigator.userActivation.isActive) throw new DOMException("Copying needs a click", "NotAllowedError");
+    native.copy(text);
+  };
+  const copyChosen = (document, type) => {
+    if (!navigator.userActivation.isActive) return false;
+    const { node, range } = marked;
+    const isTyped = !!node && node.isConnected && node.type !== "password";
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData });
+    event.isTrusted = true;
+    send(isTyped ? node : document.activeElement || document.body, event);
+    if (event.defaultPrevented) {
+      native.copy(clipboardData.getData("text/plain") || clipboardData.getData("text"));
+      return true;
+    }
+    const text = isTyped ? node.value.slice(...range) : selection.toString();
+    if (type === "cut" && isTyped) node.value = node.value.slice(0, range[0]) + node.value.slice(range[1]);
+    native.copy(text || null);
+    return true;
+  };
+  class ClipboardItem {
+    constructor(parts) { Object.defineProperty(this, TOKEN, { value: new Map(Object.entries(parts)) }); }
+    static supports(type) { return type === "text/plain"; }
+    get types() { return [...this[TOKEN].keys()]; }
+    async getType(type) {
+      if (!this[TOKEN].has(type)) throw new DOMException("There is no such type", "NotFoundError");
+      const part = await this[TOKEN].get(type);
+      return part instanceof Blob ? part : new Blob([part], { type });
+    }
+  }
   const navigator = {
     userAgent: agent, appVersion: agent.slice(8), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", platform: /\(X11; (.*?)\)/.exec(agent)[1],
     vendor: "", vendorSub: "", language: "en-US", languages: ["en-US", "en"], onLine: true, cookieEnabled: true, doNotTrack: "1", hardwareConcurrency: 4,
@@ -4905,8 +4958,20 @@
       get isActive() { return activation.at !== null && performance.now() - activation.at < 5000; },
     },
     storage: { estimate: () => Promise.resolve({ usage: 0, quota: 5242880 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }, vibrate: () => false,
-    clipboard: { writeText: () => Promise.reject(new DOMException("The clipboard is not available", "NotAllowedError")) },
-    permissions: { query: ({ name }) => Promise.resolve({ name, state: "denied", onchange: null, addEventListener() {}, removeEventListener() {} }) },
+    clipboard: Object.assign(new EventTarget(), {
+      async writeText(text) { giveText(String(text)); },
+      async write(items) {
+        for (const item of items) {
+          if (!item.types.includes("text/plain")) continue;
+          giveText(await (await item.getType("text/plain")).text());
+          return;
+        }
+        throw new DOMException("Only text can be copied", "NotAllowedError");
+      },
+      readText: () => refused("Reading the clipboard is not allowed"),
+      read: () => refused("Reading the clipboard is not allowed"),
+    }),
+    permissions: { query: ({ name }) => Promise.resolve({ name, state: name === "clipboard-write" ? "granted" : "denied", onchange: null, addEventListener() {}, removeEventListener() {} }) },
     globalPrivacyControl: true, deviceMemory: 4, connection: Object.assign(new EventTarget(), { effectiveType: "4g", type: "unknown", downlink: 10, rtt: 50, saveData: false }),
     getGamepads: () => [], getBattery: () => refused("The battery is not available"), requestMediaKeySystemAccess: () => refused("Protected media is not supported", "NotSupportedError"),
     geolocation: {
@@ -5186,7 +5251,7 @@
     HTMLModElement, HTMLMenuElement, HTMLDataListElement, HTMLMeterElement, HTMLTableCaptionElement, HTMLTableColElement, HTMLParamElement, HTMLFrameSetElement,
     HTMLOptionsCollection: NodeList, HTMLFormControlsCollection: NodeList, RadioNodeList: NodeList, StyleSheetList: NodeList, XMLDocument: Document, NodeIterator: TreeWalker,
     SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGPathElement, SVGGElement, SVGUseElement, SVGTextElement, ReadableStream, WritableStream, TransformStream,
-    TextDecoderStream, TextEncoderStream, FileReader, WebSocket, EventSource, CloseEvent, AnimationEvent, TransitionEvent, TouchEvent, DragEvent, ClipboardEvent,
+    TextDecoderStream, TextEncoderStream, FileReader, WebSocket, EventSource, CloseEvent, AnimationEvent, TransitionEvent, TouchEvent, DragEvent, ClipboardEvent, ClipboardItem,
     CompositionEvent, BeforeUnloadEvent, ToggleEvent, Notification, SecurityPolicyViolationEvent, DataTransfer, DOMPoint, DOMPointReadOnly, VisualViewport,
     AbortController, AbortSignal, CryptoKey, MediaError, MediaSource, NamedNodeMap, SourceBuffer, SourceBufferList, TimeRanges, SubtleCrypto, Worker, CSSRule, CSSStyleRule, Attr, Audio, Blob, BroadcastChannel, CSSStyleDeclaration, CSSStyleSheet: ConstructedSheet, CharacterData, Comment, CustomEvent,
     DOMException, DOMParser, DOMRect, DOMRectReadOnly, DOMTokenList, Document, HTMLDocument: Document, DocumentFragment, DocumentType, Element, ElementInternals, ErrorEvent, Event,
@@ -5418,6 +5483,7 @@
       });
       event.isTrusted = true;
       if (activating.has(type)) activation.at = performance.now();
+      marked.node = null;
       if (event instanceof MouseEvent && target instanceof Element) placeInside(event, target);
       if (type === "scroll" || type === "resize" || type === "load") viewChanged();
       return send(target === undefined ? global : target, event);

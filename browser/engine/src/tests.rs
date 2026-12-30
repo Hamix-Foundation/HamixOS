@@ -1951,3 +1951,40 @@ fn a_patched_layout_equals_a_new_one() {
         }
     }
 }
+
+const COPY_PAGE: &str = "<body><button id=modern>Copy</button><button id=old>Copy</button><button id=custom>Copy</button>\
+    <input id=typed value='прапор 🇺🇦 тут'><p id=late>Copy</p><script>\
+    const early = navigator.clipboard.writeText('stolen').then(() => 'allowed', (e) => e.name);\
+    modern.onclick = () => navigator.clipboard.writeText('modern text').then(() => { modern.title = 'done'; });\
+    old.onclick = () => { const t = document.createElement('textarea'); t.value = 'старий спосіб'; document.body.append(t);\
+      t.select(); old.title = String(document.execCommand('copy')); t.remove(); };\
+    custom.onclick = () => { document.addEventListener('copy', (e) => { e.clipboardData.setData('text/plain', 'own'); e.preventDefault(); }, { once: true });\
+      document.execCommand('copy'); };\
+    late.onclick = async () => { typed.focus(); typed.setSelectionRange(0, 6); late.title = await early; setTimeout(() => { late.title += ' ' + typed.selectionStart + ' ' + typed.selectionEnd; }, 1); };\
+    </script>";
+
+#[test]
+fn sites_copy_only_after_a_click() {
+    let mut tab = opened(COPY_PAGE);
+    settle(&mut tab);
+    let mut copied_by = |id: &str| {
+        tab.take_reports();
+        click(&mut tab, id);
+        settle(&mut tab);
+        let title = {
+            let page = tab.page().expect("page");
+            let node = page.document.by_id(id).expect("node");
+            page.document.attribute(node, "title").unwrap_or("").to_string()
+        };
+        let copied = tab.take_reports().into_iter().find_map(|r| match r {
+            Report::Copied(text) => Some(text),
+            _ => None,
+        });
+        (copied, title)
+    };
+    assert_eq!(copied_by("modern"), (Some("modern text".into()), "done".into()));
+    assert_eq!(copied_by("old"), (Some("старий спосіб".into()), "true".into()));
+    assert_eq!(copied_by("custom").0, Some("own".into()));
+    assert_eq!(copied_by("late"), (None, "NotAllowedError 0 6".into()));
+    assert_eq!(copied(&mut tab, false), Some("прапор".into()));
+}

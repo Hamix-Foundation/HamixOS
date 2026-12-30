@@ -29,6 +29,7 @@ const FIRST_PAUSE: Duration = Duration::from_millis(12);
 const SLOWEST: Duration = Duration::from_millis(250);
 pub const FRAME: Duration = Duration::from_micros(16_667);
 const LOADING_PAUSE: Duration = Duration::from_millis(120);
+const MAX_COPIED: usize = 16 << 20;
 const USED_TIME: Duration = Duration::from_secs(5);
 const MAX_REFRESH: f32 = 3600.0;
 const MAX_TEXT: usize = 1 << 20;
@@ -388,6 +389,11 @@ impl Tab {
                     self.focus(node, usize::MAX >> 1);
                 }
             }
+            Effect::Mark(node, ends) => self.mark_units(node, ends),
+            Effect::Copy(_) if !self.is_used() => {}
+            Effect::Copy(None) => self.copy(false),
+            Effect::Copy(Some(text)) if text.len() <= MAX_COPIED => self.reports.push(Report::Copied(text)),
+            Effect::Copy(Some(_)) => {}
             Effect::Submit(form, button) => self.send_form(form, button),
             Effect::Go(window, url) => {
                 let is_child = self.home.kin.borrow().parent(window) == Some(self.home.window);
@@ -404,6 +410,22 @@ impl Tab {
             }
             Effect::OpenTab(_) => {}
             Effect::Log(text) => self.reports.push(Report::Log(text)),
+        }
+    }
+
+    fn mark_units(&mut self, node: NodeId, (start, end): (usize, usize)) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let Some(focus) = page.focus.as_mut().filter(|f| f.node == node) else {
+            return;
+        };
+        let value = controls::value(&page.document, node);
+        let (anchor, caret) = (edit::letters_before(&value, start), edit::letters_before(&value, end));
+        if (focus.anchor, focus.caret) != (anchor, caret) {
+            (focus.anchor, focus.caret) = (anchor, caret);
+            page.selection = None;
+            self.need(Work::Paint, Instant::now());
         }
     }
 

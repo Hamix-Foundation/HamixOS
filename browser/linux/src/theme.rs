@@ -18,6 +18,7 @@ pub struct Theme {
     pub accent_text: Color,
     pub selection: Color,
     pub danger: Color,
+    pub veil: Color,
 }
 
 pub const ACCENTS: [(&str, u32); 5] = [
@@ -54,6 +55,7 @@ const DARK: Theme = Theme {
     accent_text: Color(0xff1e_1e1c),
     selection: glass(SELECTION_ALPHA, ACCENTS[0].1),
     danger: Color(0xffc4_4a40),
+    veil: glass(0x80, 0),
 };
 
 const LIGHT: Theme = Theme {
@@ -73,6 +75,7 @@ const LIGHT: Theme = Theme {
     accent_text: Color(0xffff_ffff),
     selection: glass(SELECTION_ALPHA, ACCENTS[0].1),
     danger: Color(0xffb0_3a32),
+    veil: glass(0x50, 0),
 };
 
 impl Theme {

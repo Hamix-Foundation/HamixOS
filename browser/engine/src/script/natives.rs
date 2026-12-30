@@ -1050,6 +1050,32 @@ const NATIVES: &[Method] = &[
         let node = vm.arg(&call, 0);
         push(page, Effect::Focus(node_of(vm, &node)))
     }),
+    ("mark", 3, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let (start, end) = (vm.integer_arg(page, &call, 1)?, vm.integer_arg(page, &call, 2)?);
+        push(page, Effect::Mark(node, (start as usize, end as usize)))
+    }),
+    ("marked", 1, |vm, page, call| {
+        let node = node_arg(vm, &call, 0)?;
+        let Some(focus) = page.focus.filter(|f| f.node == node) else {
+            return Ok(Value::Null);
+        };
+        let value = controls::value(&page.document, node);
+        let place = |index: usize| {
+            let units: usize = value.chars().take(index).map(char::len_utf16).sum();
+            Value::from(units as f64)
+        };
+        let ends = [focus.anchor.min(focus.caret), focus.anchor.max(focus.caret)];
+        Ok(vm.array(ends.map(place).to_vec()).into())
+    }),
+    ("copy", 1, |vm, page, call| {
+        let given = vm.arg(&call, 0);
+        let text = match given.is_nullish() {
+            true => None,
+            false => Some(vm.to_text(page, &given)?.to_string()),
+        };
+        push(page, Effect::Copy(text))
+    }),
     ("submit", 2, |vm, page, call| {
         let (form, button) = (node_arg(vm, &call, 0)?, vm.arg(&call, 1));
         push(page, Effect::Submit(form, node_of(vm, &button)))

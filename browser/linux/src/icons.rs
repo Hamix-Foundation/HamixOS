@@ -24,6 +24,14 @@ pub enum Icon {
     File,
     Page,
     Clock,
+    Globe,
+    Home,
+    Desktop,
+    Download,
+    Music,
+    Picture,
+    Film,
+    Disk,
 }
 
 pub const GRID: f32 = 16.0;
@@ -138,6 +146,48 @@ fn outline(icon: Icon, transform: Transform) -> Path {
         Icon::Clock => {
             p.circle(8.0, 8.0, 5.6);
             lines(p, &[(8.0, 4.8), (8.0, 8.0), (10.4, 9.4)], false);
+        }
+        Icon::Globe => {
+            p.circle(8.0, 8.0, 6.0);
+            lines(p, &[(2.0, 8.0), (14.0, 8.0)], false);
+            for side in [2.6, -2.6] {
+                p.move_to(8.0, 2.0);
+                p.cubic_to(8.0 + side * 1.3, 5.0, 8.0 + side * 1.3, 11.0, 8.0, 14.0);
+            }
+        }
+        Icon::Home => {
+            lines(p, &[(2.4, 8.2), (8.0, 3.0), (13.6, 8.2)], false);
+            lines(p, &[(4.0, 7.2), (4.0, 13.0), (12.0, 13.0), (12.0, 7.2)], false);
+        }
+        Icon::Desktop => {
+            lines(p, &[(2.4, 3.6), (13.6, 3.6), (13.6, 10.6), (2.4, 10.6)], true);
+            lines(p, &[(5.4, 13.2), (10.6, 13.2)], false);
+        }
+        Icon::Download => {
+            lines(p, &[(8.0, 2.8), (8.0, 10.0)], false);
+            lines(p, &[(4.8, 7.0), (8.0, 10.2), (11.2, 7.0)], false);
+            lines(p, &[(3.2, 13.2), (12.8, 13.2)], false);
+        }
+        Icon::Music => {
+            p.circle(5.0, 12.0, 1.8);
+            p.circle(11.4, 10.8, 1.8);
+            lines(p, &[(6.8, 12.0), (6.8, 4.0), (13.2, 2.8), (13.2, 10.8)], false);
+        }
+        Icon::Picture => {
+            lines(p, &[(2.4, 3.4), (13.6, 3.4), (13.6, 12.6), (2.4, 12.6)], true);
+            lines(
+                p,
+                &[(2.8, 11.4), (6.4, 7.6), (9.0, 10.2), (10.6, 8.6), (13.2, 11.2)],
+                false,
+            );
+        }
+        Icon::Film => {
+            lines(p, &[(2.4, 3.6), (13.6, 3.6), (13.6, 12.4), (2.4, 12.4)], true);
+            lines(p, &[(6.6, 6.0), (10.2, 8.0), (6.6, 10.0)], true);
+        }
+        Icon::Disk => {
+            lines(p, &[(2.4, 5.0), (13.6, 5.0), (13.6, 11.6), (2.4, 11.6)], true);
+            lines(p, &[(10.4, 8.4), (11.4, 8.4)], false);
         }
     }
     path

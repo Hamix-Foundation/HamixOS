@@ -12,7 +12,7 @@ use nook_browser_core::{Canvas, Life, Pick, SEARCH, START, Save, Tab, resolve, s
 
 use crate::Event;
 use crate::brush::{Brush, TEXT_SIZE};
-use crate::card::{self, Card};
+use crate::card::{self, Answer, Card, Subject};
 use crate::chrome::{self, Label, Look, PLAIN_ZOOM, Part, SCROLL_WIDTH, Suggestion, Trust};
 use crate::commands::{self, Switch, Task};
 use crate::display::{Display, Input, Scroll, Shape, Stance};
@@ -603,9 +603,20 @@ impl Window {
         finder.part_at(self.pointer, self.size.0, self.top() as u32)
     }
 
+    fn over_dialog(&mut self) {
+        let changed = match &mut self.dialog {
+            Some(dialog) => dialog.picker.moved(self.pointer, self.size),
+            None => self.card.as_mut().is_some_and(|c| c.moved(self.pointer, self.size)),
+        };
+        if changed {
+            self.turned();
+        }
+    }
+
     fn moved(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
         if self.dialog.is_some() || self.card.is_some() {
+            self.over_dialog();
             return self.display.set_cursor(Shape::Arrow);
         }
         if let Some(menu) = &mut self.menu {
@@ -682,6 +693,9 @@ impl Window {
     }
 
     fn released(&mut self, code: u32) -> io::Result<()> {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.picker.released();
+        }
         match std::mem::replace(&mut self.drag, Drag::Nothing) {
             Drag::Page => self.point(Pointer::Release, code == MIDDLE),
             Drag::Address if !self.field.selected().is_empty() => {
@@ -705,8 +719,15 @@ impl Window {
             }
             return Ok(());
         }
-        if self.card.take().is_some() {
-            self.turned();
+        if let Some(card) = &self.card {
+            let answer = card.click(self.pointer, self.size);
+            if answer != Answer::Stay {
+                self.card = None;
+                self.turned();
+            }
+            if let Answer::Open(address) = answer {
+                self.new_tab(address, true)?;
+            }
             return Ok(());
         }
         if let Some(menu) = &mut self.menu {
@@ -997,8 +1018,8 @@ impl Window {
                     self.say(&format!("The file cannot be opened: {e}"));
                 }
             }
-            Task::ShowKeys => self.card = Some(Card::Keys),
-            Task::ShowAbout => self.card = Some(Card::About),
+            Task::ShowKeys => self.card = Some(Card::new(Subject::Keys)),
+            Task::ShowAbout => self.card = Some(Card::new(Subject::About)),
             Task::Quit => self.closing = true,
         }
         Ok(())
@@ -1597,7 +1618,7 @@ impl Window {
         if let Some((text, _)) = &self.notice {
             card::draw_notice(brush, theme, text, size);
         }
-        if let Some(card) = self.card {
+        if let Some(card) = &self.card {
             card.draw(brush, theme, size);
         }
         if let Some(dialog) = &self.dialog {
