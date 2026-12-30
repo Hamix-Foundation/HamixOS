@@ -45,7 +45,8 @@ impl Layouter<'_> {
         let style = &frame.style;
         let flat = |s: Size| matches!(s, Size::Auto) || matches!(s, Size::Fixed(e) if e.px == 0.0);
         let space = insets(style, PROBE);
-        if space.along() > 0.0 || !flat(style.height) || !flat(style.min_height) {
+        let is_shaped = style.aspect_ratio.is_some() && style.height == Size::Auto;
+        if space.along() > 0.0 || is_shaped || !flat(style.height) || !flat(style.min_height) {
             return false;
         }
         if frame.holds_inline {

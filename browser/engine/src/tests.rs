@@ -1782,3 +1782,13 @@ fn a_bottom_sticky_box_rises_into_view() {
     assert_eq!(found(500, bottom), Some(low));
     assert_ne!(found(0, 1.0), Some(low));
 }
+
+#[test]
+fn an_empty_box_with_a_ratio_takes_its_room() {
+    let shown = page(
+        "<body style='margin:0'><div id=all style='width:100px'><div style='aspect-ratio:1/1'></div>\
+         <div id=after style='height:20px'></div></div>",
+    );
+    assert_eq!(by_id(&shown, "after").y, 100.0);
+    assert_eq!(by_id(&shown, "all").height, 120.0);
+}
