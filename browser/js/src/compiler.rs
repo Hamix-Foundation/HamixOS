@@ -572,7 +572,10 @@ impl<'a> Compiler<'a> {
     }
 
     fn hoist(&mut self, body: &'a [Statement]) -> Result<()> {
-        for statement in body {
+        for mut statement in body {
+            while let Statement::Labeled(_, inner) = statement {
+                statement = inner;
+            }
             if let Statement::Function(function) = statement {
                 self.function(function)?;
                 self.write(&function.name, true);

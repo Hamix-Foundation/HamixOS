@@ -984,7 +984,9 @@ fn a_function_in_a_block_may_share_a_name_with_an_outer_binding() {
                (function () { { function l() { return 2 } out.push(l()) } let l = 3; out.push(l) })();
                (function () { const [l] = [4]; if (l) { function l() {} } out.push(l) })();
                (function () { { function f() { return 5 } } out.push(f()) })();
+               (function () { label: function h() { return 6 } out.push(h()) })();
+               (function (x) { { function x() {} } out.push(x) })(7);
                out.join()"#),
-        "function,1,2,3,4,5"
+        "function,1,2,3,4,5,6,7"
     );
 }

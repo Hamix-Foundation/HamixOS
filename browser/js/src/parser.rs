@@ -288,7 +288,7 @@ impl<'a> Parser<'a> {
         let mut is_taken = false;
         loop {
             let known = self.scopes[at].bindings.find(name);
-            is_taken |= known.is_some_and(|b| is_lexical(b.kind));
+            is_taken |= known.is_some_and(|b| is_lexical(b.kind) || b.kind == BindingKind::Param);
             if self.scopes[at].is_function {
                 break;
             }
