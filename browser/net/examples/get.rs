@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -13,10 +12,10 @@ fn main() -> ExitCode {
         eprintln!("usage: get <roots.pem> <url>...");
         return ExitCode::FAILURE;
     };
-    let (Ok(pem), Ok(entropy)) = (std::fs::read_to_string(roots), File::open("/dev/urandom")) else {
+    let Ok(pem) = std::fs::read_to_string(roots) else {
         return ExitCode::FAILURE;
     };
-    let fetcher = Fetcher::new(TrustStore::from_pem(&pem), Box::new(entropy));
+    let fetcher = Fetcher::new(TrustStore::from_pem(&pem));
     for url in urls {
         let started = Instant::now();
         let request = Request::get(0, Destination::Document, url.clone(), None);

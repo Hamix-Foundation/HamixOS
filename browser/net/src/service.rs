@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +28,6 @@ struct Idle {
 
 pub struct Fetcher {
     trust: TrustStore,
-    entropy: Mutex<Box<dyn Read + Send>>,
     jars: Mutex<HashMap<String, Jar>>,
     cache: Mutex<Cache>,
     permits: Mutex<Permits>,
@@ -120,10 +118,9 @@ struct Hop<'a> {
 }
 
 impl Fetcher {
-    pub fn new(trust: TrustStore, entropy: Box<dyn Read + Send>) -> Self {
+    pub fn new(trust: TrustStore) -> Self {
         Self {
             trust,
-            entropy: Mutex::new(entropy),
             jars: Mutex::default(),
             cache: Mutex::default(),
             permits: Mutex::default(),
@@ -434,18 +431,10 @@ impl Fetcher {
         }
         let addresses = self.names.resolve(url, public_only)?;
         let reaches_private = addresses.iter().any(|a| is_private(a.ip()));
-        let mut stream = Stream::connect(url, &addresses, &self.trust, self.random()?, now())?;
+        let mut stream = Stream::connect(url, &addresses, &self.trust, now())?;
         let answer = exchange(&mut stream, bytes, without_body).map_err(|broken| broken.problem)?;
         self.keep(origin, stream, reaches_private, answer.reusable);
         Ok(answer)
-    }
-
-    fn random(&self) -> Result<[u8; 96], Problem> {
-        let mut bytes = [0u8; 96];
-        locked(&self.entropy)
-            .read_exact(&mut bytes)
-            .map_err(|e| (Failure::Unreachable, e.to_string()))?;
-        Ok(bytes)
     }
 
     fn take_idle(&self, origin: &Origin, public_only: bool) -> Option<(Stream, bool)> {
@@ -482,7 +471,7 @@ mod tests {
     use super::*;
 
     fn sent(headers: &[(&str, &str)]) -> String {
-        let fetcher = Fetcher::new(TrustStore::from_pem(""), Box::new(std::io::empty()));
+        let fetcher = Fetcher::new(TrustStore::from_pem(""));
         let request = Request {
             id: 1,
             destination: Destination::Data,

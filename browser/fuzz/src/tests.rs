@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use hxdraw::{ImageMut, Rect};
 use hxweb::{Medium, Page, Tab};
 use hxweb_scene::{Offsets, Painter, Picture, Scene, Sketches, Typefaces, View};
-use hxweb_tls::{Certificate, TrustStore};
+use hxweb_tls::Certificate;
+use hxweb_tls::own::TrustStore;
 use hxweb_wire::{Command, Reply, Report, Request, Response, Url};
 
 use crate::survive;

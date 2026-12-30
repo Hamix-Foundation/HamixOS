@@ -47,7 +47,7 @@ fn run(url: &str, roots: &str, out: &str, size: (u32, u32), scroll: i32, probe: 
     )?;
     let faces: &'static Typefaces<'static> = Box::leak(Box::new(faces));
     let pem = std::fs::read_to_string(roots).ok()?;
-    let fetcher = Fetcher::new(TrustStore::from_pem(&pem), Box::new(File::open("/dev/urandom").ok()?));
+    let fetcher = Fetcher::new(TrustStore::from_pem(&pem));
     let fetcher = &fetcher;
     let (address, file) = match url.starts_with('/') {
         true => ("https://example.com/", Some(std::fs::read(url).ok()?)),

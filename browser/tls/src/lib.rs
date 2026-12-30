@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+#[cfg(target_os = "linux")]
+extern crate std;
 
 mod aes;
 mod chacha;
@@ -10,6 +12,8 @@ mod client;
 mod curve;
 mod der;
 mod digest;
+#[cfg(target_os = "linux")]
+mod library;
 mod montgomery;
 mod record;
 mod rsa;
@@ -18,10 +22,23 @@ mod trust;
 mod x509;
 
 pub use aes::{AesCtr, AesGcm};
-pub use client::{Config, Session, Transport};
 pub use digest::{Digest, Hash};
-pub use trust::{TrustStore, decode_pem};
+#[cfg(target_os = "linux")]
+pub use library::{Config, Session, TrustStore};
+#[cfg(not(target_os = "linux"))]
+pub use own::{Config, Session, TrustStore};
+pub use trust::decode_pem;
 pub use x509::Certificate;
+
+pub mod own {
+    pub use crate::client::{Config, Session};
+    pub use crate::trust::{Entropy, TrustStore};
+}
+
+pub trait Transport {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError>;
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError>;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsError {
@@ -52,7 +69,7 @@ impl core::fmt::Display for TlsError {
             Self::BadRecord => "a record failed authentication",
             Self::TooLarge => "a message is too large",
             Self::Alert(code) => return write!(f, "the server refused the connection (alert {code})"),
-            Self::NoCommonParameters => "the server does not support TLS 1.3 with X25519",
+            Self::NoCommonParameters => "the server and the browser know no common secure parameters",
             Self::BadCertificate => "the certificate is not valid for a web site",
             Self::UnknownIssuer => "the certificate comes from an unknown issuer",
             Self::Expired => "the certificate has expired or is not valid yet",

@@ -1,10 +1,11 @@
 use alloc::vec::Vec;
 
+use crate::TlsError;
 use crate::aes::{AesGcm, substitute_word};
 use crate::chacha::ChaChaPoly;
 use crate::digest::Hash;
+use crate::own::TrustStore;
 use crate::trust::decode_pem;
-use crate::{TlsError, TrustStore};
 
 fn hex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();

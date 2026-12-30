@@ -1,12 +1,10 @@
 use alloc::vec::Vec;
 
-use crate::TlsError;
-use crate::client::{
-    CERTIFICATE, Config, FINISHED, Handshake, NEW_SESSION_TICKET, Parser, SIGNATURES, Transport, Wire, nested,
-};
+use crate::client::{CERTIFICATE, Config, FINISHED, Handshake, NEW_SESSION_TICKET, Parser, SIGNATURES, Wire, nested};
 use crate::digest::Hash;
 use crate::record::{CHANGE_CIPHER_SPEC, HANDSHAKE, Protection, Suite};
 use crate::share::{Group, Secret};
+use crate::{TlsError, Transport};
 
 const SERVER_KEY_EXCHANGE: u8 = 12;
 const CERTIFICATE_REQUEST: u8 = 13;

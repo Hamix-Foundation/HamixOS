@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io;
 use std::process::{ChildStdin, Command as Program, ExitCode, Stdio};
 use std::sync::Arc;
@@ -160,11 +159,10 @@ fn start_compiler() {
 }
 
 fn fetch() -> io::Result<()> {
-    let random = File::open("/dev/urandom")?;
     hxweb_sandbox::limit_memory(FETCH_MEMORY)?;
     hxweb_sandbox::hide_files(Files::System)?;
     hxweb_sandbox::confine(Calls::Network)?;
-    let fetcher = Fetcher::new(TrustStore::from_pem(ROOTS), Box::new(random));
+    let fetcher = Fetcher::new(TrustStore::from_pem(ROOTS));
     hxweb_net::serve(fetcher, io::stdin().lock(), io::stdout(), read_frame, write_frame)
 }
 

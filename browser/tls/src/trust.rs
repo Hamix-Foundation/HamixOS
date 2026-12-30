@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::TlsError;
@@ -37,16 +38,28 @@ pub fn decode_pem(text: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+pub type Entropy = Box<dyn Fn() -> Option<[u8; 96]> + Send + Sync>;
+
 #[derive(Default)]
 pub struct TrustStore {
     roots: Vec<Vec<u8>>,
+    entropy: Option<Entropy>,
 }
 
 impl TrustStore {
     pub fn from_pem(text: &str) -> Self {
         let mut roots = decode_pem(text);
         roots.retain(|der| Certificate::parse(der).is_ok());
-        Self { roots }
+        Self { roots, entropy: None }
+    }
+
+    pub fn with_entropy(mut self, entropy: Entropy) -> Self {
+        self.entropy = Some(entropy);
+        self
+    }
+
+    pub fn draw(&self) -> Option<[u8; 96]> {
+        self.entropy.as_ref()?()
     }
 
     pub fn len(&self) -> usize {

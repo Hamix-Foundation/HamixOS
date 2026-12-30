@@ -1,6 +1,5 @@
 use alloc::vec::Vec;
 
-use crate::TlsError;
 use crate::classic::{self, Agreed, CLASSIC_SUITES};
 use crate::digest::{Digest, Hash};
 use crate::record::{
@@ -9,6 +8,7 @@ use crate::record::{
 use crate::share::{Group, Secret};
 use crate::trust::TrustStore;
 use crate::x509::Scheme;
+use crate::{TlsError, Transport};
 
 const HELLO_REQUEST: u8 = 0;
 const CLIENT_HELLO: u8 = 1;
@@ -55,16 +55,10 @@ const RETRY_RANDOM: [u8; 32] = [
     0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ];
 
-pub trait Transport {
-    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError>;
-    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TlsError>;
-}
-
 pub struct Config<'a> {
     pub trust: &'a TrustStore,
     pub host: &'a str,
     pub now: u64,
-    pub entropy: [u8; 96],
 }
 
 pub struct Wire<T> {
@@ -373,7 +367,8 @@ impl<T: Transport> Session<T> {
             write: None,
             out: Vec::new(),
         };
-        let (random, rest) = config.entropy.split_at(32);
+        let entropy = config.trust.draw().ok_or(TlsError::Transport)?;
+        let (random, rest) = entropy.split_at(32);
         let (session, secret) = rest.split_at(32);
         let secret = Secret::new(core::array::from_fn(|i| secret[i]));
         let mut asked = Hello {

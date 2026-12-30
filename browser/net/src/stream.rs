@@ -52,7 +52,6 @@ impl Stream {
         url: &Url,
         addresses: &[SocketAddr],
         trust: &hxweb_tls::TrustStore,
-        entropy: [u8; 96],
         now: u64,
     ) -> Result<Self, Problem> {
         let socket = reach(addresses).map_err(|e| unreachable(&e))?;
@@ -66,7 +65,6 @@ impl Stream {
             trust,
             host: &url.host,
             now,
-            entropy,
         };
         Session::connect(Socket(socket), &config)
             .map(|session| Self::Secure(Box::new(session)))
