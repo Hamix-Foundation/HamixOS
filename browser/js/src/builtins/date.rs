@@ -343,9 +343,15 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
                 Ok(iso(time).into())
             }
         }),
-        ("toJSON", 1, |vm, _, call| {
-            let time = time_of(vm, &call)?;
-            Ok(if time.is_nan() { Value::Null } else { iso(time).into() })
+        ("toJSON", 1, |vm, host, call| {
+            let object = Value::Object(vm.to_object(&call.this)?);
+            if let Value::Number(time) = vm.to_primitive(host, &object, "number")?
+                && !time.is_finite()
+            {
+                return Ok(Value::Null);
+            }
+            let to_iso = vm.get_named(host, &object, "toISOString")?;
+            vm.call(host, &to_iso, object, &[])
         }),
         ("toString", 0, |vm, _, call| {
             shown(vm, &call, |t| format!("{} {}", date_text(t), time_text(t)))

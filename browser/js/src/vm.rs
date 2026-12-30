@@ -181,6 +181,8 @@ pub struct Protos {
     pub walker: Option<Obj>,
     pub buffer: Option<Obj>,
     pub typed: Vec<Obj>,
+    pub regex_exec: Option<Obj>,
+    pub array_class: Option<Obj>,
 }
 
 #[derive(Clone, Copy)]
@@ -526,7 +528,11 @@ impl<H: Host> Vm<H> {
         }
         match &object.kind {
             Kind::Array if key == self.known.length => {
-                let flags = if object.frozen { 0 } else { WRITABLE };
+                let flags = if object.frozen || object.fixed_length {
+                    0
+                } else {
+                    WRITABLE
+                };
                 return Some((self.heap.length(obj).into(), flags));
             }
             Kind::Boxed(Value::String(text)) if key == self.known.length => return Some((text.len().into(), 0)),
@@ -774,7 +780,7 @@ impl<H: Host> Vm<H> {
         if length < 0.0 || length.fract() != 0.0 || length > f64::from(u32::MAX) {
             return self.range_error("Invalid array length");
         }
-        if self.heap.get(obj).frozen {
+        if self.heap.get(obj).frozen || self.heap.get(obj).fixed_length {
             return Ok(());
         }
         self.heap.shorten(obj, length as u32);
@@ -974,6 +980,12 @@ impl<H: Host> Vm<H> {
     pub fn sparse_list(&mut self, host: &mut H, value: &Value) -> Outcome<Vec<Value>> {
         if let Value::Object(o) = value
             && matches!(self.heap.get(*o).kind, Kind::Array)
+            && !self
+                .heap
+                .get(*o)
+                .elements
+                .iter()
+                .any(|v| matches!(v, Value::Accessor(_)))
         {
             let all = self.heap.get(*o).elements.clone();
             all.iter().for_each(|v| self.heap.hold(v));
@@ -1951,6 +1963,8 @@ impl<H: Host> Vm<H> {
             p.async_generator,
             p.walker,
             p.buffer,
+            p.regex_exec,
+            p.array_class,
         ];
         roots.extend(protos.into_iter().flatten().chain(p.typed.iter().copied()));
         self.heap.collect(|out| out.append(&mut roots));
@@ -3525,9 +3539,12 @@ impl<H: Host> Vm<H> {
                     save!();
                     let iterator = self.stack[at].clone();
                     let mut next = std::mem::take(&mut self.stack[at + 1]);
-                    let step = self.step(host, &iterator, &mut next)?;
+                    let step = self.step(host, &iterator, &mut next);
+                    if step.is_err() {
+                        self.stack[at] = Value::Undefined;
+                    }
                     self.stack[at + 1] = next;
-                    match step {
+                    match step? {
                         Some(value) => self.stack.push(value),
                         None => {
                             self.stack[at] = Value::Undefined;
@@ -3573,6 +3590,13 @@ impl<H: Host> Vm<H> {
                     }
                     let rest = self.array(rest);
                     self.stack.push(rest.into());
+                }
+                Op::IterAbort(slot) => {
+                    save!();
+                    let at = base + slot as usize;
+                    let iterator = std::mem::take(&mut self.stack[at]);
+                    let next = std::mem::take(&mut self.stack[at + 1]);
+                    drop(self.close(host, &iterator, &next));
                 }
                 Op::IterClose(slot) => {
                     save!();

@@ -1,4 +1,5 @@
 (function () {
+  "use strict";
   const hide = globalThis["\0hide"];
   const iterators = globalThis["\0iterator"];
   const typed = globalThis["\0typed"];
@@ -139,6 +140,9 @@
       return flatten(this.map(f, self), 1, []);
     },
     sort(compare) {
+      if (compare !== undefined) check(compare);
+      if (this == null) throw new TypeError("Array method called on null or undefined");
+      if (this.length < 2) return this;
       const result = sorted(Array.prototype.slice.call(this), compare);
       for (let i = 0; i < result.length; i++) this[i] = result[i];
       return this;
@@ -165,21 +169,36 @@
       return this.map((v) => (v == null ? "" : v.toLocaleString())).join(",");
     },
   });
+  const defineProperty = Object.defineProperty;
+  const put = (target, key, value) => defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  const made = (self) => typeof self === "function" && self !== Array;
   hide(Array, {
     of(...items) {
-      return items;
+      if (!made(this)) return items;
+      const out = new this(items.length);
+      for (let i = 0; i < items.length; i++) put(out, i, items[i]);
+      out.length = items.length;
+      return out;
     },
     from(source, map, self) {
-      let list = [];
+      if (map !== undefined) check(map);
       if (source == null) throw new TypeError("Array.from requires an array-like object");
-      if (source[Symbol.iterator] != null) {
-        for (const item of source) list.push(item);
-      } else {
-        const n = Math.min(Math.max(Math.trunc(source.length) || 0, 0), 4194304);
-        for (let i = 0; i < n; i++) list.push(source[i]);
-      }
-      if (map !== undefined) list = list.map((v, i) => map.call(self, v, i));
-      return list;
+      const own = made(this);
+      const iterable = source[Symbol.iterator] != null;
+      let count = 0;
+      let length = 0;
+      if (!iterable) length = Math.min(Math.max(Math.trunc(source.length) || 0, 0), 4194304);
+      const out = !own ? [] : iterable ? new this() : new this(length);
+      const add = (item) => {
+        const value = map === undefined ? item : map.call(self, item, count);
+        if (own) put(out, count, value);
+        else out.push(value);
+        count++;
+      };
+      if (iterable) for (const item of source) add(item);
+      else for (let i = 0; i < length; i++) add(source[i]);
+      if (own) out.length = count;
+      return out;
     },
   });
   const plain = Array.prototype;
@@ -332,6 +351,7 @@
   });
   hide(Reflect, {
     apply(f, self, list) {
+      if (Object(list) !== list) throw new TypeError("The argument list is not an object");
       return Function.prototype.apply.call(f, self, list);
     },
     getPrototypeOf: Object.getPrototypeOf,
@@ -362,64 +382,139 @@
   };
   hide(Map.prototype, eachIn);
   hide(Set.prototype, eachIn);
+  const setLike = (other) => {
+    if (Object(other) !== other) throw new TypeError("The argument is not set-like");
+    const size = +other.size;
+    if (size !== size) throw new TypeError("The size of a set-like object is not a number");
+    if (size < 0) throw new RangeError("The size of a set-like object is negative");
+    check(other.has);
+    check(other.keys);
+    return other;
+  };
+  const keysOf = (other) => {
+    const walk = setLike(other).keys();
+    return { [Symbol.iterator]: () => walk };
+  };
   hide(Set.prototype, {
     union(other) {
-      return new Set([...this, ...other.keys()]);
+      const out = new Set(this);
+      for (const v of keysOf(other)) out.add(v);
+      return out;
     },
     intersection(other) {
+      setLike(other);
       return new Set([...this].filter((v) => other.has(v)));
     },
     difference(other) {
+      setLike(other);
       return new Set([...this].filter((v) => !other.has(v)));
     },
     isSubsetOf(other) {
+      setLike(other);
       return [...this].every((v) => other.has(v));
     },
     isSupersetOf(other) {
-      return [...other.keys()].every((v) => this.has(v));
+      for (const v of keysOf(other)) if (!this.has(v)) return false;
+      return true;
     },
     isDisjointFrom(other) {
+      setLike(other);
       return ![...this].some((v) => other.has(v));
     },
   });
+  const close = (walk) => {
+    if (Object(walk) === walk && typeof walk.return === "function") walk.return();
+  };
+  const walker = (walk, valid) => {
+    if (Object(walk) !== walk) throw new TypeError("Iterator helpers need an object");
+    try {
+      valid();
+    } catch (error) {
+      close(walk);
+      throw error;
+    }
+    const next = walk.next;
+    const source = {
+      next: () => next.call(walk),
+      return: () => (close(walk), { done: true }),
+      [Symbol.iterator]: () => source,
+    };
+    return source;
+  };
+  const counted = (n) => () => {
+    const size = +n;
+    if (size !== size || size < 0) throw new RangeError("Iterator helper count must be a non-negative number");
+  };
+  function* mapped(source, f) {
+    let i = 0;
+    for (const v of source) yield f(v, i++);
+  }
+  function* filtered(source, f) {
+    let i = 0;
+    for (const v of source) if (f(v, i++)) yield v;
+  }
+  function* taken(source, n) {
+    if (n <= 0) return void source.return();
+    for (const v of source) {
+      yield v;
+      if (--n <= 0) return;
+    }
+  }
+  function* dropped(source, n) {
+    for (const v of source) if (n-- <= 0) yield v;
+  }
+  function* flattened(source, f) {
+    let i = 0;
+    for (const v of source) yield* f(v, i++);
+  }
   hide(iterators, {
-    map: function* (f) {
-      let i = 0;
-      for (const v of this) yield f(v, i++);
+    map(f) {
+      return mapped(walker(this, () => check(f)), f);
     },
-    filter: function* (f) {
-      let i = 0;
-      for (const v of this) if (f(v, i++)) yield v;
+    filter(f) {
+      return filtered(walker(this, () => check(f)), f);
     },
-    take: function* (n) {
-      if (n <= 0) return;
-      for (const v of this) {
-        yield v;
-        if (--n <= 0) return;
-      }
+    flatMap(f) {
+      return flattened(walker(this, () => check(f)), f);
     },
-    drop: function* (n) {
-      for (const v of this) if (n-- <= 0) yield v;
+    take(n) {
+      return taken(walker(this, counted(n)), Math.trunc(+n));
+    },
+    drop(n) {
+      return dropped(walker(this, counted(n)), Math.trunc(+n));
     },
     toArray() {
-      return [...this];
+      return [...walker(this, () => {})];
     },
     forEach(f) {
-      for (const v of this) f(v);
+      let i = 0;
+      for (const v of walker(this, () => check(f))) f(v, i++);
     },
     some(f) {
-      for (const v of this) if (f(v)) return true;
+      let i = 0;
+      for (const v of walker(this, () => check(f))) if (f(v, i++)) return true;
       return false;
     },
     every(f) {
-      for (const v of this) if (!f(v)) return false;
+      let i = 0;
+      for (const v of walker(this, () => check(f))) if (!f(v, i++)) return false;
       return true;
     },
     find(f) {
-      for (const v of this) if (f(v)) return v;
+      let i = 0;
+      for (const v of walker(this, () => check(f))) if (f(v, i++)) return v;
     },
     reduce(f, ...rest) {
-      return [...this].reduce(f, ...rest);
+      let i = 0;
+      let has = rest.length > 0;
+      let total = rest[0];
+      for (const v of walker(this, () => check(f))) {
+        total = has ? f(total, v, i) : v;
+        has = true;
+        i++;
+      }
+      if (!has) throw new TypeError("Reduce of empty iterator with no initial value");
+      return total;
     },
   });
   hide(globalThis, {
@@ -882,7 +977,9 @@
     }
   };
   named(["match", "matchAll", "replace", "search", "split", "dispose", "asyncDispose"]);
-  function Iterator() {}
+  function Iterator() {
+    if (new.target === undefined || new.target === Iterator) throw new TypeError("Iterator is not a constructor");
+  }
   Iterator.prototype = iterators;
   hide(Iterator, {
     from(source) {
@@ -897,10 +994,6 @@
   hide(iterators, {
     constructor: Iterator,
     [Symbol.toStringTag]: "Iterator",
-    flatMap: function* (f) {
-      let i = 0;
-      for (const v of this) yield* f(v, i++);
-    },
   });
   class DisposableStack {
     #tasks = [];
@@ -927,7 +1020,9 @@
   hide(globalThis, { Iterator, DisposableStack });
   hide(Error, {
     isError(value) {
-      return Object(value) === value && Object.prototype.toString.call(value) === "[object Error]" || value instanceof Error;
+      if (Object(value) !== value) return false;
+      const kind = Object.prototype.toString.call(value);
+      return kind === "[object Error]" || kind === "[object DOMException]";
     },
   });
   hide(Proxy, {
@@ -958,7 +1053,12 @@
   });
   hide(Set.prototype, {
     symmetricDifference(other) {
-      return this.difference(other).union(new Set([...other.keys()].filter((v) => !this.has(v))));
+      const out = new Set(this);
+      for (const v of keysOf(other)) {
+        if (this.has(v)) out.delete(v);
+        else out.add(v);
+      }
+      return out;
     },
   });
   hide(Map.prototype, {
@@ -979,7 +1079,8 @@
       return !lonely.test(this);
     },
     toWellFormed() {
-      return this.replace(new RegExp(lonely, "g"), "\ufffd");
+      if (this == null) throw new TypeError("String.prototype.toWellFormed called on null or undefined");
+      return String(this).replace(new RegExp(lonely, "g"), "\ufffd");
     },
   });
   const accessor = (object, key, side) => {
@@ -990,9 +1091,11 @@
   };
   hide(Object.prototype, {
     __lookupGetter__(key) {
+      if (this == null) throw new TypeError("Cannot convert undefined or null to object");
       return accessor(this, key, "get");
     },
     __lookupSetter__(key) {
+      if (this == null) throw new TypeError("Cannot convert undefined or null to object");
       return accessor(this, key, "set");
     },
   });

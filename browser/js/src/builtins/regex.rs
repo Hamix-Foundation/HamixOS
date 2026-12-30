@@ -366,6 +366,11 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         ("test", 1, |vm, host, call| {
             let regex = this(vm, &call)?;
             let text = vm.text_arg(host, &call, 0)?;
+            let exec = vm.get_named(host, &call.this, "exec")?;
+            if exec.object() != vm.protos.regex_exec && vm.is_callable(&exec) {
+                let found = vm.call(host, &exec, call.this.clone(), &[text.into()])?;
+                return Ok((!matches!(found, Value::Null)).into());
+            }
             Ok(vm.exec(host, &call.this, &regex, &text)?.is_some().into())
         }),
         ("toString", 0, |vm, _, call| {
@@ -375,6 +380,8 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         ("compile", 0, |_, _, call| Ok(call.this)),
     ];
     vm.methods(proto, methods);
+    let exec = vm.heap.named("exec");
+    vm.protos.regex_exec = vm.get_own(proto, exec).and_then(|(value, _)| value.object());
     macro_rules! flags {
         ($($name:literal => $field:ident),*) => {
             $(vm.getter(proto, $name, |vm, _, call| Ok(this(vm, &call)?.flags.$field.into()), None);)*
@@ -430,6 +437,9 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         ("matchAll", 1, |vm, host, call| {
             let text = vm.to_text(host, &call.this)?;
             let pattern = vm.arg(&call, 0);
+            if vm.regex_of(&pattern).is_some_and(|regex| !regex.flags.global) {
+                return vm.type_error("matchAll needs a global regular expression");
+            }
             let pattern = to_regex(vm, host, &pattern, "g")?;
             let Some(regex) = vm.regex_of(&pattern) else {
                 return Ok(Value::Undefined);

@@ -134,17 +134,25 @@ fn view<H: Host>(
 }
 
 fn make<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, element: Element) -> Outcome {
+    if call.new_target.is_none() {
+        return vm.type_error("Typed array constructors require 'new'");
+    }
     let default = vm.protos.typed.get(element as usize).copied();
     let proto = vm.proto_from(host, call, default)?;
     let source = vm.arg(call, 0);
     let size = element.size();
     if let Some(Kind::Buffer(bytes)) = vm.kind_of(&source) {
         let total = bytes.borrow().len();
-        let offset = vm.integer_arg(host, call, 1)?.max(0.0) as usize;
+        let offset = vm.integer_arg(host, call, 1)?;
         let length = match vm.arg(call, 2) {
-            Value::Undefined => total.saturating_sub(offset) / size,
-            value => vm.to_integer(host, &value)?.max(0.0) as usize,
+            Value::Undefined => None,
+            value => Some(vm.to_integer(host, &value)?),
         };
+        if offset < 0.0 || length.is_some_and(|length| length < 0.0) {
+            return vm.range_error("Invalid typed array length");
+        }
+        let offset = offset as usize;
+        let length = length.map_or(total.saturating_sub(offset) / size, |length| length as usize);
         if !offset.is_multiple_of(size) || length.saturating_mul(size).saturating_add(offset) > total {
             return vm.range_error("Invalid typed array length");
         }
@@ -279,6 +287,9 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         "ArrayBuffer",
         1,
         |vm, host, call| {
+            if call.new_target.is_none() {
+                return vm.type_error("Constructor ArrayBuffer requires 'new'");
+            }
             let length = vm.integer_arg(host, &call, 0)?;
             if !(0.0..=MAX_BYTES).contains(&length) {
                 return vm.range_error("Array buffer allocation failed");
@@ -287,6 +298,8 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         },
         proto,
     );
+    let tag = Key::Symbol(vm.symbols.to_string_tag);
+    vm.heap.define(proto, tag, Value::from("ArrayBuffer"), HIDDEN);
     vm.method(class, "isView", 1, |vm, _, call| {
         let value = vm.arg(&call, 0);
         Ok(matches!(vm.kind_of(&value), Some(Kind::Typed(_))).into())

@@ -83,11 +83,17 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
             Ok(f64::from(number::to_int32(a).wrapping_mul(number::to_int32(b))).into())
         }),
         ("hypot", 2, |vm, host, call| {
-            let mut sum = 0.0;
+            let mut values = Vec::new();
             for i in 0..call.count {
-                sum += vm.number_arg(host, &call, i)?.powi(2);
+                values.push(vm.number_arg(host, &call, i)?.abs());
             }
-            Ok(sum.sqrt().into())
+            if values.contains(&f64::INFINITY) {
+                return Ok(f64::INFINITY.into());
+            }
+            let largest = values.iter().fold(0.0, |a: f64, b| a.max(*b));
+            let scale = if largest > 0.0 { largest } else { 1.0 };
+            let sum: f64 = values.iter().map(|v| (v / scale).powi(2)).sum();
+            Ok((sum.sqrt() * scale).into())
         }),
     ];
     vm.methods(math, methods);

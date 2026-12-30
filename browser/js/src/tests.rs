@@ -945,3 +945,22 @@ fn reflect_set_writes_to_the_receiver() {
         "false,,true,2,false,1,3,4,d,false"
     );
 }
+
+#[test]
+fn builtins_pass_the_checks_that_polyfills_make() {
+    assert_eq!(
+        run(r#"let closed = 0;
+               const walk = { next: () => ({ done: false }), return: () => (closed++, {}), [Symbol.iterator]() { return this } };
+               try { for (const x of walk) throw 1 } catch {}
+               try { Array.from(walk, () => { throw 1 }) } catch {}
+               const raw = '9007199254740993';
+               const sliced = [1];
+               (sliced.constructor = {})[Symbol.species] = function () { return { made: true } };
+               let pushed = false;
+               try { Object.defineProperty([], 'length', { writable: false }).push() } catch (e) { pushed = e instanceof TypeError }
+               [closed, JSON.parse(raw, (k, v, c) => c.source) === raw, JSON.stringify({ a: JSON.rawJSON(raw) }),
+                JSON.stringify('\uDEAD'), sliced.slice().made, pushed, [, 1].includes(undefined), Symbol().description,
+                (25).toPrecision(1), Math.hypot(Infinity, NaN)].join()"#),
+        r#"2,true,{"a":9007199254740993},"\udead",true,true,true,,3e+1,Infinity"#
+    );
+}

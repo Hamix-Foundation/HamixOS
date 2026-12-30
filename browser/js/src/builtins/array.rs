@@ -1,14 +1,83 @@
 use std::cmp::Ordering;
 
 use super::{Methods, relative, typed};
-use crate::heap::{HIDDEN, Key, Kind, MAX_ARRAY, Walk};
+use crate::heap::{HIDDEN, Key, Kind, MAX_ARRAY, PLAIN, Walk};
+use crate::number;
 use crate::value::{Obj, Str, Value};
 use crate::vm::{Call, Host, Outcome, Vm};
+
+const MAX_SAFE_LENGTH: f64 = 9_007_199_254_740_991.0;
 
 fn own_array<H: Host>(vm: &Vm<H>, call: &Call) -> Option<Obj> {
     let array = call.this.object()?;
     let object = vm.heap.get(array);
-    (matches!(object.kind, Kind::Array) && !object.frozen).then_some(array)
+    (matches!(object.kind, Kind::Array) && !object.frozen && !object.fixed_length).then_some(array)
+}
+
+fn demand_this<H: Host>(vm: &mut Vm<H>, call: &Call) -> Outcome<()> {
+    match call.this.is_nullish() {
+        true => vm.type_error("Array method called on null or undefined"),
+        false => Ok(()),
+    }
+}
+
+fn index_key<H: Host>(vm: &mut Vm<H>, index: f64) -> Key {
+    match index < f64::from(u32::MAX) {
+        true => Key::Index(index as u32),
+        false => vm.heap.named(&number::to_text(index)),
+    }
+}
+
+fn put<H: Host>(vm: &mut Vm<H>, host: &mut H, target: Obj, key: Key, value: Value) -> Outcome<()> {
+    match vm.set_for(host, target, key, value, &Value::Object(target))? {
+        true => Ok(()),
+        false => vm.type_error("Cannot write to a read-only property"),
+    }
+}
+
+fn species<H: Host>(vm: &mut Vm<H>, host: &mut H, original: &Value) -> Outcome<Option<Obj>> {
+    if !original
+        .object()
+        .is_some_and(|o| matches!(vm.heap.get(o).kind, Kind::Array))
+    {
+        return Ok(None);
+    }
+    let key = vm.known.constructor;
+    let mut made = vm.get(host, original, key)?;
+    if made.object().is_some() && made.object() != vm.protos.array_class {
+        made = vm.get(host, &made, Key::Symbol(vm.symbols.species))?;
+        if made.is_nullish() {
+            return Ok(None);
+        }
+    }
+    match made.object() {
+        Some(object) if Some(object) != vm.protos.array_class => Ok(Some(object)),
+        Some(_) => Ok(None),
+        None if made.is_undefined() => Ok(None),
+        None => vm.type_error("The array species is not a constructor"),
+    }
+}
+
+fn collected<H: Host>(vm: &mut Vm<H>, host: &mut H, made: Option<Obj>, items: Vec<Value>) -> Outcome {
+    let Some(class) = made else {
+        return Ok(vm.array(items).into());
+    };
+    let length = items.len();
+    let out = vm.construct(host, class, &[length.into()], class)?;
+    let Some(target) = out.object() else {
+        return vm.type_error("The array species did not create an object");
+    };
+    vm.pinned.push(out.clone());
+    for (index, value) in items.into_iter().enumerate() {
+        if !matches!(value, Value::Hole) {
+            let key = index_key(vm, index as f64);
+            vm.heap.define(target, key, value, PLAIN);
+        }
+    }
+    let key = vm.known.length;
+    let written = put(vm, host, target, key, length.into());
+    vm.pinned.pop();
+    written.map(|()| out)
 }
 
 fn length_of<H: Host>(vm: &mut Vm<H>, host: &mut H, this: &Value) -> Outcome<f64> {
@@ -19,7 +88,7 @@ fn length_of<H: Host>(vm: &mut Vm<H>, host: &mut H, this: &Value) -> Outcome<f64
 
 fn write_back<H: Host>(vm: &mut Vm<H>, host: &mut H, this: &Value, list: Vec<Value>, old: f64) -> Outcome<()> {
     if let Some(array) = this.object().filter(|o| matches!(vm.heap.get(*o).kind, Kind::Array)) {
-        if vm.heap.get(array).frozen {
+        if vm.heap.get(array).frozen || vm.heap.get(array).fixed_length {
             return vm.type_error("Cannot change a frozen array");
         }
         vm.heap.get_mut(array).elements = list;
@@ -40,31 +109,31 @@ fn write_back<H: Host>(vm: &mut Vm<H>, host: &mut H, this: &Value, list: Vec<Val
 }
 
 fn push<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
     let added = vm.args(&call, 0);
-    if let Some(array) = own_array(vm, &call) {
-        if vm.heap.get(array).reach > 0 {
-            for value in added {
-                let end = vm.heap.length(array) as u32;
-                vm.set(host, &call.this, Key::Index(end), value)?;
-            }
-            return Ok(vm.heap.length(array).into());
-        }
+    if let Some(array) = own_array(vm, &call)
+        && vm.heap.get(array).reach == 0
+        && vm.heap.get(array).extensible
+        && vm.heap.get(array).elements.len() + added.len() <= MAX_ARRAY
+    {
+        vm.heap.live += added.len() / 8;
         let elements = &mut vm.heap.get_mut(array).elements;
-        if elements.len() + added.len() > MAX_ARRAY {
-            return vm.range_error("Invalid array length");
-        }
         elements.extend(added);
-        let length = elements.len();
-        if length.is_multiple_of(64) {
-            vm.heap.live += 8;
-        }
-        return Ok(length.into());
+        return Ok(elements.len().into());
     }
-    let mut list = vm.list(host, &call.this)?;
-    let old = list.len() as f64;
-    list.extend(added);
-    let length = list.len();
-    write_back(vm, host, &call.this, list, old)?;
+    let target = vm.to_object(&call.this)?;
+    let receiver = Value::Object(target);
+    let mut length = length_of(vm, host, &receiver)?;
+    if length + added.len() as f64 > MAX_SAFE_LENGTH {
+        return vm.type_error("Array is too long");
+    }
+    for value in added {
+        let key = index_key(vm, length);
+        put(vm, host, target, key, value)?;
+        length += 1.0;
+    }
+    let key = vm.known.length;
+    put(vm, host, target, key, length.into())?;
     Ok(length.into())
 }
 
@@ -108,6 +177,14 @@ fn shift<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
 }
 
 fn unshift<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
+    if call.count == 0 && own_array(vm, &call).is_none() {
+        let target = vm.to_object(&call.this)?;
+        let length = length_of(vm, host, &target.into())?;
+        let key = vm.known.length;
+        put(vm, host, target, key, length.into())?;
+        return Ok(length.into());
+    }
     let mut list = vm.sparse_list(host, &call.this)?;
     let old = list.len() as f64;
     list.splice(0..0, vm.args(&call, 0));
@@ -117,13 +194,40 @@ fn unshift<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
 }
 
 fn slice<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
-    let list = vm.sparse_list(host, &call.this)?;
-    let from = relative(vm.integer_arg(host, &call, 0)?, list.len());
-    let to = vm.end_arg(host, &call, 1, list.len())?;
-    Ok(vm.array(list[from..to.max(from)].to_vec()).into())
+    demand_this(vm, &call)?;
+    let source = Value::Object(vm.to_object(&call.this)?);
+    let length = length_of(vm, host, &source)? as usize;
+    let from = relative(vm.integer_arg(host, &call, 0)?, length);
+    let to = vm.end_arg(host, &call, 1, length)?.max(from);
+    let made = species(vm, host, &source)?;
+    if let Some(array) = source.object()
+        && made.is_none()
+        && matches!(vm.heap.get(array).kind, Kind::Array)
+        && vm.heap.get(array).proto == vm.protos.array
+        && let Some(part) = vm.heap.get(array).elements.get(from..to)
+        && !part.iter().any(|v| matches!(v, Value::Hole | Value::Accessor(_)))
+    {
+        let part = part.to_vec();
+        part.iter().for_each(|v| vm.heap.hold(v));
+        return Ok(vm.array(part).into());
+    }
+    if to - from > MAX_ARRAY {
+        return vm.range_error("Invalid array length");
+    }
+    let mut part = Vec::with_capacity(to - from);
+    for index in from..to {
+        let key = index_key(vm, index as f64);
+        part.push(match source.object() {
+            Some(object) if vm.has(host, object, key)? => vm.get(host, &source, key)?,
+            _ => Value::Hole,
+        });
+    }
+    collected(vm, host, made, part)
 }
 
 fn splice<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
+    let made = species(vm, host, &call.this)?;
     let mut list = vm.sparse_list(host, &call.this)?;
     let old = list.len();
     let from = relative(vm.integer_arg(host, &call, 0)?, old);
@@ -134,10 +238,11 @@ fn splice<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     };
     let removed: Vec<Value> = list.splice(from..from + count, vm.args(&call, 2)).collect();
     write_back(vm, host, &call.this, list, old as f64)?;
-    Ok(vm.array(removed).into())
+    collected(vm, host, made, removed)
 }
 
 fn concat<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
     let mut out = Vec::new();
     let mut parts = vec![call.this.clone()];
     parts.extend(vm.args(&call, 0));
@@ -161,10 +266,12 @@ fn concat<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
             return vm.range_error("Invalid array length");
         }
     }
-    Ok(vm.array(out).into())
+    let made = species(vm, host, &call.this)?;
+    collected(vm, host, made, out)
 }
 
 fn join<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
     let by = match vm.arg(&call, 0) {
         Value::Undefined => ",".into(),
         value => vm.to_text(host, &value)?,
@@ -213,38 +320,77 @@ fn search<H: Host>(
     host: &mut H,
     call: &Call,
     same: fn(&Value, &Value) -> bool,
+    visits_holes: bool,
 ) -> Outcome<Option<usize>> {
+    demand_this(vm, call)?;
     let wanted = vm.arg(call, 0);
-    let from = vm.integer_arg(host, call, 1)?;
+    let source = Value::Object(vm.to_object(&call.this)?);
+    let length = match own_array(vm, call) {
+        Some(array) => vm.heap.get(array).elements.len(),
+        None => length_of(vm, host, &source)? as usize,
+    };
+    if length == 0 {
+        return Ok(None);
+    }
+    let mut from = relative(vm.integer_arg(host, call, 1)?, length);
     if let Some(array) = own_array(vm, call) {
-        let elements = &vm.heap.get(array).elements;
-        let from = relative(from, elements.len());
-        return Ok(elements[from..].iter().position(|v| same(v, &wanted)).map(|i| i + from));
+        let elements = vm.heap.get(array).elements.get(from..).unwrap_or_default();
+        match elements
+            .iter()
+            .position(|v| matches!(v, Value::Accessor(_)) || same(v, &wanted))
+        {
+            Some(at) if !matches!(elements[at], Value::Accessor(_)) => return Ok(Some(at + from)),
+            Some(at) => from += at,
+            None => return Ok(None),
+        }
     }
     if let Some(Kind::Typed(typed)) = vm.kind_of(&call.this) {
-        return Ok(typed::find(typed, &wanted, relative(from, typed.length), same));
+        return Ok(typed::find(typed, &wanted, from, same));
     }
-    let list = vm.list(host, &call.this)?;
-    let from = relative(from, list.len());
-    Ok(list[from..].iter().position(|v| same(v, &wanted)).map(|i| i + from))
+    for index in from..length {
+        let key = index_key(vm, index as f64);
+        let is_there = match source.object() {
+            Some(object) => visits_holes || vm.has(host, object, key)?,
+            None => false,
+        };
+        if is_there && same(&vm.get(host, &source, key)?, &wanted) {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
 }
 
 fn last_index_of<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
     let wanted = vm.arg(&call, 0);
-    let list = vm.list(host, &call.this)?;
-    let end = match call.count {
-        0 | 1 => list.len(),
+    let source = Value::Object(vm.to_object(&call.this)?);
+    let length = length_of(vm, host, &source)?;
+    if length == 0.0 {
+        return Ok((-1.0).into());
+    }
+    let mut end = match call.count {
+        0 | 1 => length,
         _ => {
             let from = vm.integer_arg(host, &call, 1)?;
-            let from = if from < 0.0 { from + list.len() as f64 } else { from };
-            (from + 1.0).clamp(0.0, list.len() as f64) as usize
+            let from = if from < 0.0 { from + length } else { from };
+            (from + 1.0).clamp(0.0, length)
         }
     };
-    let found = list[..end].iter().rposition(|v| v.strictly_equals(&wanted));
-    Ok(found.map_or((-1.0).into(), Value::from))
+    while end > 0.0 {
+        end -= 1.0;
+        let key = index_key(vm, end);
+        if let Some(object) = source.object()
+            && vm.has(host, object, key)?
+            && vm.get(host, &source, key)?.strictly_equals(&wanted)
+        {
+            return Ok(end.into());
+        }
+    }
+    Ok((-1.0).into())
 }
 
 fn fill<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    demand_this(vm, &call)?;
     let value = vm.arg(&call, 0);
     let length = length_of(vm, host, &call.this)? as usize;
     let from = relative(vm.integer_arg(host, &call, 1)?, length);
@@ -311,10 +457,14 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         ("join", 1, join),
         ("reverse", 0, reverse),
         ("indexOf", 1, |vm, host, call| {
-            Ok(search(vm, host, &call, Value::strictly_equals)?.map_or((-1.0).into(), Value::from))
+            Ok(search(vm, host, &call, Value::strictly_equals, false)?.map_or((-1.0).into(), Value::from))
         }),
         ("includes", 1, |vm, host, call| {
-            Ok(search(vm, host, &call, Value::same_value_zero)?.is_some().into())
+            let same = |found: &Value, wanted: &Value| match found {
+                Value::Hole => wanted.is_undefined(),
+                _ => found.same_value_zero(wanted),
+            };
+            Ok(search(vm, host, &call, same, true)?.is_some().into())
         }),
         ("lastIndexOf", 1, last_index_of),
         ("fill", 1, fill),
@@ -356,6 +506,7 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         },
         proto,
     );
+    vm.protos.array_class = Some(class);
     vm.method(class, "isArray", 1, |vm, _, call| {
         let value = vm.arg(&call, 0);
         Ok(match vm.kind_of(&value) {

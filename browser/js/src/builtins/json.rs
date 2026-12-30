@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::Methods;
 use crate::heap::{ENUMERABLE, HIDDEN, Key, Kind, PLAIN};
 use crate::number;
@@ -5,12 +7,17 @@ use crate::value::{Obj, Str, Value};
 use crate::vm::{Call, Fault, Host, Outcome, Vm};
 
 const MAX_DEPTH: u32 = 500;
+const RAW_MARK: &str = "\0raw";
 
 struct Reader<'a> {
     units: &'a [u16],
     at: usize,
     depth: u32,
+    last: (usize, usize),
+    spans: Option<Spans>,
 }
+
+type Spans = HashMap<(Obj, Key), (Value, usize, usize)>;
 
 impl Reader<'_> {
     fn space(&mut self) {
@@ -124,6 +131,7 @@ impl Reader<'_> {
         if self.depth > MAX_DEPTH {
             return vm.range_error("The JSON text is nested too deeply");
         }
+        let start = self.at;
         let value = match self.units.get(self.at).and_then(|u| u8::try_from(*u).ok()) {
             Some(b'"') => {
                 self.at += 1;
@@ -144,6 +152,7 @@ impl Reader<'_> {
             _ => return self.fail(vm),
         };
         self.depth -= 1;
+        self.last = (start, self.at);
         Ok(value)
     }
 
@@ -165,6 +174,11 @@ impl Reader<'_> {
             }
             let value = self.value(vm)?;
             let key = vm.heap.key(&name);
+            if let Some(spans) = &mut self.spans
+                && value.object().is_none()
+            {
+                spans.insert((object, key), (value.clone(), self.last.0, self.last.1));
+            }
             vm.heap.define(object, key, value, PLAIN);
             self.space();
             if self.eat(b'}') {
@@ -178,15 +192,31 @@ impl Reader<'_> {
 
     fn elements<H: Host>(&mut self, vm: &mut Vm<H>) -> Outcome<Obj> {
         let mut list = Vec::new();
+        let mut places = Vec::new();
         self.space();
         if self.eat(b']') {
             return Ok(vm.array(list));
         }
         loop {
             list.push(self.value(vm)?);
+            if self.spans.is_some() {
+                places.push(self.last);
+            }
             self.space();
             if self.eat(b']') {
-                return Ok(vm.array(list));
+                let primitives: Vec<(usize, Value, (usize, usize))> = places
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| list[*i].object().is_none())
+                    .map(|(i, place)| (i, list[i].clone(), place))
+                    .collect();
+                let array = vm.array(list);
+                if let Some(spans) = &mut self.spans {
+                    for (index, value, (from, to)) in primitives {
+                        spans.insert((array, Key::Index(index as u32)), (value, from, to));
+                    }
+                }
+                return Ok(array);
             }
             if !self.eat(b',') {
                 return self.fail(vm);
@@ -206,7 +236,10 @@ struct Writer {
 
 fn quote(text: &Str, out: &mut Vec<u16>) {
     out.push(34);
-    for unit in text.units().to_vec() {
+    let units = text.units().to_vec();
+    let is_high = |unit: &u16| (0xd800..0xdc00).contains(unit);
+    let is_low = |unit: &u16| (0xdc00..0xe000).contains(unit);
+    for (at, &unit) in units.iter().enumerate() {
         match unit {
             34 | 92 => out.extend([92, unit]),
             10 => out.extend([92, 110]),
@@ -215,6 +248,11 @@ fn quote(text: &Str, out: &mut Vec<u16>) {
             8 => out.extend([92, 98]),
             12 => out.extend([92, 102]),
             0..=31 => out.extend(format!("\\u{unit:04x}").encode_utf16()),
+            _ if is_high(&unit) && !units.get(at + 1).is_some_and(is_low)
+                || is_low(&unit) && !at.checked_sub(1).is_some_and(|before| is_high(&units[before])) =>
+            {
+                out.extend(format!("\\u{unit:04x}").encode_utf16())
+            }
             _ => out.push(unit),
         }
     }
@@ -250,7 +288,9 @@ impl Writer {
             let name = vm.key_value(key);
             value = vm.call(host, &replacer, holder.into(), &[name, value])?;
         }
-        if let Some(Kind::Boxed(inner)) = vm.kind_of(&value) {
+        if let Some(Kind::Boxed(inner)) = vm.kind_of(&value)
+            && !matches!(inner, Value::Symbol(_))
+        {
             value = inner.clone();
         }
         match &value {
@@ -267,6 +307,13 @@ impl Writer {
     }
 
     fn object<H: Host>(&mut self, vm: &mut Vm<H>, host: &mut H, object: Obj) -> Outcome<()> {
+        if is_raw(vm, &object.into()) {
+            let name = vm.heap.named("rawJSON");
+            if let Value::String(text) = vm.get(host, &object.into(), name)? {
+                self.out.extend(text.units().to_vec());
+                return Ok(());
+            }
+        }
         if self.open.contains(&object) {
             return vm.type_error("Converting circular structure to JSON");
         }
@@ -320,56 +367,123 @@ impl Writer {
     }
 }
 
-fn revive<H: Host>(vm: &mut Vm<H>, host: &mut H, holder: Obj, key: Key, reviver: &Value) -> Outcome {
-    let value = vm.get(host, &holder.into(), key)?;
-    if let Value::Object(object) = value {
-        for (inner, flags) in vm.enumerable_keys(host, object)? {
-            if flags & ENUMERABLE == 0 {
-                continue;
-            }
-            let new = revive(vm, host, object, inner, reviver)?;
-            if new.is_undefined() {
-                vm.delete(host, object, inner)?;
-            } else {
-                vm.heap.define(object, inner, new, PLAIN);
+struct Reviver<'a> {
+    function: Value,
+    units: &'a [u16],
+    spans: Spans,
+}
+
+impl Reviver<'_> {
+    fn revive<H: Host>(&self, vm: &mut Vm<H>, host: &mut H, holder: Obj, key: Key) -> Outcome {
+        let value = vm.get(host, &holder.into(), key)?;
+        if let Value::Object(object) = value {
+            for (inner, flags) in vm.enumerable_keys(host, object)? {
+                if flags & ENUMERABLE == 0 {
+                    continue;
+                }
+                let new = self.revive(vm, host, object, inner)?;
+                if new.is_undefined() {
+                    vm.delete(host, object, inner)?;
+                } else {
+                    vm.heap.define(object, inner, new, PLAIN);
+                }
             }
         }
+        let context = vm.object();
+        if let Some((parsed, from, to)) = self.spans.get(&(holder, key))
+            && parsed.strictly_equals(&value)
+        {
+            let source = Str::from_units(&self.units[*from..*to]);
+            let name = vm.heap.named("source");
+            vm.heap.define(context, name, source.into(), PLAIN);
+        }
+        let name = vm.key_value(key);
+        vm.call(host, &self.function, holder.into(), &[name, value, context.into()])
     }
-    let name = vm.key_value(key);
-    vm.call(host, reviver, holder.into(), &[name, value])
+}
+
+fn read<H: Host>(
+    vm: &mut Vm<H>,
+    units: &[u16],
+    spans: Option<Spans>,
+) -> Outcome<(Value, (usize, usize), Option<Spans>)> {
+    let mut reader = Reader {
+        units,
+        at: 0,
+        depth: 0,
+        last: (0, 0),
+        spans,
+    };
+    let value = reader.value(vm)?;
+    reader.space();
+    if reader.at < units.len() {
+        return reader.fail(vm);
+    }
+    Ok((value, reader.last, reader.spans))
 }
 
 impl<H: Host> Vm<H> {
     pub fn parse_json(&mut self, text: &Str) -> Outcome {
-        let units = text.units().to_vec();
-        let mut reader = Reader {
-            units: &units,
-            at: 0,
-            depth: 0,
-        };
-        let value = reader.value(self)?;
-        reader.space();
-        if reader.at < units.len() {
-            return reader.fail(self);
-        }
-        Ok(value)
+        read(self, &text.units().to_vec(), None).map(|found| found.0)
     }
+}
+
+fn parse<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    let text = vm.text_arg(host, &call, 0)?;
+    let function = vm.arg(&call, 1);
+    if !vm.is_callable(&function) {
+        return vm.parse_json(&text);
+    }
+    let units = text.units().to_vec();
+    let (value, (from, to), spans) = read(vm, &units, Some(Spans::new()))?;
+    let holder = vm.object();
+    let key = vm.heap.named("");
+    let mut spans = spans.unwrap_or_default();
+    if value.object().is_none() {
+        spans.insert((holder, key), (value.clone(), from, to));
+    }
+    vm.heap.define(holder, key, value, PLAIN);
+    let reviver = Reviver {
+        function,
+        units: &units,
+        spans,
+    };
+    reviver.revive(vm, host, holder, key)
+}
+
+fn raw_json<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
+    let text = vm.text_arg(host, &call, 0)?;
+    let units = text.units().to_vec();
+    let is_space = |unit: Option<&u16>| matches!(unit, Some(9 | 10 | 13 | 32));
+    if is_space(units.first()) || is_space(units.last()) || vm.parse_json(&text)?.object().is_some() {
+        return Err(vm.fault(Fault::Syntax, "JSON.rawJSON needs the text of a primitive value"));
+    }
+    let object = vm.heap.alloc(None, Kind::Plain);
+    let mark = vm.heap.named(RAW_MARK);
+    vm.heap.define(object, mark, true.into(), 0);
+    let name = vm.heap.named("rawJSON");
+    vm.heap.define(object, name, text.into(), ENUMERABLE);
+    let made = vm.heap.get_mut(object);
+    made.extensible = false;
+    made.frozen = true;
+    Ok(object.into())
+}
+
+fn is_raw<H: Host>(vm: &mut Vm<H>, value: &Value) -> bool {
+    let mark = vm.heap.named(RAW_MARK);
+    value
+        .object()
+        .is_some_and(|object| vm.heap.find(object, mark).is_some())
 }
 
 pub fn install<H: Host>(vm: &mut Vm<H>) {
     let json = vm.object();
     let methods: &Methods<H> = &[
-        ("parse", 2, |vm, host, call| {
-            let text = vm.text_arg(host, &call, 0)?;
-            let value = vm.parse_json(&text)?;
-            let reviver = vm.arg(&call, 1);
-            if !vm.is_callable(&reviver) {
-                return Ok(value);
-            }
-            let holder = vm.object();
-            let key = vm.heap.named("");
-            vm.heap.define(holder, key, value, PLAIN);
-            revive(vm, host, holder, key, &reviver)
+        ("parse", 2, parse),
+        ("rawJSON", 1, raw_json),
+        ("isRawJSON", 1, |vm, _, call| {
+            let value = vm.arg(&call, 0);
+            Ok(is_raw(vm, &value).into())
         }),
         ("stringify", 3, stringify),
     ];

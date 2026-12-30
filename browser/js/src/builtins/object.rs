@@ -92,6 +92,9 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
     let methods: &Methods<H> = &[
         ("construct", 2, |vm, host, call| {
             let (target, list) = (vm.arg(&call, 0), vm.arg(&call, 1));
+            if list.object().is_none() {
+                return vm.type_error("The argument list is not an object");
+            }
             let list = vm.list(host, &list)?;
             let Some(target) = target.object() else {
                 return vm.type_error("Reflect.construct needs a constructor");
@@ -363,7 +366,7 @@ fn listed<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, keys: bool, values
     let source = vm.to_object(&source)?;
     let mut out = Vec::new();
     for (key, flags) in vm.enumerable_keys(host, source)? {
-        if flags & ENUMERABLE == 0 || matches!(key, Key::Symbol(_)) {
+        if !stays_listed(vm, source, key, flags) || matches!(key, Key::Symbol(_)) {
             continue;
         }
         let name = vm.key_value(key);
@@ -381,6 +384,14 @@ fn listed<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call, keys: bool, values
     Ok(vm.array(out).into())
 }
 
+fn stays_listed<H: Host>(vm: &mut Vm<H>, source: Obj, key: Key, flags: u8) -> bool {
+    let now = match vm.heap.get(source).kind {
+        Kind::Proxy(..) => Some(flags),
+        _ => vm.get_own(source, key).map(|found| found.1),
+    };
+    now.is_some_and(|flags| flags & ENUMERABLE != 0)
+}
+
 fn assign<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
     let target = vm.arg(&call, 0);
     let target = Value::Object(vm.to_object(&target)?);
@@ -390,7 +401,7 @@ fn assign<H: Host>(vm: &mut Vm<H>, host: &mut H, call: Call) -> Outcome {
         }
         let source = vm.to_object(&source)?;
         for (key, flags) in vm.enumerable_keys(host, source)? {
-            if flags & ENUMERABLE != 0 {
+            if stays_listed(vm, source, key, flags) {
                 let value = vm.get(host, &source.into(), key)?;
                 vm.set(host, &target, key, value)?;
             }
@@ -494,7 +505,9 @@ fn define<H: Host>(vm: &mut Vm<H>, host: &mut H, target: Obj, key: Key, descript
     };
     if key == vm.known.length && matches!(vm.heap.get(target).kind, Kind::Array) {
         let length = vm.to_number(host, &value)?;
-        return vm.set_length(target, length);
+        vm.set_length(target, length)?;
+        vm.heap.get_mut(target).fixed_length |= flags & WRITABLE == 0;
+        return Ok(());
     }
     if let Key::Index(index) = key
         && flags != PLAIN

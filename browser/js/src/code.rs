@@ -118,6 +118,7 @@ pub enum Op {
     IterTake(u32),
     IterRest(u32),
     IterClose(u32),
+    IterAbort(u32),
     ForInKeys,
     PushTry(Target),
     PushFinally(Target),

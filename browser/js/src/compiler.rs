@@ -1239,6 +1239,8 @@ impl<'a> Compiler<'a> {
         });
         self.emit(Op::PopLocal(walker + 1));
         self.emit(Op::PopLocal(walker));
+        let is_closing = !is_in && !whole.is_await;
+        let guard = is_closing.then(|| self.emit(Op::PushFinally(0)));
         let top = self.here();
         self.begin_loop(labels);
         let end = match whole.is_await {
@@ -1252,6 +1254,9 @@ impl<'a> Compiler<'a> {
         if !is_in {
             let at = self.state().controls.len() - 1;
             self.state().controls.insert(at, Control::Iterator(walker));
+            if is_closing {
+                self.state().controls.insert(at + 1, Control::Try);
+            }
         }
         let before = self.enter(whole.scope);
         self.bind(&whole.target, whole.declaration.is_some())?;
@@ -1267,12 +1272,31 @@ impl<'a> Compiler<'a> {
             return Ok(());
         };
         self.state().controls.pop();
+        if is_closing {
+            self.state().controls.pop();
+        }
         continues.into_iter().for_each(|at| self.patch_to(at, top));
+        if let Some(guard) = guard {
+            self.patch(guard);
+            self.emit(Op::IterAbort(walker));
+            self.emit(Op::Throw);
+        }
+        let mut after = None;
         if !breaks.is_empty() {
             breaks.into_iter().for_each(|at| self.patch(at));
+            if is_closing {
+                self.emit(Op::PopTry);
+            }
             self.emit(Op::IterClose(walker));
+            after = is_closing.then(|| self.emit(Op::Jump(0)));
         }
         self.patch(end);
+        if is_closing {
+            self.emit(Op::PopTry);
+        }
+        if let Some(after) = after {
+            self.patch(after);
+        }
         Ok(())
     }
 

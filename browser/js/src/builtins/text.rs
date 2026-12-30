@@ -52,6 +52,13 @@ fn unboxed<H: Host>(vm: &Vm<H>, call: &Call) -> Value {
     }
 }
 
+fn this_number<H: Host>(vm: &mut Vm<H>, call: &Call) -> Outcome<f64> {
+    match unboxed(vm, call) {
+        Value::Number(value) => Ok(value),
+        _ => vm.type_error("this is not a number"),
+    }
+}
+
 fn boxed<H: Host>(vm: &mut Vm<H>, call: &Call, value: Value) -> Value {
     if call.new_target.is_none() {
         return value;
@@ -114,10 +121,24 @@ fn code_at(text: &Str, at: usize) -> Option<u32> {
 }
 
 fn find<H: Host>(vm: &mut Vm<H>, host: &mut H, call: &Call) -> Outcome<(Units, Units, f64)> {
-    if matches!(vm.kind_of(&vm.arg(call, 0)), Some(Kind::Regex(_))) {
-        return vm.type_error("The first argument must not be a regular expression");
-    }
     let text = this_text(vm, host, call)?.units();
+    let pattern = vm.arg(call, 0);
+    if pattern.object().is_some() {
+        let global = Value::Object(vm.global);
+        let symbol = vm.get_named(host, &global, "Symbol")?;
+        let key = vm.get_named(host, &symbol, "match")?;
+        let marked = match key {
+            Value::Symbol(id) => vm.get(host, &pattern, Key::Symbol(id))?,
+            _ => Value::Undefined,
+        };
+        let is_pattern = match marked.is_undefined() {
+            true => matches!(vm.kind_of(&pattern), Some(Kind::Regex(_))),
+            false => marked.truthy(),
+        };
+        if is_pattern {
+            return vm.type_error("The first argument must not be a regular expression");
+        }
+    }
     let needle = vm.text_arg(host, call, 0)?.units();
     Ok((text, needle, vm.integer_arg(host, call, 1)?))
 }
@@ -396,21 +417,21 @@ fn install_number<H: Host>(vm: &mut Vm<H>) {
         }),
         ("valueOf", 0, |vm, _, call| Ok(unboxed(vm, &call))),
         ("toFixed", 1, |vm, host, call| {
-            let this = unboxed(vm, &call);
-            let value = vm.to_number(host, &this)?;
+            let value = this_number(vm, &call)?;
             Ok(number::to_fixed(value, digits(vm, host, &call, 0.0)?).into())
         }),
         ("toPrecision", 1, |vm, host, call| {
-            let this = unboxed(vm, &call);
-            let value = vm.to_number(host, &this)?;
+            let value = this_number(vm, &call)?;
             if vm.arg(&call, 0).is_undefined() {
                 return Ok(number::to_text(value).into());
             }
             Ok(number::to_precision(value, digits(vm, host, &call, 1.0)?).into())
         }),
         ("toExponential", 1, |vm, host, call| {
-            let this = unboxed(vm, &call);
-            let value = vm.to_number(host, &this)?;
+            let value = this_number(vm, &call)?;
+            if !value.is_finite() {
+                return Ok(number::to_text(value).into());
+            }
             let count = if vm.arg(&call, 0).is_undefined() {
                 None
             } else {
@@ -509,6 +530,7 @@ fn install_symbol<H: Host>(vm: &mut Vm<H>) {
         proto,
         "description",
         |vm, _, call| match unboxed(vm, &call) {
+            Value::Symbol(id) if vm.heap.bare_symbols.contains(&id) => Ok(Value::Undefined),
             Value::Symbol(id) => Ok(vm.heap.symbols[id as usize].clone().into()),
             _ => Ok(Value::Undefined),
         },
@@ -521,11 +543,12 @@ fn install_symbol<H: Host>(vm: &mut Vm<H>) {
             if call.new_target.is_some() {
                 return vm.type_error("Symbol is not a constructor");
             }
-            let text = if call.count == 0 {
-                "".into()
-            } else {
-                vm.text_arg(host, &call, 0)?
-            };
+            if vm.arg(&call, 0).is_undefined() {
+                let id = vm.heap.symbol("");
+                vm.heap.bare_symbols.insert(id);
+                return Ok(Value::Symbol(id));
+            }
+            let text = vm.text_arg(host, &call, 0)?;
             Ok(Value::Symbol(vm.heap.symbol(&text.to_string())))
         },
         proto,

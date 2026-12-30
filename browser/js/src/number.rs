@@ -205,25 +205,66 @@ pub fn to_fixed(value: f64, digits: usize) -> String {
     }
 }
 
+const EXACT_DIGITS: usize = 800;
+
+fn rounded(value: f64, count: usize) -> (String, i32) {
+    let exact = format!("{:.*e}", EXACT_DIGITS, value.abs());
+    let (mantissa, exponent) = exact.split_once('e').unwrap_or((&exact, "0"));
+    let mut exponent: i32 = exponent.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    let rounds_up = digits.get(count).is_some_and(|d| *d >= b'5');
+    digits.resize(count, b'0');
+    if rounds_up {
+        match digits.iter().rposition(|d| *d != b'9') {
+            Some(at) => {
+                digits[at] += 1;
+                digits[at + 1..].fill(b'0');
+            }
+            None => {
+                digits.fill(b'0');
+                digits[0] = b'1';
+                exponent += 1;
+            }
+        }
+    }
+    (digits.into_iter().map(char::from).collect(), exponent)
+}
+
+fn scientific(sign: &str, digits: &str, exponent: i32) -> String {
+    let (first, rest) = digits.split_at(1);
+    let point = if rest.is_empty() { "" } else { "." };
+    format!("{sign}{first}{point}{rest}e{exponent:+}")
+}
+
 pub fn to_exponential(value: f64, digits: Option<usize>) -> String {
     if !value.is_finite() {
         return to_text(value);
     }
-    let text = digits.map_or_else(|| format!("{value:e}"), |d| format!("{value:.d$e}"));
-    match text.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
-        _ => text,
-    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let Some(count) = digits else {
+        let text = format!("{value:e}");
+        return match text.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
+            _ => text,
+        };
+    };
+    let (kept, exponent) = rounded(value, count + 1);
+    scientific(sign, &kept, exponent)
 }
 
 pub fn to_precision(value: f64, digits: usize) -> String {
     if !value.is_finite() {
         return to_text(value);
     }
-    let rounded = format!("{value:.*e}", digits - 1);
-    let exponent: i32 = rounded.split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
-    match (-6..digits as i32).contains(&exponent) {
-        true => format!("{value:.*}", (digits as i32 - 1 - exponent).max(0) as usize),
-        false => to_exponential(value, Some(digits - 1)),
+    let sign = if value < 0.0 { "-" } else { "" };
+    let (kept, exponent) = rounded(value, digits);
+    if !(-6..digits as i32).contains(&exponent) {
+        return scientific(sign, &kept, exponent);
     }
+    if exponent < 0 {
+        return format!("{sign}0.{}{kept}", "0".repeat((-exponent - 1) as usize));
+    }
+    let (whole, part) = kept.split_at(exponent as usize + 1);
+    let point = if part.is_empty() { "" } else { "." };
+    format!("{sign}{whole}{point}{part}")
 }
