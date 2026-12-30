@@ -925,3 +925,23 @@ fn a_search_skips_only_positions_that_cannot_match() {
         "1|22|x,az|CZ|bz,b|b,|a|,no|no,b,é|e,K|k,b,y|xy,0"
     );
 }
+
+#[test]
+fn reflect_set_writes_to_the_receiver() {
+    assert_eq!(
+        run(
+            r#"const sealed = Object.defineProperty({}, 'a', { configurable: true });
+               const first = Reflect.set(Object.getPrototypeOf(sealed), 'a', 1, sealed);
+               const proto = { set b(v) { this.got = v } }, own = {};
+               const second = Reflect.set(proto, 'b', 2, own);
+               const base = { c: 1 }, other = {};
+               Reflect.set(base, 'c', 3, other);
+               const seen = [];
+               const proxy = new Proxy({}, { set(t, k, v, r) { seen.push(k); return Reflect.set(t, k, v, r) } });
+               proxy.d = 4;
+               [first, ({}).a, second, own.got, 'got' in proto, base.c, other.c, proxy.d, seen.join(),
+                Reflect.set(Object.freeze({ e: 1 }), 'e', 2)].join()"#
+        ),
+        "false,,true,2,false,1,3,4,d,false"
+    );
+}

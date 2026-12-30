@@ -706,6 +706,55 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
+    pub fn set_for(&mut self, host: &mut H, target: Obj, key: Key, value: Value, receiver: &Value) -> Outcome<bool> {
+        let mut at = Some(target);
+        while let Some(obj) = at {
+            if let Kind::Proxy(pair, _) = &self.heap.get(obj).kind {
+                let (inner, handler) = &**pair;
+                let (inner, handler) = (inner.clone(), handler.clone());
+                let set = self.known.set;
+                if let Some(trap) = self.trap(host, &handler, set)? {
+                    let name = self.key_value(key);
+                    let done = self.call(host, &trap, handler, &[inner, name, value, receiver.clone()])?;
+                    return Ok(done.truthy());
+                }
+                at = inner.object();
+                continue;
+            }
+            if let Some((old, flags)) = self.get_own(obj, key) {
+                if let Value::Accessor(pair) = old {
+                    let is_set = self.is_callable(&pair.1);
+                    if is_set {
+                        self.call(host, &pair.1, receiver.clone(), &[value])?;
+                    }
+                    return Ok(is_set);
+                }
+                if flags & WRITABLE == 0 {
+                    return Ok(false);
+                }
+                break;
+            }
+            at = self.heap.get(obj).proto;
+        }
+        let mut place = receiver.object();
+        while let Some(Kind::Proxy(pair, _)) = place.map(|o| &self.heap.get(o).kind) {
+            place = pair.0.object();
+        }
+        let Some(place) = place else {
+            return Ok(false);
+        };
+        match self.get_own(place, key) {
+            Some((Value::Accessor(_), _)) => Ok(false),
+            Some((_, flags)) if flags & WRITABLE == 0 => Ok(false),
+            Some((_, flags)) => self.set_own(host, place, key, value, flags).map(|()| true),
+            None if self.heap.get(place).extensible => {
+                self.heap.define(place, key, value, PLAIN);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     fn set_own(&mut self, host: &mut H, obj: Obj, key: Key, value: Value, flags: u8) -> Outcome<()> {
         if key == self.known.length && matches!(self.heap.get(obj).kind, Kind::Array) {
             let length = self.to_number(host, &value)?;

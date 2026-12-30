@@ -109,9 +109,15 @@ pub fn install<H: Host>(vm: &mut Vm<H>) {
         ("get", 2, reflect_get),
         ("set", 3, |vm, host, call| {
             let (target, key, value) = (vm.arg(&call, 0), vm.arg(&call, 1), vm.arg(&call, 2));
+            let receiver = match call.count > 3 {
+                true => vm.arg(&call, 3),
+                false => target.clone(),
+            };
+            let Some(target) = target.object() else {
+                return vm.type_error("Reflect.set needs an object");
+            };
             let key = vm.to_key(host, &key)?;
-            vm.set(host, &target, key, value)?;
-            Ok(true.into())
+            Ok(vm.set_for(host, target, key, value, &receiver)?.into())
         }),
         ("has", 2, |vm, host, call| {
             let (target, key) = (vm.arg(&call, 0), vm.arg(&call, 1));
