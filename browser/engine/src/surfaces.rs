@@ -182,7 +182,7 @@ impl Page {
 
     fn image_pixels(&mut self, node: NodeId) -> Option<Source> {
         let url = self.image_url(node)?;
-        self.want_image(&url);
+        self.want_image(&url, Some(node));
         let loaded = self.resources.get(&url)?;
         let is_tainted = !loaded.is_readable;
         if let Some(pixels) = self.resources.surfaces.decoded.get(&url) {

@@ -520,7 +520,7 @@ impl Page {
             return;
         };
         let was_settled = self.picture_of(node).is_some();
-        self.want_image(&url);
+        self.want_image(&url, Some(node));
         let is_settled = self.picture_of(node).is_some();
         let Some(web) = &mut self.web else {
             return;

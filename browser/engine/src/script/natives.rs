@@ -1094,7 +1094,7 @@ const NATIVES: &[Method] = &[
     ("picture", 1, |vm, page, call| {
         let node = node_arg(vm, &call, 0)?;
         if let Some(url) = page.image_url(node).filter(|u| u.starts_with("data:")) {
-            page.want_image(&url);
+            page.want_image(&url, Some(node));
         }
         match page.picture_of(node) {
             Some((width, height)) => numbers(vm, &[width, height]),

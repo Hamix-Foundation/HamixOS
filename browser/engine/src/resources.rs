@@ -35,6 +35,7 @@ pub struct Resources {
     pub reels: Reels,
     pub surfaces: Surfaces,
     images: QuickMap<Rc<str>, Slot>,
+    cors_tried: std::collections::HashSet<Rc<str>>,
 }
 
 pub fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
@@ -126,6 +127,7 @@ impl Resources {
             reels: Reels::default(),
             surfaces: Surfaces::default(),
             images: QuickMap::default(),
+            cors_tried: Default::default(),
         }
     }
 
@@ -154,9 +156,16 @@ impl Resources {
         url.is_empty() || matches!(self.images.get(url), Some(Slot::Failed))
     }
 
-    pub fn want(&mut self, url: &Rc<str>) -> bool {
-        if url.is_empty() || self.images.contains_key(url) {
+    pub fn want(&mut self, url: &Rc<str>, needs_cors: bool) -> bool {
+        if url.is_empty() {
             return false;
+        }
+        match self.images.get(url) {
+            Some(Slot::Ready(loaded)) if needs_cors && !loaded.is_readable => {
+                return self.cors_tried.insert(url.clone());
+            }
+            Some(_) => return false,
+            None => {}
         }
         if url.starts_with("data:") {
             let slot = decode_data_url(url).map_or(Slot::Failed, |(_, bytes)| load(bytes, true));

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use hxweb_image::Bitmap;
 use hxweb_scene::{Matrix, Scene, Typefaces};
 use hxweb_wire::{
-    Allowed, Destination, Drawn, Failure, Hardware, OPAQUE_PAGE, PickedFile, Referrer, Reply, Request, Response, Url,
+    Allowed, Credentials, Destination, Drawn, Failure, Hardware, OPAQUE_PAGE, PickedFile, Referrer, Reply, Request,
+    Response, Url,
 };
 
 use crate::atom::{Atom, QuickMap, QuickSet};
@@ -62,7 +63,7 @@ pub struct Style {
 
 pub enum Wanted {
     Sheet(NodeId, Vec<usize>),
-    Image(Rc<str>),
+    Image(Rc<str>, Option<Credentials>),
     Font(Rc<str>),
     Sprite(Rc<str>),
     Script(NodeId),
@@ -737,9 +738,9 @@ impl Page {
                 self.script_arrived(node, response);
                 return false;
             }
-            (Wanted::Image(url), response) => {
+            (Wanted::Image(url, cors), response) => {
                 let slot = response.map_or(Slot::Failed, |r| {
-                    let is_readable = self.may_read(&r);
+                    let is_readable = self.may_read(&r, cors);
                     resources::load(r.body, is_readable)
                 });
                 self.resources.settle(&url, slot);
@@ -751,11 +752,41 @@ impl Page {
         true
     }
 
-    fn may_read(&self, response: &Response) -> bool {
-        let own = self.url.origin();
+    fn may_read(&self, response: &Response, cors: Option<Credentials>) -> bool {
+        let is_own = Url::parse(&response.url).is_some_and(|u| u.origin() == self.url.origin());
+        if is_own && !self.home.is_opaque {
+            return true;
+        }
+        let Some(credentials) = cors else {
+            return false;
+        };
+        let asker = self.asker();
+        let origin = Url::parse(&asker).map_or_else(|| "null".into(), |u| u.origin().to_string());
         let allowed = response.header("access-control-allow-origin").map(str::trim);
-        let is_own = Url::parse(&response.url).is_some_and(|u| u.origin() == own);
-        is_own && !self.home.is_opaque || allowed.is_some_and(|o| o == "*" || o == own.to_string())
+        match credentials {
+            Credentials::Include => {
+                let confirmed = response.header("access-control-allow-credentials").map(str::trim);
+                allowed == Some(&origin) && confirmed == Some("true")
+            }
+            Credentials::Omit | Credentials::SameOrigin => allowed.is_some_and(|o| o == "*" || o == origin),
+        }
+    }
+
+    fn cors_mode(&self, node: Option<NodeId>) -> Option<Credentials> {
+        let mode = self.document.attribute(node?, "crossorigin")?;
+        Some(match mode.trim().eq_ignore_ascii_case("use-credentials") {
+            true => Credentials::Include,
+            false => Credentials::SameOrigin,
+        })
+    }
+
+    fn ask_image(&mut self, url: &Rc<str>, cors: Option<Credentials>) {
+        let id = next_number();
+        self.total += 1;
+        self.wanted.insert(id, Wanted::Image(url.clone(), cors));
+        let mut request = Request::get(id, Destination::Image, url.to_string(), Some(self.url.to_string()));
+        request.credentials = cors.unwrap_or_default();
+        self.queue.push(request);
     }
 
     fn is_resized_by(&self, url: &Rc<str>) -> bool {
@@ -994,34 +1025,30 @@ impl Page {
 
     fn want_images(&mut self) {
         self.want_sprites();
-        let mut urls: Vec<Rc<str>> = Vec::new();
+        let mut urls: Vec<(Rc<str>, Option<NodeId>)> = Vec::new();
         for frame in &self.frames {
             let style = &frame.style;
             let backings = style.background.urls().chain(style.mask.urls());
-            urls.extend(backings.map(|u| self.resources.resolve(u)));
+            urls.extend(backings.map(|u| (self.resources.resolve(u), None)));
             if let Kind::Replaced(replaced) = &frame.kind
                 && let Source::Image(url) = &replaced.source
             {
-                urls.push(url.clone());
+                urls.push((url.clone(), frame.node));
             }
             if let Some(Marker::Image(url)) = &frame.marker {
-                urls.push(url.clone());
+                urls.push((url.clone(), None));
             }
             if let Some(content) = &style.content {
                 for part in content.iter() {
                     if let ContentPart::Image(url) = part {
-                        urls.push(self.resources.resolve(url));
+                        urls.push((self.resources.resolve(url), None));
                     }
                 }
             }
         }
-        urls.retain(|u| self.allowed.images || u.starts_with("data:"));
-        let mut count = self.total as usize;
-        for url in urls {
-            if count < MAX_IMAGES && self.resources.want(&url) {
-                count += 1;
-                self.ask(Destination::Image, &url.clone(), Wanted::Image(url));
-            }
+        urls.retain(|u| self.allowed.images || u.0.starts_with("data:"));
+        for (url, node) in urls {
+            self.want_image(&url, node);
         }
     }
 
@@ -1420,9 +1447,11 @@ impl Page {
         }
     }
 
-    pub fn want_image(&mut self, url: &Rc<str>) {
-        if (self.total as usize) < MAX_IMAGES && self.resources.want(url) {
-            self.ask(Destination::Image, url, Wanted::Image(url.clone()));
+    pub fn want_image(&mut self, url: &Rc<str>, node: Option<NodeId>) {
+        let cors = self.cors_mode(node);
+        let is_foreign = cors.is_some() && Url::parse(url).is_some_and(|u| u.origin() != self.url.origin());
+        if (self.total as usize) < MAX_IMAGES && self.resources.want(url, is_foreign) {
+            self.ask_image(url, cors);
         }
     }
 

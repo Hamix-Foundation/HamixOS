@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use hxweb_scene::Typefaces;
 use hxweb_wire::{
-    Allowed, Command, Key, Modifiers, PickedFile, Pointer, Referrer, Reply, Report, Request, Response, Url,
+    Allowed, Command, Credentials, Key, Modifiers, PickedFile, Pointer, Referrer, Reply, Report, Request, Response, Url,
 };
 
 use crate::css::ElementState;
@@ -1638,4 +1638,55 @@ fn text_set_as_the_html_of_a_raw_element_stays_text() {
     let page = tab.page().expect("page");
     let out = page.document.by_id("out").expect("out");
     assert_eq!(page.document.text_content(out), "1:a<b&&c>d &amp;|1:p>q{}|1:<i>&|1:x");
+}
+
+#[test]
+fn a_picture_from_another_site_stays_unread_without_cors() {
+    let html = "<body><script>\
+        const read = (image) => new Promise((done) => {\
+            image.onload = () => {\
+                const context = document.createElement('canvas').getContext('2d');\
+                context.drawImage(image, 0, 0);\
+                try { context.getImageData(0, 0, 1, 1); done('read') } catch (error) { done(error.name) }\
+            };\
+        });\
+        const plain = new Image(), asked = new Image();\
+        asked.crossOrigin = 'anonymous';\
+        Promise.all([read(plain), read(asked)]).then((found) => console.log(found.join()));\
+        plain.src = 'https://other.example/a.png';\
+        asked.src = 'https://other.example/b.png';\
+        </script>";
+    let mut tab = opened(html);
+    let picture = crate::png::encode(1, 1, &[1, 2, 3, 255]);
+    let mut asked = Vec::new();
+    let mut log = Vec::new();
+    for _ in 0..50 {
+        for request in tab.take_requests() {
+            asked.push((request.url.clone(), request.credentials));
+            tab.reply(Reply {
+                id: request.id,
+                outcome: Ok(Response {
+                    status: 200,
+                    url: request.url,
+                    headers: vec![("Access-Control-Allow-Origin".into(), "*".into())],
+                    cookies: None,
+                    body: picture.clone(),
+                }),
+            });
+        }
+        settle(&mut tab);
+        log.extend(tab.take_reports().into_iter().filter_map(|r| match r {
+            Report::Log(text) => Some(text),
+            _ => None,
+        }));
+    }
+    asked.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        asked,
+        [
+            ("https://other.example/a.png".into(), Credentials::Include),
+            ("https://other.example/b.png".into(), Credentials::SameOrigin),
+        ]
+    );
+    assert!(log.iter().any(|l| l == "SecurityError,read"), "{log:?}");
 }
