@@ -925,26 +925,30 @@ impl Declaration {
                     apply_wide(property, *wide, style, parent);
                 }
             }
-            (target, Given::Tokens(tokens)) => {
-                let Some(tokens) = resolve_variables(tokens, &style.variables) else {
-                    return;
-                };
-                let mut parsed = Vec::new();
-                match target {
-                    Target::Longhand(property) => {
-                        if let Some(wide) = wide_keyword(trimmed(&tokens)) {
-                            return apply_wide(*property, wide, style, parent);
-                        }
-                        if let Some(values) = parse_values(&tokens) {
-                            apply_values(*property, &values, style, parent, context);
-                        }
-                    }
-                    Target::Shorthand(name) => {
-                        parse_declaration(name, &tokens, &mut parsed);
-                        parsed.iter().for_each(|d| d.apply(style, parent, context));
-                    }
-                    Target::Custom(_) => {}
+            (Target::Longhand(property), Given::Tokens(tokens)) => {
+                let tokens = resolve_variables(tokens, &style.variables);
+                if let Some(wide) = tokens.as_deref().and_then(|t| wide_keyword(trimmed(t))) {
+                    return apply_wide(*property, wide, style, parent);
                 }
+                let applied = tokens
+                    .as_deref()
+                    .and_then(parse_values)
+                    .and_then(|values| apply_values(*property, &values, style, parent, context));
+                if applied.is_none() {
+                    apply_wide(*property, Wide::Unset, style, parent);
+                }
+            }
+            (Target::Shorthand(name), Given::Tokens(tokens)) => {
+                let mut parsed = Vec::new();
+                if let Some(tokens) = resolve_variables(tokens, &style.variables) {
+                    parse_declaration(name, &tokens, &mut parsed);
+                }
+                if parsed.is_empty() {
+                    for property in longhands(name) {
+                        apply_wide(property, Wide::Unset, style, parent);
+                    }
+                }
+                parsed.iter().for_each(|d| d.apply(style, parent, context));
             }
             _ => {}
         }

@@ -1690,3 +1690,17 @@ fn a_picture_from_another_site_stays_unread_without_cors() {
     );
     assert!(log.iter().any(|l| l == "SecurityError,read"), "{log:?}");
 }
+
+#[test]
+fn a_missing_variable_unsets_the_property() {
+    let log = scripted(
+        "<style>body{font-size:14px} #a{font-size:var(--no)} #b{font:var(--no)} #c{margin:var(--no)}\
+         #d{--x:12;font-size:var(--x)}</style><h2 id=a>a</h2><h2 id=b>b</h2><h2 id=c>c</h2><h2 id=d>d</h2><script>\
+         const of = (id) => getComputedStyle(document.getElementById(id));\
+         console.log([of('a').fontSize, of('b').fontSize, of('b').fontWeight, of('c').marginTop, of('d').fontSize].join())\
+         </script>",
+        &[],
+        Duration::from_millis(400),
+    );
+    assert!(log.iter().any(|l| l == "14px,14px,400,0px,14px"), "{log:?}");
+}

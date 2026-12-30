@@ -407,7 +407,7 @@
       list.push(...sheets);
       adoptSheets(this, list);
     },
-    get styleSheets() { return this.querySelectorAll("style").map((node) => node.sheet); },
+    get styleSheets() { return [...this.querySelectorAll("style")].map((node) => node.sheet).filter(Boolean); },
   };
   class ShadowRoot extends DocumentFragment {
     constructor() { illegal(); }
