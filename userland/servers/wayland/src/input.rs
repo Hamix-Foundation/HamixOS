@@ -1,5 +1,8 @@
+use hxkeymap::LayoutNumber;
 use nook_ui::Cursor;
 use nook_ui::app::Sides;
+
+use crate::keymap::Keymap;
 
 pub const REPEAT: u32 = 2;
 pub const WHEEL_STEP: f32 = 10.0;
@@ -20,6 +23,7 @@ const LOCK: u32 = 1 << 1;
 const CONTROL: u32 = 1 << 2;
 const ALT: u32 = 1 << 3;
 const LOGO: u32 = 1 << 6;
+const THIRD_LEVEL: u32 = 1 << 7;
 
 pub fn is_modifier(code: u16) -> bool {
     code == CAPS_LOCK || HELD.iter().any(|&(c, _)| c == code)
@@ -29,6 +33,8 @@ pub fn is_modifier(code: u16) -> bool {
 pub struct Modifiers {
     held: [bool; 8],
     caps: bool,
+    layout: LayoutNumber,
+    group: u32,
 }
 
 const HELD: [(u16, u32); 8] = [
@@ -59,11 +65,30 @@ impl Modifiers {
         }
     }
 
+    pub fn set_layout(&mut self, number: u8, keymap: &Keymap) -> bool {
+        let layout = LayoutNumber::new(number).unwrap_or_default();
+        let group = keymap.group(layout);
+        let changed = (layout, group) != (self.layout, self.group);
+        (self.layout, self.group) = (layout, group);
+        changed
+    }
+
+    pub const fn group(&self) -> u32 {
+        self.group
+    }
+
+    fn bit(&self, code: u16, bit: u32) -> u32 {
+        match code == RIGHT_ALT && self.layout.layout().has_third_level() {
+            true => THIRD_LEVEL,
+            false => bit,
+        }
+    }
+
     pub fn depressed(&self) -> u32 {
         HELD.iter()
             .zip(self.held)
             .filter(|&(_, down)| down)
-            .fold(0, |mask, (&(_, bit), _)| mask | bit)
+            .fold(0, |mask, (&(code, bit), _)| mask | self.bit(code, bit))
     }
 
     pub fn logo(&self) -> bool {

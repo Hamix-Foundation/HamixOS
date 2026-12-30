@@ -306,9 +306,17 @@ impl<T: Clone> Menu<T> {
 #[cfg(test)]
 mod tests {
     use super::{Menu, Outcome, Row};
-    use crate::roles::faces;
     use hxdraw::Rect;
     use hxkeymap::Key;
+    use hxweb_scene::Typefaces;
+
+    const SANS: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Regular.ttf");
+    const BOLD: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSans-Bold.ttf");
+    const MONO: &[u8] = include_bytes!("../../../userland/font/fonts/noto/NotoSansMono-Regular.ttf");
+
+    fn faces() -> Option<Typefaces<'static>> {
+        Typefaces::parse(SANS, BOLD, MONO)
+    }
 
     fn menu() -> Menu<u32> {
         let inner = vec![
@@ -322,30 +330,30 @@ mod tests {
             Row::line(),
             Row::new("Last", 9),
         ];
-        Menu::open(rows, faces().unwrap(), (380, 10), true, Rect::sized(400, 300))
+        Menu::open(rows, &faces().unwrap(), (380, 10), true, Rect::sized(400, 300))
     }
 
     #[test]
     fn keys_walk_over_the_choices() {
         let (mut menu, faces) = (menu(), faces().unwrap());
-        assert_eq!(menu.key(Key::Down, faces), Outcome::Stay);
-        assert_eq!(menu.key(Key::Right, faces), Outcome::Stay);
-        assert_eq!(menu.key(Key::Down, faces), Outcome::Stay);
-        assert_eq!(menu.key(Key::Enter, faces), Outcome::Chosen(3));
-        assert_eq!(menu.key(Key::Left, faces), Outcome::Stay);
-        assert_eq!(menu.key(Key::Up, faces), Outcome::Stay);
-        assert_eq!(menu.key(Key::Enter, faces), Outcome::Chosen(9));
+        assert_eq!(menu.key(Key::Down, &faces), Outcome::Stay);
+        assert_eq!(menu.key(Key::Right, &faces), Outcome::Stay);
+        assert_eq!(menu.key(Key::Down, &faces), Outcome::Stay);
+        assert_eq!(menu.key(Key::Enter, &faces), Outcome::Chosen(3));
+        assert_eq!(menu.key(Key::Left, &faces), Outcome::Stay);
+        assert_eq!(menu.key(Key::Up, &faces), Outcome::Stay);
+        assert_eq!(menu.key(Key::Enter, &faces), Outcome::Chosen(9));
     }
 
     #[test]
     fn a_list_opens_under_the_pointer_and_stays_inside() {
         let (mut menu, faces) = (menu(), faces().unwrap());
-        assert!(menu.moved(250, 55, faces));
+        assert!(menu.moved(250, 55, &faces));
         assert_eq!(menu.levels.len(), 2);
         let bounds = Rect::sized(400, 300);
         for level in &menu.levels {
             assert_eq!(level.area.intersect(&bounds), level.area);
         }
-        assert_eq!(menu.click(399, 299, faces), Outcome::Close);
+        assert_eq!(menu.click(399, 299, &faces), Outcome::Close);
     }
 }

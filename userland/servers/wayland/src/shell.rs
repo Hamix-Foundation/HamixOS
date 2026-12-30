@@ -989,7 +989,7 @@ impl<'c> Client<'c> {
             KEY => {
                 let windowing = self.modifiers.logo();
                 if !windowing || input::is_modifier(event.code) {
-                    self.key(ctx, event.code, event.value, now_ms());
+                    self.key(ctx, event);
                 }
                 self.toplevel_of(surface)
                     .and_then(|t| t.frame.as_mut())
@@ -1069,7 +1069,7 @@ impl<'c> Client<'c> {
                     self.pointer_leave(ctx);
                 }
             }
-            KEY => self.key(ctx, event.code, event.value, now_ms()),
+            KEY => self.key(ctx, event),
             _ => {}
         }
     }

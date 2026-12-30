@@ -109,8 +109,12 @@ impl<'c> Menu<'c> {
         ui.set_text(self.search, &shown);
         ui.set_scroll(self.list, 0);
         let mut any = false;
+        let is_name = self.launchers.iter().any(|(_, e)| e.is_named(&self.query));
         for (id, entry) in &self.launchers {
-            let visible = entry.matches(&self.query);
+            let visible = match is_name {
+                true => entry.is_named(&self.query),
+                false => entry.matches(&self.query),
+            };
             any |= visible;
             ui.set_hidden(*id, !visible);
         }

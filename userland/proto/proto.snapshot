@@ -534,12 +534,13 @@ protocol hxswap 1.0
   error 13 NoMemory
   error 15 Io
   error 20 NotPermitted
-protocol hxwin 1.10
+protocol hxwin 1.11
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
   struct Toplevel { surface: u32, state: u8, title: bytes<96> }
   struct Point { x: i32, y: i32 }
+  struct Keyboard { layouts: bytes<4>, current: u8, shortcut: u8 }
   message 16 session() -> cap
   message 17 screen() -> Size
   message 18 create(width: u32, height: u32) -> u32
@@ -569,6 +570,9 @@ protocol hxwin 1.10
   message 42 identity(surface: u32) -> bytes<64>
   message 43 seat(user: u32) -> ()
   message 44 invite(process: u64) -> ()
+  message 45 keyboard() -> Keyboard
+  message 46 set_keyboard(layouts: bytes<4>, shortcut: u8) -> ()
+  message 47 choose_layout(layout: u8) -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions
@@ -586,6 +590,7 @@ protocol hxwin 1.10
   error 15 NotManager
   error 16 BadConfinement
   error 17 NotPermitted
+  error 18 BadLayout
 protocol hxnet 1.10
   struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
   struct Time { seconds: i64, nanos: u32 }

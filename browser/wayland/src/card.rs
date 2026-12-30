@@ -17,11 +17,13 @@ const KEYS_ROW: u32 = 30;
 const CAP_HEIGHT: u32 = 21;
 const CAP_GAP: i32 = 4;
 
-const ABOUT: (u32, u32) = (400, 396);
-const LOGO: u32 = 72;
-const NAME_SIZE: f32 = 20.0;
+const ABOUT: (u32, u32) = (400, 354);
+const LOGO: u32 = 64;
+const LOGO_GAP: u32 = 18;
+const NAME_SIZE: f32 = 27.0;
 const FACT_ROW: u32 = 27;
 const FACT_NAME: u32 = 130;
+const NAME: &str = "Nook Browser";
 const SOURCE: &str = "github.com/Hamix-Foundation/HamixOS";
 const SOURCE_ADDRESS: &str = "https://github.com/Hamix-Foundation/HamixOS";
 
@@ -41,13 +43,6 @@ const KEYS: [(&str, &str); 15] = [
     ("F10", "Open the menu"),
     ("Middle button", "Open a link in a new tab, close a tab"),
     ("Ctrl Q", "Quit"),
-];
-
-const FACTS: [(&str, &str); 4] = [
-    ("Engine", "hxweb, written in Rust"),
-    ("Connections", "rustls with AWS-LC"),
-    ("Pages", "each in its own sandbox"),
-    ("Licence", "GPL-3.0-or-later"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +70,7 @@ pub enum Answer {
 pub struct Card {
     subject: Subject,
     over: Part,
+    connections: &'static str,
 }
 
 pub fn close_button(panel: Rect) -> Rect {
@@ -144,10 +140,11 @@ fn draw_caps(brush: &mut Brush, theme: &Theme, keys: &str, row: Rect) {
 }
 
 impl Card {
-    pub const fn new(subject: Subject) -> Self {
+    pub const fn new(subject: Subject, connections: &'static str) -> Self {
         Self {
             subject,
             over: Part::Outside,
+            connections,
         }
     }
 
@@ -237,16 +234,23 @@ impl Card {
     }
 
     fn draw_about(&self, brush: &mut Brush, theme: &Theme, panel: Rect) {
-        let across = |y: i32, tall: u32| Rect::new(panel.x, panel.y + y, panel.width, tall);
-        let logo = Rect::new(panel.x + (panel.width - LOGO) as i32 / 2, panel.y + 26, LOGO, LOGO);
-        brush.round(logo, 16, theme.accent);
-        brush.icon(Icon::Globe, logo, 46.0, theme.accent_text);
-        draw_centred(brush, "Nook Browser", across(108, 30), NAME_SIZE, theme.text);
+        let name_width = text_width(brush.faces(), NAME, NAME_SIZE).ceil() as u32 + 2;
+        let start = panel.x + (panel.width - LOGO - LOGO_GAP - name_width) as i32 / 2;
+        let logo = Rect::new(start, panel.y + 38, LOGO, LOGO);
+        brush.logo(logo, theme.accent);
+        let beside = |y: i32, tall: u32| Rect::new(start + (LOGO + LOGO_GAP) as i32, logo.y + y, name_width, tall);
+        brush.label(NAME, beside(4, 34), NAME_SIZE, theme.text);
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
-        draw_centred(brush, version, across(136, 20), SMALL, theme.muted);
+        brush.label(version, beside(40, 20), SMALL, theme.muted);
         let left = panel.x + PADDING as i32 + 6;
-        for (index, (name, value)) in FACTS.iter().enumerate() {
-            let y = panel.y + 172 + index as i32 * FACT_ROW as i32;
+        let facts = [
+            ("Engine", "hxweb, written in Rust"),
+            ("Connections", self.connections),
+            ("Pages", "each in its own sandbox"),
+            ("Licence", "GPL-3.0-or-later"),
+        ];
+        for (index, (name, value)) in facts.iter().enumerate() {
+            let y = panel.y + 130 + index as i32 * FACT_ROW as i32;
             brush.label(name, Rect::new(left, y, FACT_NAME, FACT_ROW), TEXT_SIZE, theme.muted);
             let room = panel.width - 2 * PADDING - FACT_NAME;
             let text = Rect::new(left + FACT_NAME as i32, y, room, FACT_ROW);

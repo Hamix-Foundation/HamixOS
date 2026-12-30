@@ -261,7 +261,12 @@ const SHARED_LINK_FLAGS: [&str; 14] = [
 ];
 const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
-pub const STD_PROGRAMS: [Program; 10] = [
+pub const STD_PROGRAMS: [Program; 11] = [
+    Program {
+        package: "hxweb-processes",
+        bin: "nook-browser-wayland",
+        path: "usr/libexec/nook-browser-wayland",
+    },
     Program {
         package: "hxweb-processes",
         bin: "hxweb-page",

@@ -6,15 +6,16 @@
 The Guardian, fsf.org, MDN.
 
 ```sh
-nook-browser                               # або меню Nook → Browser
+nook-browser                               # або меню Nook → Nook Browser
 nook-browser https://uk.wikipedia.org/
+nook-browser --wayland                     # HamixOS: вікно Wayland з тим самим інтерфейсом, що й на Linux
 cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий браузер у вікні Wayland на Linux
 ```
 
 На Linux змінна середовища `NOOK_CONSOLE=1` друкує в термінал консоль сторінки та помилки її скриптів.
 
 `cargo xtask nook-browser-linux` збирає браузер за профілем виконання (PGO): спершу інструментовану версію, яка без
-мережі й вікна проходить вбудовану сторінку (`nook-browser-linux --train`, `browser/linux/src/training.html`), а потім
+мережі й вікна проходить вбудовану сторінку (`nook-browser --train`, `browser/linux/src/training.html`), а потім
 остаточну. Профіль `target/pgo/browser.profdata` оновлюється раз на тиждень; щоб зняти його раніше, видаліть файл.
 Потрібен `llvm-profdata` (пакет `llvm`) тієї самої версії LLVM, що й у `rustc`; без нього збірка звичайна.
 
@@ -130,7 +131,15 @@ cargo xtask nook-browser-linux https://uk.wikipedia.org/   # той самий �
 Без JavaScript сторінка показує `noscript`. Вікно на Linux має ті самі перемикачі в меню
 Settings.
 
-## Вікно на Linux
+## Вікно Wayland
+
+Вікно живе в крейті `nook-browser-wayland` і спільне для двох систем. На Linux його відкриває програма з `browser/linux`, у
+HamixOS — `nook-browser --wayland`, який стає програмою `/usr/libexec/nook-browser-wayland`. Кожна з них каже вікну, як
+запустити процес сторінки, відео й програму для файлів (`Host`).
+
+У HamixOS вікно бере тему й акцентний колір системи: читає `nook.conf` користувача та системи, `theme.conf` і прості кольори з
+`nook.css` вибраної теми. Зміна в «Налаштуваннях» з'являється у вікні за секунду. Пункт меню Settings → Same Look as the
+System повертає власний вигляд браузера.
 
 Вкладки стоять у заголовку вікна: їх можна перетягувати, закривати середньою кнопкою, відкривати закриту знову. Нижче —
 кнопки, поле адреси з підказками з історії й закладок, зірочка закладки, масштаб сторінки й меню. Є пошук на сторінці,

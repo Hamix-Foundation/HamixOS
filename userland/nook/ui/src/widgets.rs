@@ -35,7 +35,9 @@ impl Ui {
         let radio = self.add(parent, row.role(Role::Radio).checked(checked));
         let words = self.add(radio, Spec::new("box").grow(1).shrink());
         self.add(words, Spec::label(title));
-        self.add(words, Spec::label(hint).class("hint").wrap());
+        if !hint.is_empty() {
+            self.add(words, Spec::label(hint).class("hint").wrap());
+        }
         let middle = self.add(radio, Spec::new("box"));
         self.add(middle, Spec::new("box").grow(1));
         self.add(middle, Spec::new("indicator"));

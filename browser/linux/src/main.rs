@@ -1,45 +1,37 @@
-mod brush;
-mod card;
-mod chrome;
-mod commands;
-mod display;
-mod engine;
-mod field;
-mod finder;
-mod frame;
-mod icons;
-mod keyboard;
-mod memory;
-mod menu;
-mod picker;
-mod pipes;
-mod player;
 mod roles;
-mod sheet;
-mod shelf;
-mod socket;
-mod theme;
 mod training;
-mod window;
 
-use std::process::ExitCode;
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 
-use nook_browser_core::{START, resolve};
+use nook_browser_wayland::{Helper, Host};
 
-pub enum Event {
-    Descriptor(std::os::fd::OwnedFd),
-    Display(u32, u16, Vec<u8>),
-    Input(display::Input),
-    Page,
-    Gone,
+fn page() -> Command {
+    let mut program = Command::new(roles::OWN_PROGRAM);
+    program.arg(roles::PAGE).env_clear();
+    program
+}
+
+fn helper(helper: Helper) -> Option<PathBuf> {
+    let (name, variable) = match helper {
+        Helper::Media => ("hxweb-media", "HXWEB_MEDIA"),
+        Helper::Gpu => ("hxweb-gpu", "HXWEB_GPU"),
+    };
+    let beside = || Some(std::env::current_exe().ok()?.with_file_name(name));
+    let path = std::env::var_os(variable).map(PathBuf::from).or_else(beside)?;
+    path.is_file().then_some(path)
 }
 
 fn run() -> std::io::Result<()> {
-    let faces = roles::faces().ok_or(std::io::ErrorKind::InvalidData)?;
-    let (sender, events) = mpsc::channel();
-    let url = std::env::args().nth(1).map_or_else(|| START.into(), |a| resolve(&a));
-    window::Window::new(faces, sender)?.run(&events, &url)
+    let host = Host {
+        faces: roles::faces().ok_or(std::io::ErrorKind::InvalidData)?,
+        connections: "rustls with AWS-LC",
+        page,
+        helper,
+        opener: "xdg-open",
+        look: None,
+    };
+    nook_browser_wayland::run(host, std::env::args().nth(1).as_deref())
 }
 
 fn main() -> ExitCode {
@@ -49,7 +41,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("nook-browser-linux: {e}");
+            eprintln!("nook-browser: {e}");
             ExitCode::FAILURE
         }
     }

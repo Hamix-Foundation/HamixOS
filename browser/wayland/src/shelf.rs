@@ -22,6 +22,7 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub allowed: Allowed,
+    pub follows_system: bool,
     pub is_dark: bool,
     pub has_dark_pages: bool,
     pub shows_bookmarks: bool,
@@ -32,6 +33,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             allowed: Allowed::default(),
+            follows_system: true,
             is_dark: true,
             has_dark_pages: false,
             shows_bookmarks: true,
@@ -81,7 +83,7 @@ fn save(folder: Option<&Path>, name: &str, text: &str) {
     if let Some(folder) = folder
         && let Err(e) = write(folder, name, text)
     {
-        eprintln!("nook-browser-linux: cannot save the {name}: {e}");
+        eprintln!("nook-browser: cannot save the {name}: {e}");
     }
 }
 
@@ -117,12 +119,13 @@ fn lines(pages: &[Page]) -> String {
 }
 
 impl Settings {
-    fn parts(&mut self) -> [(&'static str, &mut bool); 7] {
+    fn parts(&mut self) -> [(&'static str, &mut bool); 8] {
         [
             ("javascript", &mut self.allowed.scripts),
             ("styles", &mut self.allowed.styles),
             ("images", &mut self.allowed.images),
             ("fonts", &mut self.allowed.fonts),
+            ("system-theme", &mut self.follows_system),
             ("dark", &mut self.is_dark),
             ("dark-pages", &mut self.has_dark_pages),
             ("bookmarks-bar", &mut self.shows_bookmarks),

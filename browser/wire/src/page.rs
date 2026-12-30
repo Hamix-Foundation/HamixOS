@@ -114,6 +114,10 @@ pub enum Command {
         url: String,
         fresh: bool,
     },
+    Recall {
+        answer: u32,
+        url: String,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -218,6 +222,7 @@ pub enum Report {
         url: String,
         same_document: bool,
     },
+    Kept(u32),
     Title(String),
     Scene(Scene),
     Bitmap {
@@ -293,6 +298,11 @@ impl Command {
                 w.byte(0);
                 w.text(url);
                 w.flag(*fresh);
+            }
+            Self::Recall { answer, url } => {
+                w.byte(14);
+                w.number(*answer);
+                w.text(url);
             }
             Self::Resize { width, height, dark } => {
                 w.byte(1);
@@ -416,6 +426,10 @@ impl Command {
                 }
             }
             6 => Self::Stop,
+            14 => Self::Recall {
+                answer: r.number()?,
+                url: r.text()?,
+            },
             7 => Self::Film(Notice::decode(r.block()?)?),
             8 => Self::Visible(r.flag()?),
             9 => Self::Copy { cut: r.flag()? },
@@ -452,6 +466,10 @@ impl Report {
                 w.text(url);
             }
             Self::Failed => w.byte(23),
+            Self::Kept(answer) => {
+                w.byte(24);
+                w.number(*answer);
+            }
             Self::Committed { url, same_document } => {
                 w.byte(1);
                 w.text(url);
@@ -610,6 +628,7 @@ impl Report {
             17 => Self::Copied(r.text()?),
             18 => Self::Menu,
             23 => Self::Failed,
+            24 => Self::Kept(r.number()?),
             21 => Self::HoldsWheel(r.flag()?),
             22 => Self::Unwheeled {
                 x: r.coordinate()?,

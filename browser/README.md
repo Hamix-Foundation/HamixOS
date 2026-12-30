@@ -1,3 +1,5 @@
+<img src="../docs/images/nook-browser.svg" width="96" alt="Nook Browser logo">
+
 # Nook Browser
 
 A web browser written from scratch in Rust: its own TLS, HTTP, HTML, CSS, JavaScript, images and layout.
@@ -8,8 +10,9 @@ Names: `nook-browser*` is the application a person sees, `hxweb*` is the engine 
 | Directory | Crate | Contents |
 |---|---|---|
 | `app`, `app/core` | `nook-browser`, `nook-browser-core` | the window on HamixOS: tabs, address bar, history |
-| `linux` | `nook-browser-linux` | the same browser in a Wayland window on Linux (`cargo xtask nook-browser-linux`) |
-| `processes` | `hxweb-processes` | `hxweb-page` (one per tab) and `hxweb-fetch` (network) |
+| `wayland` | `nook-browser-wayland` | the Wayland window shared by Linux and HamixOS (`nook-browser --wayland`) |
+| `linux` | `nook-browser-linux` | the Linux program: that window, the sandboxed processes and rustls (`cargo xtask nook-browser-linux`) |
+| `processes` | `hxweb-processes` | HamixOS programs: `hxweb-page` (one per tab), `hxweb-fetch` (network), `nook-browser-wayland` |
 | `engine` | `hxweb` | HTML, CSS, layout, SVG, forms, DOM bindings |
 | `js` | `hxweb-js` | JavaScript |
 | `net` | `hxweb-net` | HTTP, cookies, cache, origin rules |

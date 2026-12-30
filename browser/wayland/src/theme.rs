@@ -79,12 +79,20 @@ const LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    pub const DARK: Self = DARK;
+    pub const LIGHT: Self = LIGHT;
+
+    #[must_use]
+    pub fn with_accent(self, accent: Color) -> Self {
+        Self {
+            accent,
+            selection: glass(SELECTION_ALPHA, accent.0),
+            ..self
+        }
+    }
+
     pub fn new(is_dark: bool, accent: usize) -> Self {
         let (_, accent) = ACCENTS.get(accent).copied().unwrap_or(ACCENTS[0]);
-        Self {
-            accent: Color(accent),
-            selection: glass(SELECTION_ALPHA, accent),
-            ..if is_dark { DARK } else { LIGHT }
-        }
+        if is_dark { DARK } else { LIGHT }.with_accent(Color(accent))
     }
 }

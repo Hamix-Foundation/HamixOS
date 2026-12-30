@@ -7,6 +7,7 @@ mod client;
 mod constraints;
 mod data;
 mod input;
+mod keymap;
 mod memory;
 mod protocol;
 mod shell;
@@ -19,13 +20,15 @@ use alloc::vec::Vec;
 
 use hxdisplay::Connection;
 use hxproto::proc::{self, STDIN};
-use hxproto::vfs::{self, CREATE, READ, READY_READ, TRUNCATE, WRITE};
+use hxproto::vfs::{self, READY_READ};
+use hxproto::window::KEY;
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::println;
 use hxrt::time::{self, Timer};
 
-use client::{Client, Context, Fault, Keymap};
+use client::{Client, Context, Fault};
+use keymap::Keymap;
 use watch::{FIRST_CLIENT_BIT, FRAME_BIT, LISTENER_BIT, TRANSFER_BIT, Watch};
 
 hxrt::main!(main);
@@ -35,8 +38,6 @@ const DEFAULT_DISPLAY: &str = "wayland-0";
 const SOCKET_MODE: u16 = 0o600;
 const BACKLOG: u32 = 16;
 const MAX_CLIENTS: usize = 32;
-const KEYMAP_PATH: &str = "/usr/share/X11/xkb/keymap/hamixos-us.xkb";
-const MAX_KEYMAP_BYTES: usize = 1 << 20;
 
 fn variable(name: &str) -> Option<String> {
     hxrt::environment().find_map(|entry| {
@@ -111,6 +112,11 @@ impl<'c> Server<'c> {
 
     fn route(&mut self, ctx: &mut Context<'c>, connection: &Connection) {
         while let Some(event) = connection.event() {
+            if event.kind == KEY && ctx.keymap.refresh(ctx.root, connection, event.layout()) {
+                for client in &mut self.clients {
+                    client.keymap_changed(&ctx.keymap);
+                }
+            }
             let owner = self.clients.iter_mut().find_map(|c| c.owns(&event).map(|s| (c, s)));
             if let Some((client, surface)) = owner {
                 client.window_event(ctx, surface, &event);
@@ -179,39 +185,6 @@ fn listen(root: &vfs::Client, path: &str) -> Option<vfs::Client> {
     Some(listener)
 }
 
-fn read_whole(root: &vfs::Client, path: &str) -> Option<Vec<u8>> {
-    let file = root.open_path(path, READ, 0).ok()?;
-    let mut text = Vec::new();
-    let complete = loop {
-        match file.read(vfs::IO_BYTES as u32) {
-            Ok(chunk) if chunk.as_slice().is_empty() => break true,
-            Ok(chunk) if text.len() + chunk.as_slice().len() <= MAX_KEYMAP_BYTES => {
-                text.extend_from_slice(chunk.as_slice())
-            }
-            _ => break false,
-        }
-    };
-    let _ = file.release();
-    complete.then_some(text)
-}
-
-fn keymap(root: &vfs::Client, runtime: &str) -> Option<Keymap> {
-    let path = format!("{runtime}/.hxwayland-keymap");
-    let file = root
-        .open_path(&path, READ | WRITE | CREATE | TRUNCATE, SOCKET_MODE)
-        .ok()?;
-    let _ = root.remove(wire_path(&path)?, false);
-    let Some(mut text) = read_whole(root, KEYMAP_PATH) else {
-        println!("hxwayland: no keymap at {KEYMAP_PATH}, clients get none");
-        return Some(Keymap::none(file));
-    };
-    text.push(0);
-    match file.write_all(&text) {
-        Ok(()) => Some(Keymap::xkb(file, text.len() as u32)),
-        Err(_) => Some(Keymap::none(file)),
-    }
-}
-
 fn main() -> i32 {
     hxproto::proc::grow_from_parent();
     let display = variable("WAYLAND_DISPLAY").unwrap_or_else(|| String::from(DEFAULT_DISPLAY));
@@ -238,13 +211,13 @@ fn main() -> i32 {
         connection.waker_for(FRAME_BIT).map(Timer::new),
     );
     let (Some(listener), Some(keymap), (Ok(listener_waker), Ok(transfer_waker), Ok(Ok(frame_timer)))) =
-        (listener, keymap(&root, &runtime), wakers)
+        (listener, Keymap::new(&root, &runtime, &connection), wakers)
     else {
         println!("hxwayland: cannot start");
         return 1;
     };
     println!("hxwayland: listening on {path}");
-    let mut ctx = Context::new(&connection, &keymap, &root);
+    let mut ctx = Context::new(&connection, keymap, &root);
     let mut server = Server {
         listener,
         listener_watch: Watch::new(listener_waker, LISTENER_BIT),

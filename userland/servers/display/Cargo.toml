@@ -24,6 +24,7 @@ bench = false
 [dependencies]
 hxdraw = { path = "../../draw" }
 hxgpu = { path = "../gpu" }
+hxkeymap = { path = "../../keymap" }
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }
 

@@ -820,6 +820,30 @@ fn login_mode_dialog(machine: &mut Machine, screen: (usize, usize)) -> Result<()
     machine.snapshot("settings-login")
 }
 
+fn layouts(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    settings_page(machine, "keyboard", screen)?;
+    machine.expect("nook-settings: switch none at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let trial = reported(machine, "nook-settings: keyboard trial at ")?;
+    click(machine, trial, screen.0, screen.1)?;
+    machine.press("q")?;
+    machine.expect("nook-settings: tried q", STEP_BUDGET)?;
+    machine.press("alt-shift")?;
+    machine.expect("nook: layout ua", STEP_BUDGET)?;
+    machine.press("q")?;
+    machine.expect("nook-settings: tried qй", STEP_BUDGET)?;
+    machine.snapshot("settings-keyboard")?;
+    let button = reported(machine, "nook: tray Layout at ")?;
+    click(machine, button, screen.0, screen.1)?;
+    machine.expect("nook: layout menu open", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("layout-menu")?;
+    for key in ["down", "ret"] {
+        machine.press(key)?;
+    }
+    machine.expect("nook: layout us", STEP_BUDGET)
+}
+
 fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> Result<(), String> {
     let start = reported(machine, NOOK_START)?;
     click(machine, start, width, height)?;
@@ -838,6 +862,7 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     }
     login_mode_dialog(machine, (width, height))?;
     time_zone(machine, (width, height))?;
+    layouts(machine, (width, height))?;
     settings_page(machine, "theme", (width, height))?;
     machine.expect("nook-settings: theme Nook-Dark at ", STEP_BUDGET)?;
     machine.expect("\n", STEP_BUDGET)?;
@@ -1192,6 +1217,7 @@ fn terminal(machine: &mut Machine, width: usize, height: usize, ports: Ports, du
     wayland_client(machine)?;
     resize_outline(machine, width, height, dump)?;
     packaged_apps(machine, ports.light)?;
+    wayland_browser(machine, dump)?;
     if ports.light {
         havoc(machine)?;
         type_text(machine, "fastfetch\n")?;
@@ -1393,6 +1419,52 @@ fn packaged_apps(machine: &mut Machine, ports: bool) -> Result<(), String> {
     Ok(())
 }
 
+const VIOLET: Colour = Colour(0xa4, 0x7f, 0xe0);
+const LOOK_CHANGE: [&str; 5] = [
+    "cd; cd .config; cp nook.conf /tmp/look\n",
+    "echo accent = Violet > new\n",
+    "cat nook.conf >> new\n",
+    "sleep 20 && mv new nook.conf &\n",
+    "nook-browser --wayland\n",
+];
+const LOOK_RETURN: &str = "cp /tmp/look nook.conf; cd /\n";
+
+fn screen_has(machine: &mut Machine, dump: &Path, colour: Colour) -> Result<bool, String> {
+    let image = dump_screen(machine, dump, None)?;
+    Ok((0..image.height()).any(|y| (0..image.width()).any(|x| image.at(x, y) == colour)))
+}
+
+fn wayland_browser(machine: &mut Machine, dump: &Path) -> Result<(), String> {
+    for line in LOOK_CHANGE {
+        type_text(machine, line)?;
+        std::thread::sleep(HOVER_SETTLE);
+    }
+    if let Err(e) = machine.expect("Nook Browser\" at ", PAGE_BUDGET) {
+        machine.snapshot("wayland-browser-failed")?;
+        return Err(e);
+    }
+    std::thread::sleep(SETTLE);
+    machine.snapshot("wayland-browser")?;
+    let started = Instant::now();
+    while !screen_has(machine, dump, VIOLET)? {
+        if started.elapsed() > STEP_BUDGET {
+            return Err("the browser does not follow the accent of the system".into());
+        }
+        std::thread::sleep(HOVER_SETTLE);
+    }
+    machine.snapshot("wayland-browser-violet")?;
+    type_text(machine, "typed")?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("wayland-browser-typed")?;
+    machine.press("ctrl-q")?;
+    if let Err(e) = machine.expect(" disconnected", STEP_BUDGET) {
+        machine.snapshot("wayland-browser-failed")?;
+        return Err(e);
+    }
+    machine.expect("nook: 1 windows on the taskbar", STEP_BUDGET)?;
+    type_text(machine, LOOK_RETURN)
+}
+
 fn type_text(machine: &mut Machine, text: &str) -> Result<(), String> {
     for c in text.chars() {
         let key = match c {
@@ -1423,7 +1495,7 @@ const SERIAL_BATCH: usize = 8;
 const SERIAL_PAUSE: Duration = Duration::from_millis(60);
 const SETTLE: Duration = Duration::from_secs(3);
 
-const HAVOC_CLIENT: u32 = 3;
+const HAVOC_CLIENT: u32 = 4;
 
 fn havoc(machine: &mut Machine) -> Result<(), String> {
     type_text(machine, "havoc\n")?;

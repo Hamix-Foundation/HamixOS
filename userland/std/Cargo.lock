@@ -21,6 +21,10 @@ name = "hxfont"
 version = "0.1.0"
 
 [[package]]
+name = "hxkeymap"
+version = "0.1.0"
+
+[[package]]
 name = "hxlibc-link"
 version = "0.1.0"
 
@@ -75,6 +79,10 @@ dependencies = [
  "hxregex",
  "hxsign",
 ]
+
+[[package]]
+name = "hxwayland-wire"
+version = "0.1.0"
 
 [[package]]
 name = "hxweb"
@@ -139,6 +147,7 @@ dependencies = [
  "hxweb-scene",
  "hxweb-tls",
  "hxweb-wire",
+ "nook-browser-wayland",
 ]
 
 [[package]]
@@ -161,6 +170,27 @@ name = "hxweb-wire"
 version = "0.1.0"
 dependencies = [
  "hxweb-scene",
+]
+
+[[package]]
+name = "nook-browser-core"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxweb-scene",
+ "hxweb-wire",
+]
+
+[[package]]
+name = "nook-browser-wayland"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxkeymap",
+ "hxwayland-wire",
+ "hxweb-scene",
+ "hxweb-wire",
+ "nook-browser-core",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use hxdisplay::{Connection, Window, WindowError};
 use hxdraw::{Color, Damage, ImageMut, Rect};
-use hxkeymap::{Key, Keymap};
+use hxkeymap::{Key, Keymap, LayoutNumber};
 use hxproto::window::{
     BUTTONS, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event, FOCUS_IN,
     FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, WHEEL,
@@ -38,6 +38,7 @@ const MIN_WIDTH: u32 = 160;
 const MIN_HEIGHT: u32 = 100;
 const DIALOG_WIDTH: u32 = 400;
 const DIALOG_HEIGHT: u32 = 180;
+const DIALOG_BRAND: u32 = 60;
 const DIALOG_MARGIN: u32 = 24;
 
 const _: () = assert!(Cursor::Default.code() == CURSOR_DEFAULT && Cursor::Text.code() == CURSOR_TEXT);
@@ -668,7 +669,12 @@ impl<'c> AppWindow<'c> {
     }
 
     pub fn message(&mut self, id: u32, title: &str, text: &str, buttons: &[&str]) -> Result<(), WindowError> {
-        self.open_dialog(id, title, text, None, buttons)
+        self.open_dialog(id, title, text, None, None, buttons)
+    }
+
+    pub fn introduce(&mut self, id: u32, icon: &Icon, name: &str, text: &str) -> Result<(), WindowError> {
+        let title = alloc::format!("About {name}");
+        self.open_dialog(id, &title, text, Some((icon, name)), None, &["Close"])
     }
 
     pub fn prompt(&mut self, id: u32, prompt: &Prompt) -> Result<(), WindowError> {
@@ -678,7 +684,14 @@ impl<'c> AppWindow<'c> {
             false => entry,
         };
         self.typed = None;
-        self.open_dialog(id, prompt.title, prompt.text, Some(entry), &["Cancel", prompt.accept])
+        self.open_dialog(
+            id,
+            prompt.title,
+            prompt.text,
+            None,
+            Some(entry),
+            &["Cancel", prompt.accept],
+        )
     }
 
     pub fn dialog_spots(&self) -> Vec<Rect> {
@@ -700,6 +713,7 @@ impl<'c> AppWindow<'c> {
         id: u32,
         title: &str,
         text: &str,
+        brand: Option<(&Icon, &str)>,
         entry: Option<Spec>,
         buttons: &[&str],
     ) -> Result<(), WindowError> {
@@ -707,7 +721,7 @@ impl<'c> AppWindow<'c> {
             class: "dialog",
             title: Some(title),
             width: DIALOG_WIDTH,
-            height: DIALOG_HEIGHT,
+            height: DIALOG_HEIGHT + brand.map_or(0, |_| DIALOG_BRAND),
             margin: DIALOG_MARGIN,
             resizable: false,
         };
@@ -715,6 +729,11 @@ impl<'c> AppWindow<'c> {
         window.make_transient();
         let content = window.content();
         let ui = window.ui();
+        if let Some((icon, name)) = brand {
+            let head = ui.add(content, Spec::new("box").row().class("dialog-brand"));
+            ui.add(head, Spec::image(icon));
+            ui.add(head, Spec::label(name));
+        }
         ui.add(content, Spec::label(text).wrap().grow(1).class("dialog-text"));
         let entry = entry.map(|entry| ui.add(content, entry));
         let row = ui.add(content, Spec::new("box").row().class("dialog-buttons"));
@@ -1464,6 +1483,8 @@ impl<'c> AppWindow<'c> {
     }
 
     fn key(&mut self, event: &Event) -> Option<Response> {
+        self.keys
+            .set_layout(LayoutNumber::new(event.layout()).unwrap_or_default());
         let key = self.keys.translate(event.code, event.value as u8);
         self.hide_tooltip();
         if self.keys.logo() {

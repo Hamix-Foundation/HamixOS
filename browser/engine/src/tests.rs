@@ -1988,3 +1988,43 @@ fn sites_copy_only_after_a_click() {
     assert_eq!(copied_by("late"), (None, "NotAllowedError 0 6".into()));
     assert_eq!(copied(&mut tab, false), Some("прапор".into()));
 }
+
+#[test]
+fn the_answer_to_a_sent_form_comes_back_without_sending_it_again() {
+    let work = || {
+        let mut tab = Tab::new(fonts(), Instant::now());
+        let open = |tab: &mut Tab, url: &str| {
+            tab.command(Command::Open {
+                url: url.into(),
+                fresh: false,
+            });
+            tab.take_requests().remove(0)
+        };
+        let request = open(&mut tab, "https://example.com/find");
+        let form = "<form id=f method=post><input name=q value=rust></form><script>f.submit()</script>";
+        answer(&mut tab, &request, form);
+        settle(&mut tab);
+        let sent = tab.take_requests().remove(0);
+        assert_eq!((sent.method.as_str(), sent.body.as_slice()), ("POST", &b"q=rust"[..]));
+        answer(&mut tab, &sent, "<title>rust found</title>");
+        settle(&mut tab);
+        let kept = tab.take_reports().into_iter().find_map(|r| match r {
+            Report::Kept(answer) => Some(answer),
+            _ => None,
+        });
+        let request = open(&mut tab, "https://example.org/");
+        answer(&mut tab, &request, "<title>elsewhere</title>");
+        settle(&mut tab);
+        tab.take_reports();
+        tab.command(Command::Recall {
+            answer: kept.expect("the answer is kept"),
+            url: "https://example.com/find".into(),
+        });
+        settle(&mut tab);
+        assert!(tab.take_requests().is_empty());
+        let reports = tab.take_reports();
+        assert!(reports.contains(&Report::Title("rust found".into())));
+    };
+    let engine = std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(work);
+    engine.expect("a thread").join().expect("the answer is shown again");
+}

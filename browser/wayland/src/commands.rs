@@ -16,6 +16,7 @@ pub enum Switch {
     DarkPages,
     MarksBar,
     Dark,
+    SystemTheme,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,7 @@ pub fn switch(settings: &mut Settings, switch: Switch) -> &mut bool {
         Switch::DarkPages => &mut settings.has_dark_pages,
         Switch::MarksBar => &mut settings.shows_bookmarks,
         Switch::Dark => &mut settings.is_dark,
+        Switch::SystemTheme => &mut settings.follows_system,
     }
 }
 
@@ -77,14 +79,15 @@ fn pages<'a>(pages: impl Iterator<Item = &'a Page>) -> Vec<Row<Task>> {
         .collect()
 }
 
-fn settings(shelf: &Shelf) -> Vec<Row<Task>> {
+fn settings(shelf: &Shelf, has_system_theme: bool) -> Vec<Row<Task>> {
     let mut settings = shelf.settings;
+    let is_own = !has_system_theme || !settings.follows_system;
     let mut row = |label: &str, which: Switch| {
         let is_on = *switch(&mut settings, which);
         Row::new(label, Task::Toggle(which)).checked(is_on)
     };
     let mut rows = vec![
-        row("Dark Interface", Switch::Dark),
+        row("Dark Interface", Switch::Dark).enabled(is_own),
         row("Dark Pages", Switch::DarkPages),
         row("Bookmarks Bar", Switch::MarksBar).hint("Ctrl+Shift+B"),
         Row::line(),
@@ -97,11 +100,21 @@ fn settings(shelf: &Shelf) -> Vec<Row<Task>> {
     let accents = ACCENTS.iter().enumerate();
     let accents =
         accents.map(|(index, (name, _))| Row::new(name, Task::Accent(index)).checked(index == shelf.settings.accent));
-    rows.push(Row::list("Accent Colour", accents.collect()));
+    rows.push(Row::list("Accent Colour", accents.collect()).enabled(is_own));
+    if has_system_theme {
+        let follow = Row::new("Same Look as the System", Task::Toggle(Switch::SystemTheme));
+        rows.insert(0, follow.checked(!is_own));
+    }
     rows
 }
 
-pub fn main_menu(shelf: &Shelf, url: &str, has_closed: bool, saved: &[String]) -> Vec<Row<Task>> {
+pub fn main_menu(
+    shelf: &Shelf,
+    url: &str,
+    has_closed: bool,
+    saved: &[String],
+    has_system_theme: bool,
+) -> Vec<Row<Task>> {
     let is_page = url != START;
     let mark = if shelf.is_marked(url) {
         "Remove This Bookmark"
@@ -142,7 +155,7 @@ pub fn main_menu(shelf: &Shelf, url: &str, has_closed: bool, saved: &[String]) -
         Row::new("Actual Size", Task::PlainZoom).hint("Ctrl+0"),
         Row::new("Full Screen", Task::FullScreen).hint("F11"),
         Row::line(),
-        Row::list("Settings", settings(shelf)),
+        Row::list("Settings", settings(shelf, has_system_theme)),
         Row::list(
             "Help",
             vec![

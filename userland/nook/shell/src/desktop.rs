@@ -32,6 +32,7 @@ const FILES: &str = "/bin/nook-files";
 const NOTEPAD: &str = "/bin/nook-notepad";
 const SETTINGS: &str = "/bin/nook-settings";
 const WALLPAPER_PAGE: &str = "wallpaper";
+const KEYBOARD_PAGE: &str = "keyboard";
 
 pub enum Request {
     Launch(Entry),
@@ -320,6 +321,11 @@ impl<'c> Desktop<'c> {
             )),
             Command::Wallpaper => Some(Request::Run(
                 alloc::vec![String::from(SETTINGS), String::from(WALLPAPER_PAGE)],
+                None,
+            )),
+            Command::Layout(_) => None,
+            Command::KeyboardSettings => Some(Request::Run(
+                alloc::vec![String::from(SETTINGS), String::from(KEYBOARD_PAGE)],
                 None,
             )),
             Command::Settings => Some(Request::Run(alloc::vec![String::from(SETTINGS)], None)),

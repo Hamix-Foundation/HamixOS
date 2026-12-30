@@ -1,9 +1,3 @@
-#[path = "../src/engine.rs"]
-mod engine;
-#[path = "../src/pipes.rs"]
-mod pipes;
-#[path = "../src/player.rs"]
-mod player;
 #[path = "../src/roles.rs"]
 mod roles;
 #[path = "../src/training.rs"]
@@ -20,15 +14,11 @@ use hxweb_scene::Typefaces;
 use hxweb_wire::{Command, Key, Modifiers, Pointer};
 use nook_browser_core::{Canvas, Tab, resolve};
 
-use crate::engine::Engine;
+use nook_browser_wayland::{Engine, Event, Host};
 
 const FRAME: Duration = Duration::from_millis(16);
 const USAGE: &str = "usage: drive <url> <width>x<height> <step>...
 steps: wait <ms> | move <x> <y> | watch <ms> | click <x> <y> | scroll <by> | type <text> | key <enter|escape|tab> | shot <file.ppm>";
-
-pub enum Event {
-    Page,
-}
 
 #[derive(Default)]
 struct Tally {
@@ -84,7 +74,7 @@ impl Driver {
         self.tally = Tally::default();
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             match self.events.recv_timeout(left.min(FRAME)) {
-                Ok(Event::Page) => self.events.try_iter().for_each(drop),
+                Ok(_) => self.events.try_iter().for_each(drop),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -192,12 +182,26 @@ impl Driver {
     }
 }
 
+fn page() -> std::process::Command {
+    let mut program = std::process::Command::new(roles::OWN_PROGRAM);
+    program.arg(roles::PAGE).env_clear();
+    program
+}
+
 fn run(url: &str, size: (u32, u32), steps: &[String]) -> Option<()> {
     let (sender, events) = mpsc::channel();
-    let mut driver = Driver {
-        tab: Tab::new(Engine::start(sender).ok()?),
-        canvas: Canvas::default(),
+    let host = Host {
         faces: roles::faces()?,
+        connections: "",
+        page,
+        helper: |_| None,
+        opener: "",
+        look: None,
+    };
+    let mut driver = Driver {
+        tab: Tab::new(Engine::start(host, sender).ok()?),
+        canvas: Canvas::default(),
+        faces: host.faces,
         events,
         size,
         tally: Tally::default(),

@@ -632,6 +632,9 @@ page { padding: 10px; gap: 8px; }
 window.dialog box.content { padding: 14px; gap: 12px; }
 label.dialog-text { color: var(--text); }
 box.dialog-buttons { gap: 8px; }
+box.dialog-brand { gap: 14px; }
+box.dialog-brand image { icon-size: 44px; color: var(--accent); }
+box.dialog-brand label { font-size: 22px; font-weight: 700; }
 
 window.files box.content, window.filedialog box.content { padding: 0; gap: 0; }
 box.files-body, box.filedialog-body { gap: 0; }

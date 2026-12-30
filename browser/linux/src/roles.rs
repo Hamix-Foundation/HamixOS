@@ -12,8 +12,8 @@ use hxweb_scene::Typefaces;
 use hxweb_tls_library::TrustStore;
 use hxweb_wire::{Command, Pointer, Reply, Report};
 
-use crate::pipes::{read_all, read_frame, widen, write_frame};
 use crate::training;
+use nook_browser_wayland::pipes::{read_all, read_frame, widen, write_frame};
 
 pub const OWN_PROGRAM: &str = "/proc/self/exe";
 pub const PAGE: &str = "--page";
@@ -154,7 +154,7 @@ fn start_compiler() {
     if let Err(error) = hxweb_jit::start(command)
         && error.kind() != io::ErrorKind::Unsupported
     {
-        eprintln!("nook-browser-linux: no compiler for scripts: {error}");
+        eprintln!("nook-browser: no compiler for scripts: {error}");
     }
 }
 
@@ -178,7 +178,7 @@ pub fn run() -> Option<ExitCode> {
     match outcome {
         Ok(()) => std::process::exit(0),
         Err(e) => {
-            eprintln!("nook-browser-linux {role}: {e}");
+            eprintln!("nook-browser {role}: {e}");
             std::process::exit(1)
         }
     }

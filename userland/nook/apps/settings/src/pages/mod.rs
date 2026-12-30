@@ -1,6 +1,7 @@
 pub mod about;
 pub mod clock;
 pub mod desktop;
+pub mod keyboard;
 pub mod login;
 pub mod network;
 mod rows;
@@ -15,6 +16,7 @@ pub enum Page {
     Theme,
     Wallpaper,
     Desktop,
+    Keyboard,
     Sound,
     Network,
     Clock,
@@ -29,7 +31,7 @@ pub struct PageInfo {
     pub icon: &'static Icon,
 }
 
-pub const PAGES: [PageInfo; 8] = [
+pub const PAGES: [PageInfo; 9] = [
     PageInfo {
         page: Page::Theme,
         id: "theme",
@@ -47,6 +49,12 @@ pub const PAGES: [PageInfo; 8] = [
         id: "desktop",
         title: "Desktop & Panel",
         icon: &icons::DESKTOP,
+    },
+    PageInfo {
+        page: Page::Keyboard,
+        id: "keyboard",
+        title: "Keyboard",
+        icon: &icons::KEYBOARD,
     },
     PageInfo {
         page: Page::Sound,

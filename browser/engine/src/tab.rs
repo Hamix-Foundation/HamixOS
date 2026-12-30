@@ -36,9 +36,18 @@ const MAX_TEXT: usize = 1 << 20;
 const START_SCHEME: &str = "about";
 const START_PAGE: &str = include_str!("data/start.html");
 
+const MAX_ANSWERS: usize = 8;
+const ANSWERS_ROOM: usize = 4 << 20;
+
 struct Navigation {
     id: u32,
     url: Url,
+    is_sent: bool,
+}
+
+struct Answer {
+    id: u32,
+    response: Response,
 }
 
 struct Download {
@@ -80,6 +89,7 @@ pub struct Tab {
     pub(crate) medium: Medium,
     pub(crate) page: Option<Page>,
     navigation: Option<Navigation>,
+    answers: Vec<Answer>,
     refresh: Option<(Instant, Url)>,
     pub(crate) reports: Vec<Report>,
     requests: Vec<Request>,
@@ -173,6 +183,7 @@ impl Tab {
             },
             page: None,
             navigation: None,
+            answers: Vec::new(),
             refresh: None,
             reports: Vec::new(),
             requests: Vec::new(),
@@ -596,7 +607,11 @@ impl Tab {
         self.refresh = None;
         self.loading = true;
         self.reports.push(Report::Started(url.to_string()));
-        self.navigation = Some(Navigation { id: request.id, url });
+        self.navigation = Some(Navigation {
+            id: request.id,
+            url,
+            is_sent: request.method != "GET",
+        });
         self.requests.push(request);
     }
 
@@ -763,12 +778,48 @@ impl Tab {
             Some(page) => self.commit(page),
             None => return self.offer(&navigation.url, response),
         }
+        if navigation.is_sent && self.role.ancestors.is_empty() {
+            self.keep_answer(navigation.id, response);
+        }
         if let (Some(header), Some(page)) = (header, &self.page) {
             let refresh = parse_refresh(&header, &page.url);
             self.refresh = refresh
                 .map(|(wait, url)| (Instant::now() + wait, url))
                 .or(self.refresh.take());
         }
+    }
+
+    fn keep_answer(&mut self, id: u32, response: Response) {
+        self.answers.retain(|a| a.id != id);
+        self.answers.push(Answer { id, response });
+        let mut room = ANSWERS_ROOM;
+        let fitting = self.answers.iter().rev().take_while(|a| {
+            let left = room.checked_sub(a.response.body.len());
+            room = left.unwrap_or(0);
+            left.is_some()
+        });
+        let extra = self.answers.len() - fitting.take(MAX_ANSWERS).count();
+        self.answers.drain(..extra);
+        if !self.answers.is_empty() {
+            self.reports.push(Report::Kept(id));
+        }
+    }
+
+    fn recall(&mut self, answer: u32, url: Url) {
+        let Some(index) = self.answers.iter().position(|a| a.id == answer) else {
+            return self.open(url, false);
+        };
+        let Answer { id, mut response } = self.answers.remove(index);
+        response.url = url.to_string();
+        let navigation = Navigation { id, url, is_sent: true };
+        self.reports.push(Report::Started(response.url.clone()));
+        self.arrived(
+            navigation,
+            Reply {
+                id,
+                outcome: Ok(response),
+            },
+        );
     }
 
     fn offer(&mut self, asked: &Url, response: Response) {
@@ -835,6 +886,10 @@ impl Tab {
         match command {
             Command::Open { url, fresh } => match Url::parse(&url) {
                 Some(url) => self.navigate(url, fresh),
+                None => self.fail(&url, Failure::BadUrl, ""),
+            },
+            Command::Recall { answer, url } => match Url::parse(&url) {
+                Some(url) => self.recall(answer, url),
                 None => self.fail(&url, Failure::BadUrl, ""),
             },
             Command::Resize { width, height, dark } => {

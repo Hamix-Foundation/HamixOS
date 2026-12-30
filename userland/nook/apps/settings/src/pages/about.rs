@@ -8,6 +8,7 @@ const ARCHITECTURE: &str = match (cfg!(target_arch = "x86_64"), cfg!(target_arch
 };
 
 const UNKNOWN: &str = "Unknown";
+const DESKTOP: &str = "Nook";
 
 pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
     let head = ui.add(page, Spec::new("box").class("about-head"));
@@ -27,10 +28,17 @@ pub fn build(ui: &mut Ui, page: NodeId, screen: (u32, u32)) {
         ("Processor", processor.as_str()),
         ("Processor cores", cores.as_str()),
         ("Display", display.as_str()),
-        ("Desktop", "Nook"),
+        ("Desktop", DESKTOP),
     ] {
         let row = ui.add(rows, Spec::new("box").class("list-row").row());
         ui.add(row, Spec::label(name).grow(1));
-        ui.add(row, Spec::label(value).class("value"));
+        let shown = Spec::label(value).class("value");
+        ui.add(
+            row,
+            match value {
+                DESKTOP => shown.icon(&icons::NOOK),
+                _ => shown,
+            },
+        );
     }
 }

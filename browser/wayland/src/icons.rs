@@ -24,7 +24,6 @@ pub enum Icon {
     File,
     Page,
     Clock,
-    Globe,
     Home,
     Desktop,
     Download,
@@ -147,14 +146,6 @@ fn outline(icon: Icon, transform: Transform) -> Path {
             p.circle(8.0, 8.0, 5.6);
             lines(p, &[(8.0, 4.8), (8.0, 8.0), (10.4, 9.4)], false);
         }
-        Icon::Globe => {
-            p.circle(8.0, 8.0, 6.0);
-            lines(p, &[(2.0, 8.0), (14.0, 8.0)], false);
-            for side in [2.6, -2.6] {
-                p.move_to(8.0, 2.0);
-                p.cubic_to(8.0 + side * 1.3, 5.0, 8.0 + side * 1.3, 11.0, 8.0, 14.0);
-            }
-        }
         Icon::Home => {
             lines(p, &[(2.4, 8.2), (8.0, 3.0), (13.6, 8.2)], false);
             lines(p, &[(4.0, 7.2), (4.0, 13.0), (12.0, 13.0), (12.0, 7.2)], false);
@@ -199,4 +190,33 @@ pub fn shape(icon: Icon, transform: Transform) -> Path {
         true => outline,
         false => outline.stroke(STROKE * transform.scale_x),
     }
+}
+
+pub const LOGO_GRID: f32 = 256.0;
+
+pub fn logo(transform: Transform) -> [Path; 2] {
+    let shape = |outlines: &[&[(f32, f32)]]| {
+        let mut path = Path::new(transform);
+        for outline in outlines {
+            lines(&mut path, outline, true);
+        }
+        path
+    };
+    let tile = [
+        (66.0, 14.0),
+        (190.0, 14.0),
+        (242.0, 66.0),
+        (242.0, 190.0),
+        (190.0, 242.0),
+        (66.0, 242.0),
+        (14.0, 190.0),
+        (14.0, 66.0),
+    ];
+    let needle = [(194.0, 62.0), (104.0, 104.0), (62.0, 194.0), (152.0, 152.0)];
+    let facets = [
+        [(190.0, 14.0), (242.0, 14.0), (242.0, 66.0)],
+        [(14.0, 190.0), (14.0, 242.0), (66.0, 242.0)],
+        [(62.0, 194.0), (104.0, 104.0), (152.0, 152.0)],
+    ];
+    [shape(&[&tile, &needle]), shape(&[&facets[0], &facets[1], &facets[2]])]
 }

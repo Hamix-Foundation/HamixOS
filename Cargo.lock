@@ -180,6 +180,7 @@ version = "0.1.0"
 dependencies = [
  "hxdraw",
  "hxgpu",
+ "hxkeymap",
  "hxproto",
  "hxrt",
 ]
@@ -472,6 +473,7 @@ version = "0.1.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
+ "hxkeymap",
  "hxproto",
  "hxrt",
  "hxwayland-wire",
@@ -711,14 +713,25 @@ name = "nook-browser-linux"
 version = "0.1.0"
 dependencies = [
  "hxdraw",
- "hxkeymap",
- "hxwayland-wire",
  "hxweb",
  "hxweb-jit",
  "hxweb-net",
  "hxweb-sandbox",
  "hxweb-scene",
  "hxweb-tls-library",
+ "hxweb-wire",
+ "nook-browser-core",
+ "nook-browser-wayland",
+]
+
+[[package]]
+name = "nook-browser-wayland"
+version = "0.1.0"
+dependencies = [
+ "hxdraw",
+ "hxkeymap",
+ "hxwayland-wire",
+ "hxweb-scene",
  "hxweb-wire",
  "nook-browser-core",
 ]

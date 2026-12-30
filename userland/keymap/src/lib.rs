@@ -1,5 +1,15 @@
 #![no_std]
 
+use layouts::{ACCENTS, LAYOUTS};
+pub use switch::{Pass, Shortcut, Switch};
+pub use xkb::{MAX_GROUPS, write_keymap};
+
+mod layouts;
+mod switch;
+#[cfg(test)]
+mod tests;
+mod xkb;
+
 pub const RELEASED: u8 = 0;
 pub const PRESSED: u8 = 1;
 
@@ -27,9 +37,91 @@ const DELETE: u16 = 111;
 const LEFT_LOGO: u16 = 125;
 const RIGHT_LOGO: u16 = 126;
 
-const FIRST_PRINTABLE: u16 = 2;
-const US_PLAIN: &[u8; 56] = b"1234567890-=\x00\x00qwertyuiop[]\x00\x00asdfghjkl;'`\x00\\zxcvbnm,./\x00*\x00 ";
-const US_SHIFTED: &[u8; 56] = b"!@#$%^&*()_+\x00\x00QWERTYUIOP{}\x00\x00ASDFGHJKL:\"~\x00|ZXCVBNM<>?\x00*\x00 ";
+const SPACE: u16 = 57;
+const KEYPAD_STAR: u16 = 55;
+
+const KEYS: usize = 48;
+const LEVELS: usize = 4;
+const PLACES: [(u16, u16); 6] = [(41, 41), (2, 13), (16, 27), (30, 40), (43, 43), (86, 86)];
+const LAST_ROW: (u16, u16) = (44, 53);
+
+fn key_place(code: u16) -> Option<usize> {
+    let mut before = 0;
+    for (first, last) in PLACES.into_iter().chain([LAST_ROW]) {
+        if (first..=last).contains(&code) {
+            return Some(usize::from(before + code - first));
+        }
+        before += last - first + 1;
+    }
+    None
+}
+
+struct Accent {
+    mark: char,
+    alone: char,
+    plain: &'static str,
+    marked: &'static str,
+}
+
+fn accent(mark: char) -> Option<&'static Accent> {
+    ACCENTS.iter().find(|a| a.mark == mark)
+}
+
+impl Accent {
+    fn over(&self, letter: char) -> Option<char> {
+        let place = self.plain.chars().position(|c| c == letter)?;
+        self.marked.chars().nth(place)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub short: &'static str,
+    levels: [&'static str; LEVELS],
+}
+
+impl Layout {
+    pub fn all() -> &'static [Self] {
+        &LAYOUTS
+    }
+
+    fn at(&self, place: usize, level: usize) -> Option<char> {
+        self.levels[level].chars().nth(place).filter(|c| *c != ' ')
+    }
+
+    pub fn has_third_level(&self) -> bool {
+        !self.levels[2].is_empty()
+    }
+
+    fn is_letter(&self, place: usize) -> bool {
+        let pair = self.at(place, 0).zip(self.at(place, 1));
+        pair.is_some_and(|(small, large)| small != large && small.to_uppercase().eq([large]))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutNumber(u8);
+
+impl LayoutNumber {
+    pub fn new(number: u8) -> Option<Self> {
+        (usize::from(number) < LAYOUTS.len()).then_some(Self(number))
+    }
+
+    pub fn named(id: &str) -> Option<Self> {
+        let place = LAYOUTS.iter().position(|l| l.id == id)?;
+        Self::new(place as u8)
+    }
+
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+
+    pub fn layout(self) -> &'static Layout {
+        &LAYOUTS[usize::from(self.0)]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -58,6 +150,8 @@ pub struct Keymap {
     alt: [bool; 2],
     logo: [bool; 2],
     caps: bool,
+    layout: LayoutNumber,
+    accent: Option<char>,
 }
 
 impl Keymap {
@@ -70,7 +164,18 @@ impl Keymap {
     }
 
     pub fn alt(&self) -> bool {
-        self.alt.contains(&true)
+        self.alt[0] || (self.alt[1] && !self.layout.layout().has_third_level())
+    }
+
+    fn third_level(&self) -> bool {
+        self.alt[1] && self.layout.layout().has_third_level()
+    }
+
+    pub fn set_layout(&mut self, layout: LayoutNumber) {
+        if self.layout != layout {
+            self.layout = layout;
+            self.accent = None;
+        }
     }
 
     pub fn logo(&self) -> bool {
@@ -95,8 +200,8 @@ impl Keymap {
         Key::None
     }
 
-    fn key(&self, code: u16) -> Key {
-        match code {
+    fn key(&mut self, code: u16) -> Key {
+        let key = match code {
             ESCAPE => Key::Escape,
             BACKSPACE => Key::Backspace,
             TAB => Key::Tab,
@@ -110,20 +215,52 @@ impl Keymap {
             PAGE_UP => Key::PageUp,
             PAGE_DOWN => Key::PageDown,
             DELETE => Key::Delete,
-            _ => self.printable(code),
-        }
+            _ => return self.printable(code),
+        };
+        self.accent = None;
+        key
     }
 
-    fn printable(&self, code: u16) -> Key {
-        let index = usize::from(code.wrapping_sub(FIRST_PRINTABLE));
-        let Some(&plain) = US_PLAIN.get(index).filter(|&&c| c != 0) else {
-            return Key::None;
+    fn command_letter(&self, code: u16) -> Option<char> {
+        let place = key_place(code)?;
+        let own = self.layout.layout().at(place, 0).filter(char::is_ascii);
+        own.or_else(|| LAYOUTS[0].at(place, 0))
+    }
+
+    fn printable(&mut self, code: u16) -> Key {
+        let blank = match code {
+            SPACE => Some(' '),
+            KEYPAD_STAR => Some('*'),
+            _ => None,
         };
-        let upper = self.shift() != (self.caps && plain.is_ascii_lowercase());
-        let c = if upper { US_SHIFTED[index] } else { plain };
-        match self.ctrl() {
-            true => Key::Ctrl(char::from(plain)),
-            false => Key::Char(char::from(c)),
+        if self.ctrl() && !self.third_level() {
+            let letter = blank.or_else(|| self.command_letter(code));
+            return letter.map_or(Key::None, Key::Ctrl);
+        }
+        blank
+            .or_else(|| self.typed(code))
+            .map_or(Key::None, |c| self.accented(c))
+    }
+
+    fn typed(&self, code: u16) -> Option<char> {
+        let place = key_place(code)?;
+        let layout = self.layout.layout();
+        let is_upper = self.shift() != (self.caps && layout.is_letter(place));
+        let level = usize::from(is_upper) + 2 * usize::from(self.third_level());
+        layout.at(place, level)
+    }
+
+    fn accented(&mut self, typed: char) -> Key {
+        let waiting = self.accent.take().and_then(accent);
+        let mark = accent(typed);
+        match (waiting, mark) {
+            (None, Some(mark)) => {
+                self.accent = Some(mark.mark);
+                Key::None
+            }
+            (None, None) => Key::Char(typed),
+            (Some(before), _) if typed == ' ' || typed == before.mark => Key::Char(before.alone),
+            (Some(before), _) => Key::Char(before.over(typed).unwrap_or(typed)),
         }
     }
 }

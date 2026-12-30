@@ -20,6 +20,9 @@ pub const FOCUS_OUT: u8 = 8;
 pub const FRAME: u8 = 9;
 pub const WINDOWS: u8 = 10;
 pub const RELATIVE: u8 = 11;
+pub const LAYOUT: u8 = 12;
+
+pub const MAX_LAYOUTS: usize = 4;
 
 pub const CONFINE_NONE: u8 = 0;
 pub const CONFINE_LOCK: u8 = 1;
@@ -93,11 +96,37 @@ crate::structure! {
     }
 }
 
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Keyboard {
+        pub layouts: Bytes<MAX_LAYOUTS>,
+        pub current: u8,
+        pub shortcut: u8,
+    }
+}
+
+impl Event {
+    pub fn key(surface: u32, code: u16, action: u8, layout: u8) -> Self {
+        Self {
+            kind: KEY,
+            surface,
+            x: i32::from(layout),
+            code,
+            value: u32::from(action),
+            ..Self::default()
+        }
+    }
+
+    pub fn layout(&self) -> u8 {
+        u8::try_from(self.x).unwrap_or_default()
+    }
+}
+
 pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 10);
+    version (1, 11);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -116,6 +145,7 @@ crate::protocol! {
         NotManager = 15,
         BadConfinement = 16,
         NotPermitted = 17,
+        BadLayout = 18,
     }
     messages {
         16 session() -> Cap;
@@ -147,5 +177,8 @@ crate::protocol! {
         42 identity(surface: u32) -> Bytes<APP_MAX>;
         43 seat(user: u32) -> ();
         44 invite(process: u64) -> ();
+        45 keyboard() -> Keyboard;
+        46 set_keyboard(layouts: Bytes<MAX_LAYOUTS>, shortcut: u8) -> ();
+        47 choose_layout(layout: u8) -> ();
     }
 }

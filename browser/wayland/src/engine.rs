@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
-use std::process::{Child, Command as Program, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,9 +10,9 @@ use hxweb_wire::{Command, Notice, Order, Report};
 use nook_browser_core::Link;
 
 use crate::Event;
+use crate::host::{Helper, Host};
 use crate::pipes::{read_all, widen, write_all};
-use crate::player::{self, Helper, Player};
-use crate::roles::{OWN_PROGRAM, PAGE};
+use crate::player::{self, Player};
 
 const CONSOLE: &str = "NOOK_CONSOLE";
 
@@ -30,17 +30,13 @@ pub struct Engine {
     is_closed: Arc<AtomicBool>,
     crew: RefCell<Crew>,
     events: Sender<Event>,
+    host: Host,
 }
 
 impl Engine {
-    pub fn start(events: Sender<Event>) -> io::Result<Self> {
+    pub fn start(host: Host, events: Sender<Event>) -> io::Result<Self> {
         let broken = || io::Error::from(io::ErrorKind::BrokenPipe);
-        let mut child = Program::new(OWN_PROGRAM)
-            .arg(PAGE)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut child = (host.page)().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let input = child.stdin.take().ok_or_else(broken)?;
         let output = child.stdout.take().ok_or_else(broken)?;
         widen(&output);
@@ -65,7 +61,7 @@ impl Engine {
         })?;
         let able = commands.clone();
         std::thread::Builder::new().spawn(move || {
-            if let Some(hard) = player::hardware() {
+            if let Some(hard) = player::hardware(host) {
                 let _ = able.send(Command::Film(Notice::Able { hard }));
             }
         })?;
@@ -76,13 +72,14 @@ impl Engine {
             is_closed,
             crew: RefCell::default(),
             events,
+            host,
         })
     }
 
     fn paint(&self, order: Order) {
         let crew = &mut self.crew.borrow_mut();
         if crew.painter.is_none() {
-            crew.painter = Player::start(Helper::Gpu, self.events.clone()).ok();
+            crew.painter = Player::start(self.host, Helper::Gpu, self.events.clone()).ok();
         }
         match &crew.painter {
             Some(painter) => painter.play(order),
@@ -111,7 +108,7 @@ impl Link for Engine {
             Order::Open { film, .. } => {
                 crew.films.insert(film);
                 if crew.player.is_none() {
-                    crew.player = Player::start(Helper::Media, self.events.clone()).ok();
+                    crew.player = Player::start(self.host, Helper::Media, self.events.clone()).ok();
                 }
             }
             Order::Close { film } if !crew.films.remove(&film) => {

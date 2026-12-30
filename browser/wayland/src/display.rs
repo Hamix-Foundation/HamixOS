@@ -16,7 +16,7 @@ use wayland_wire::{Args, HEADER_BYTES, Message, Writer, header};
 use crate::Event;
 use crate::frame::{Edge, Frame};
 use crate::keyboard::State;
-use crate::memory::Mapping;
+use crate::memory::{Mapping, shared_file};
 use crate::socket::{receive, send_with_descriptor};
 
 const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
@@ -34,6 +34,7 @@ const MAXIMIZED: u32 = 1;
 const FULLSCREEN: u32 = 2;
 const ACTIVATED: u32 = 4;
 const TILED: std::ops::RangeInclusive<u32> = 5..=8;
+const OWN_FRAME: u32 = 1;
 const SOURCE_WHEEL: u32 = 0;
 const BUFFERS: usize = 2;
 const MAX_PASTED: u64 = 16 << 20;
@@ -75,6 +76,8 @@ enum Object {
     Picked,
     Picking,
     Activation,
+    Decorators,
+    Decoration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,11 +101,12 @@ pub struct Stance {
     pub is_fullscreen: bool,
     pub is_tiled: bool,
     pub is_active: bool,
+    pub is_framed: bool,
 }
 
 impl Stance {
     pub const fn floats(self) -> bool {
-        !self.is_maximized && !self.is_fullscreen && !self.is_tiled
+        !self.is_maximized && !self.is_fullscreen && !self.is_tiled && !self.is_framed
     }
 }
 
@@ -163,6 +167,7 @@ pub struct Display {
     selected: Arc<str>,
     scale: f32,
     stance: Stance,
+    is_framed: bool,
     scroll: Scroll,
     has_frames: bool,
     laid: Option<((u32, u32), Frame)>,
@@ -237,6 +242,7 @@ impl Display {
             selected: Arc::from(""),
             scale: 1.0,
             stance: Stance::default(),
+            is_framed: false,
             scroll: Scroll::default(),
             has_frames: false,
             laid: None,
@@ -288,9 +294,14 @@ impl Display {
         self.request(shell, 2).uint(shell_surface).uint(surface);
         let toplevel = self.create(Object::Toplevel);
         self.request(shell_surface, 1).uint(toplevel);
-        self.request(toplevel, 3).string("org.hamixos.nook-browser");
+        self.request(toplevel, 3).string("nook-browser");
         self.request(toplevel, 8).int(least.0 as i32).int(least.1 as i32);
         self.set_title(title);
+        if let Some(manager) = self.find(Object::Decorators) {
+            let decoration = self.create(Object::Decoration);
+            self.request(manager, 1).uint(decoration).uint(toplevel);
+            self.request(decoration, 1).uint(OWN_FRAME);
+        }
         self.request(surface, 6);
         if let Some(seat) = self.find(Object::Seat) {
             for (manager, device) in [
@@ -561,12 +572,8 @@ impl Display {
                 self.request(buffer.id, 0);
             }
         }
-        let directory = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| missing("runtime directory"))?;
-        let path = PathBuf::from(directory).join(format!("nook-browser-linux-{}-{}", std::process::id(), self.next));
-        let file = File::options().read(true).write(true).create_new(true).open(&path)?;
-        std::fs::remove_file(&path)?;
         let bytes = size.0 as usize * size.1 as usize * PIXEL;
-        file.set_len((bytes * BUFFERS) as u64)?;
+        let file = shared_file(bytes * BUFFERS)?;
         self.flush()?;
         let pool = self.create(Object::Pool);
         self.request(shm, 0).uint(pool).int((bytes * BUFFERS) as i32);
@@ -683,6 +690,7 @@ impl Display {
             "zwp_idle_inhibit_manager_v1" => (Object::Inhibitors, 1),
             "zwp_primary_selection_device_manager_v1" => (Object::Selections, 1),
             "xdg_activation_v1" => (Object::Activation, 1),
+            "zxdg_decoration_manager_v1" => (Object::Decorators, 1),
             _ => return,
         };
         if self.find(object).is_some() {
@@ -772,6 +780,7 @@ impl Display {
                     is_fullscreen: states.contains(&FULLSCREEN),
                     is_tiled: states.iter().any(|state| TILED.contains(state)),
                     is_active: states.contains(&ACTIVATED),
+                    is_framed: self.is_framed,
                 };
                 None
             }
@@ -780,7 +789,12 @@ impl Display {
                 let serial = args.uint().map_err(bad)?;
                 self.request(object, 4).uint(serial);
                 self.is_ready = true;
+                self.stance.is_framed = self.is_framed;
                 Some(Input::Resized(self.wanted.0, self.wanted.1, self.stance))
+            }
+            (_, Some(Object::Decoration), 0) => {
+                self.is_framed = args.uint().map_err(bad)? != OWN_FRAME;
+                None
             }
             (_, Some(Object::Scale), 0) => {
                 let scale = args.uint().map_err(bad)? as f32 / SCALE_STEPS;

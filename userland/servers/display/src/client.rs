@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxdraw::{ImageMut, Rect};
-use hxproto::window::{self, ANYONE, APP_MAX, Area, CLIP_CHUNK, Event, Point, Size, TITLE_MAX, Toplevel};
+use hxproto::window::{self, ANYONE, APP_MAX, Area, CLIP_CHUNK, Event, Keyboard, Point, Size, TITLE_MAX, Toplevel};
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::space::{self, PAGE_SIZE};
@@ -118,6 +118,19 @@ impl Connection {
 
     pub fn invite_anyone(&self) -> Result<(), WindowError> {
         self.invite(ANYONE)
+    }
+
+    pub fn keyboard(&self) -> Result<Keyboard, WindowError> {
+        Ok(self.client.keyboard()?)
+    }
+
+    pub fn set_keyboard(&self, layouts: &[u8], shortcut: u8) -> Result<(), WindowError> {
+        let layouts = Bytes::from_slice(layouts).ok_or(WindowError::Transport)?;
+        Ok(self.client.set_keyboard(layouts, shortcut)?)
+    }
+
+    pub fn choose_layout(&self, layout: u8) -> Result<(), WindowError> {
+        Ok(self.client.choose_layout(layout)?)
     }
 
     pub fn waker(&self) -> Result<Notification, WindowError> {

@@ -19,12 +19,13 @@ use crate::display::{Display, Input, Scroll, Shape, Stance};
 use crate::engine::Engine;
 use crate::field::{Field, Held};
 use crate::finder::{Finder, FinderPart};
+use crate::host::Host;
 use crate::icons::Icon;
 use crate::keyboard::{Keyboard, Press};
 use crate::menu::{Menu, Outcome, Row};
 use crate::picker::{self, Choice, Mode, Picker};
 use crate::sheet::Sheet;
-use crate::shelf::{Settings, Shelf};
+use crate::shelf::Shelf;
 use crate::theme::Theme;
 
 const TITLE: &str = "Nook Browser";
@@ -51,6 +52,7 @@ const LONGEST_STEP: f32 = 0.05;
 const MAX_SUGGESTIONS: usize = 7;
 const MAX_CLOSED: usize = 20;
 const MAX_SAVED: usize = 50;
+const LOOK_CHECK: Duration = Duration::from_secs(1);
 
 #[derive(PartialEq)]
 struct Shown {
@@ -137,6 +139,8 @@ pub struct Window {
     saved: Vec<String>,
     film_at: Option<Instant>,
     closing: bool,
+    host: Host,
+    system: Option<Theme>,
 }
 
 const fn page_key(key: Key) -> Option<PageKey> {
@@ -167,16 +171,25 @@ fn trust(url: &str) -> Trust {
     }
 }
 
-fn prefers_dark(settings: &Settings, url: &str) -> bool {
-    settings.has_dark_pages || url == START && settings.is_dark
+fn watch_look(look: fn() -> Theme, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut before = look();
+        loop {
+            std::thread::sleep(LOOK_CHECK);
+            let now = look();
+            if std::mem::replace(&mut before, now) != now && events.send(Event::Look).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 fn is_web(url: &str) -> bool {
     trust(url) != Trust::Own
 }
 
-fn show_file(path: &str) -> io::Result<()> {
-    let mut opener = Program::new("xdg-open")
+fn show_file(opener: &str, path: &str) -> io::Result<()> {
+    let mut opener = Program::new(opener)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -187,11 +200,14 @@ fn show_file(path: &str) -> io::Result<()> {
 }
 
 impl Window {
-    pub fn new(faces: &'static Typefaces<'static>, sender: Sender<Event>) -> io::Result<Self> {
+    pub fn new(host: Host, sender: Sender<Event>) -> io::Result<Self> {
         let now = Instant::now();
+        if let Some(look) = host.look {
+            watch_look(look, sender.clone());
+        }
         Ok(Self {
             display: Display::connect(sender.clone())?,
-            faces,
+            faces: host.faces,
             sender,
             sheets: Vec::new(),
             current: 0,
@@ -228,6 +244,8 @@ impl Window {
             saved: Vec::new(),
             film_at: None,
             closing: false,
+            host,
+            system: host.look.map(|look| look()),
         })
     }
 
@@ -288,14 +306,15 @@ impl Window {
     }
 
     fn new_tab(&mut self, url: &str, select: bool) -> io::Result<()> {
-        let mut tab = Tab::new(Engine::start(self.sender.clone())?);
+        let is_dark = self.prefers_dark(url);
+        let mut tab = Tab::new(Engine::start(self.host, self.sender.clone())?);
         tab.allowed = self.shelf.settings.allowed;
         let at = if self.sheets.is_empty() { 0 } else { self.current + 1 };
         let at = if select && url == START { self.sheets.len() } else { at };
         self.sheets.insert(at, Sheet::new(tab));
         self.fit();
         if let Some(sheet) = self.sheets.get_mut(at) {
-            sheet.prefer(prefers_dark(&self.shelf.settings, url));
+            sheet.prefer(is_dark);
             sheet.tab.open(url);
         }
         if select {
@@ -341,7 +360,7 @@ impl Window {
         if self.tab().is_some_and(|t| t.life == Life::Asleep)
             && let Err(e) = self.reload()
         {
-            eprintln!("nook-browser-linux: cannot restart the page: {e}");
+            eprintln!("nook-browser: cannot restart the page: {e}");
         }
     }
 
@@ -386,7 +405,7 @@ impl Window {
 
     fn reload(&mut self) -> io::Result<()> {
         let engine = match self.tab() {
-            Some(tab) if tab.life != Life::Awake => Some(Engine::start(self.sender.clone())?),
+            Some(tab) if tab.life != Life::Awake => Some(Engine::start(self.host, self.sender.clone())?),
             _ => None,
         };
         if let Some(sheet) = self.sheet() {
@@ -406,7 +425,7 @@ impl Window {
     }
 
     fn open(&mut self, url: &str) {
-        let is_dark = prefers_dark(&self.shelf.settings, url);
+        let is_dark = self.prefers_dark(url);
         if let Some(sheet) = self.sheet() {
             sheet.stop();
             sheet.prefer(is_dark);
@@ -529,6 +548,7 @@ impl Window {
             is_active: self.stance.is_active,
             is_maximized: self.stance.is_maximized,
             is_fullscreen: self.stance.is_fullscreen,
+            is_framed: self.stance.is_framed,
         }
     }
 
@@ -846,7 +866,13 @@ impl Window {
         let Some(area) = self.current_look().map(|l| l.area(Part::MainMenu)) else {
             return;
         };
-        let rows = commands::main_menu(&self.shelf, self.url(), !self.closed.is_empty(), &self.saved);
+        let rows = commands::main_menu(
+            &self.shelf,
+            self.url(),
+            !self.closed.is_empty(),
+            &self.saved,
+            self.system.is_some(),
+        );
         let at = if self.stance.is_fullscreen {
             8
         } else {
@@ -923,6 +949,27 @@ impl Window {
         self.turned();
     }
 
+    fn theme(&self) -> Theme {
+        let settings = &self.shelf.settings;
+        self.system
+            .filter(|_| settings.follows_system)
+            .unwrap_or_else(|| Theme::new(settings.is_dark, settings.accent))
+    }
+
+    fn prefers_dark(&self, url: &str) -> bool {
+        self.shelf.settings.has_dark_pages || url == START && self.theme().is_dark
+    }
+
+    fn dress(&mut self) {
+        for index in 0..self.sheets.len() {
+            let is_dark = self.prefers_dark(&self.sheets[index].tab.url);
+            self.sheets[index].prefer(is_dark);
+        }
+        self.fit();
+        self.shown = None;
+        self.turned();
+    }
+
     fn toggle(&mut self, which: Switch) -> io::Result<()> {
         let is_on = commands::switch(&mut self.shelf.settings, which);
         *is_on = !*is_on;
@@ -932,13 +979,7 @@ impl Window {
             sheet.tab.allowed = settings.allowed;
             sheet.tab.send(Command::Allow(settings.allowed));
         }
-        for index in 0..self.sheets.len() {
-            let is_dark = prefers_dark(&settings, &self.sheets[index].tab.url);
-            self.sheets[index].prefer(is_dark);
-        }
-        self.fit();
-        self.shown = None;
-        self.turned();
+        self.dress();
         if matches!(which, Switch::Scripts | Switch::Styles | Switch::Images | Switch::Fonts) {
             self.reload()?;
         }
@@ -1014,12 +1055,12 @@ impl Window {
                 self.turned();
             }
             Task::ShowFile(path) => {
-                if let Err(e) = show_file(&path) {
+                if let Err(e) = show_file(self.host.opener, &path) {
                     self.say(&format!("The file cannot be opened: {e}"));
                 }
             }
-            Task::ShowKeys => self.card = Some(Card::new(Subject::Keys)),
-            Task::ShowAbout => self.card = Some(Card::new(Subject::About)),
+            Task::ShowKeys => self.card = Some(Card::new(Subject::Keys, self.host.connections)),
+            Task::ShowAbout => self.card = Some(Card::new(Subject::About, self.host.connections)),
             Task::Quit => self.closing = true,
         }
         Ok(())
@@ -1493,6 +1534,8 @@ impl Window {
         let mut copied = None;
         let (mut has_new_title, mut wants_menu) = (false, false);
         let (mut pick, mut save) = (None, None);
+        let has_dark_pages = self.shelf.settings.has_dark_pages;
+        let has_dark_look = self.theme().is_dark;
         for (index, sheet) in self.sheets.iter_mut().enumerate() {
             let (tab, height) = (&mut sheet.tab, sheet.size.1);
             let (reports, closed) = tab.take_reports();
@@ -1511,7 +1554,7 @@ impl Window {
             }
             let has_moved = tab.top != before;
             if changes.committed {
-                let is_dark = prefers_dark(&self.shelf.settings, &tab.url);
+                let is_dark = has_dark_pages || tab.url == START && has_dark_look;
                 sheet.prefer(is_dark);
             }
             to_open.extend(changes.open);
@@ -1644,7 +1687,6 @@ impl Window {
         let Some(look) = self.current_look() else {
             return Ok(());
         };
-        let settings = self.shelf.settings;
         let tab = &self.sheets[self.current].tab;
         let now = Shown {
             size: self.size,
@@ -1654,7 +1696,7 @@ impl Window {
             is_held: matches!(self.drag, Drag::Thumb(_)),
             link: tab.link.clone(),
             look,
-            theme: Theme::new(settings.is_dark, settings.accent),
+            theme: self.theme(),
             turn: self.turn,
         };
         let mut damage = self.differences(&now);
@@ -1705,6 +1747,11 @@ impl Window {
                 Ok(())
             }
             Event::Page => Ok(()),
+            Event::Look => {
+                self.system = self.host.look.map(|look| look());
+                self.dress();
+                Ok(())
+            }
             Event::Gone => Err(io::Error::other("the Wayland server closed the connection")),
         }
     }

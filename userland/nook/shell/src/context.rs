@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::window::Event;
+use nook_ui::LayoutNumber;
 use nook_ui::app::{AppWindow, Choice, MenuItem, PopupMenu};
 use nook_ui::icons::Icon;
 
@@ -13,6 +14,8 @@ pub enum Command {
     TerminalHere,
     Wallpaper,
     Settings,
+    Layout(LayoutNumber),
+    KeyboardSettings,
     Open(usize),
     OpenInTerminal(usize),
     Rename(usize),
@@ -25,6 +28,11 @@ pub enum Entry {
         icon: &'static Icon,
         command: Command,
         danger: bool,
+    },
+    Choice {
+        label: &'static str,
+        command: Command,
+        is_chosen: bool,
     },
     Separator,
 }
@@ -90,6 +98,15 @@ impl<'c> ContextMenu<'c> {
                     let item = MenuItem::action(label, self.commands.len() as u32).icon(icon);
                     self.commands.push(*command);
                     if *danger { item.danger() } else { item }
+                }
+                Entry::Choice {
+                    label,
+                    command,
+                    is_chosen,
+                } => {
+                    let item = MenuItem::action(label, self.commands.len() as u32).checked(*is_chosen);
+                    self.commands.push(*command);
+                    item
                 }
                 Entry::Separator => MenuItem::Separator,
             })

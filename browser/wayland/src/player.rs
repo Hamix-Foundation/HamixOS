@@ -1,5 +1,4 @@
 use std::io;
-use std::path::PathBuf;
 use std::process::{Child, Command as Program, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -8,13 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use hxweb_wire::{Hardware, Notice, Order};
 
 use crate::Event;
+use crate::host::{Helper, Host};
 use crate::pipes::{read_all, read_frame, widen, write_all};
-
-#[derive(Clone, Copy)]
-pub enum Helper {
-    Media,
-    Gpu,
-}
 
 pub struct Player {
     child: Child,
@@ -23,28 +17,18 @@ pub struct Player {
     is_lost: Arc<AtomicBool>,
 }
 
-fn program(helper: Helper) -> Option<PathBuf> {
-    let (name, variable) = match helper {
-        Helper::Media => ("hxweb-media", "HXWEB_MEDIA"),
-        Helper::Gpu => ("hxweb-gpu", "HXWEB_GPU"),
-    };
-    let beside = || Some(std::env::current_exe().ok()?.with_file_name(name));
-    let path = std::env::var_os(variable).map(PathBuf::from).or_else(beside)?;
-    path.is_file().then_some(path)
-}
-
-fn start(helper: Helper) -> Option<Child> {
-    Program::new(program(helper)?)
+fn start(host: Host, helper: Helper) -> Option<Child> {
+    Program::new((host.helper)(helper)?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .ok()
 }
 
-pub fn hardware() -> Option<Hardware> {
+pub fn hardware(host: Host) -> Option<Hardware> {
     static KNOWN: OnceLock<Option<Hardware>> = OnceLock::new();
     *KNOWN.get_or_init(|| {
-        let mut child = start(Helper::Media)?;
+        let mut child = start(host, Helper::Media)?;
         drop(child.stdin.take());
         let notice = read_frame(&mut child.stdout.take()?).ok();
         let _ = child.wait();
@@ -64,9 +48,9 @@ fn keep(notices: &mut Vec<Notice>, new: Notice) {
 }
 
 impl Player {
-    pub fn start(helper: Helper, events: Sender<Event>) -> io::Result<Self> {
+    pub fn start(host: Host, helper: Helper, events: Sender<Event>) -> io::Result<Self> {
         let broken = || io::Error::from(io::ErrorKind::NotFound);
-        let mut child = start(helper).ok_or_else(broken)?;
+        let mut child = start(host, helper).ok_or_else(broken)?;
         let input = child.stdin.take().ok_or_else(broken)?;
         let output = child.stdout.take().ok_or_else(broken)?;
         widen(&input);

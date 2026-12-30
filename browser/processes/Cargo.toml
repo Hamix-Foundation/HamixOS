@@ -23,7 +23,14 @@ path = "src/bin/hxweb-fetch.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "nook-browser-wayland"
+path = "src/bin/nook-browser-wayland.rs"
+test = false
+bench = false
+
 [dependencies]
+nook-browser-wayland = { path = "../wayland" }
 hxweb-net = { path = "../net" }
 hxlibc-link = { path = "../../userland/std/link" }
 hxposix = { path = "../../userland/posix" }

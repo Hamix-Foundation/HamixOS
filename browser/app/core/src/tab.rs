@@ -20,6 +20,7 @@ const FARTHEST: u32 = 1 << 20;
 struct Visit {
     url: String,
     top: i32,
+    answer: Option<u32>,
 }
 
 pub trait Link {
@@ -243,10 +244,14 @@ impl<L: Link> Tab<L> {
         self.send_open(String::from(url), false);
     }
 
-    fn send_open(&mut self, url: String, fresh: bool) {
+    fn prepare(&mut self) {
         self.loading = true;
         self.progress = (0, 0);
         self.send(Command::Allow(self.allowed));
+    }
+
+    fn send_open(&mut self, url: String, fresh: bool) {
+        self.prepare();
         self.send(Command::Open { url, fresh });
     }
 
@@ -277,13 +282,25 @@ impl<L: Link> Tab<L> {
         let to = if forward { self.at + 1 } else { self.at - 1 };
         self.travelling = Some(to);
         self.restore = Some(self.visits[to].top);
-        self.send_open(self.visits[to].url.clone(), false);
+        let url = self.visits[to].url.clone();
+        match self.visits[to].answer {
+            Some(answer) => {
+                self.prepare();
+                self.send(Command::Recall { answer, url });
+            }
+            None => self.send_open(url, false),
+        }
     }
 
     fn commit(&mut self, url: String, same_document: bool) {
         if let Some(visit) = self.visits.get_mut(self.at) {
             visit.top = self.top;
         }
+        let answer = self
+            .visits
+            .get(self.at)
+            .and_then(|v| v.answer)
+            .filter(|_| same_document);
         match self.travelling.take() {
             Some(at) if at < self.visits.len() => {
                 self.at = at;
@@ -296,6 +313,7 @@ impl<L: Link> Tab<L> {
                 self.visits.push(Visit {
                     url: url.clone(),
                     top: 0,
+                    answer,
                 });
                 if self.visits.len() > MAX_HISTORY {
                     self.visits.remove(0);
@@ -368,6 +386,11 @@ impl<L: Link> Tab<L> {
                     self.is_fresh |= !same_document;
                     news.chrome = true;
                     news.committed = true;
+                }
+                Report::Kept(answer) => {
+                    if let Some(visit) = self.visits.get_mut(self.at) {
+                        visit.answer = Some(answer);
+                    }
                 }
                 Report::Renamed(url) => {
                     if let Some(visit) = self.visits.get_mut(self.at) {

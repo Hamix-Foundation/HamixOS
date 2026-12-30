@@ -81,3 +81,33 @@ fn a_broken_layout_types_nothing() {
         assert_eq!(Keyboard::read(text).press(1), Press::Nothing);
     }
 }
+
+fn hamixos_keymap(ids: &[&str]) -> String {
+    let base = include_str!("../../../../userland/servers/wayland/data/hamixos-us.xkb");
+    let layouts: Vec<_> = ids
+        .iter()
+        .filter_map(|id| hxkeymap::LayoutNumber::named(id))
+        .map(|n| n.layout())
+        .collect();
+    let mut text = String::new();
+    hxkeymap::write_keymap(&mut text, base, &layouts).unwrap();
+    text
+}
+
+#[test]
+fn the_keymap_of_hamixos_types_in_each_layout() {
+    for (ids, group, expected) in [(&["us"][..], 0, 'q'), (&["us", "ua"], 0, 'q'), (&["us", "ua"], 1, 'й')] {
+        let mut keyboard = Keyboard::read(&hamixos_keymap(ids));
+        keyboard.set_state(State {
+            group,
+            ..State::default()
+        });
+        assert_eq!(keyboard.press(Q), letter(expected));
+        keyboard.set_state(State {
+            group,
+            depressed: CONTROL,
+            ..State::default()
+        });
+        assert_eq!(keyboard.press(Q), Press::Key(Key::Ctrl('q')));
+    }
+}

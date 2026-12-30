@@ -255,6 +255,7 @@ fn desktop_entries_follow_the_specification() {
     assert_eq!(entry.name, "Notepad");
     assert_eq!(entry.exec, ["nook-notepad", "--line=1"]);
     assert_eq!(entry.categories, ["Utility", "TextEditor"]);
+    assert!(entry.is_named("note") && !entry.is_named("text"));
     assert!(entry.matches("NOTE") && entry.matches("text") && !entry.matches("zz"));
     assert_eq!(
         split_exec("\"/opt/my app\" %U --x=%%"),

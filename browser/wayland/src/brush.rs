@@ -2,9 +2,11 @@ use hxdraw::{Color, ImageMut, Radii, Rect, Shape, Transform};
 use hxweb_scene::{FontStyle, Scale, Sketches, TextRun, Typefaces};
 
 use crate::icons::{self, Icon};
+use crate::theme::glass;
 
 pub const TEXT_SIZE: f32 = 13.0;
 pub const SMALL: f32 = 12.0;
+const FACET_ALPHA: u32 = 0x99;
 
 const REGULAR: FontStyle = FontStyle {
     bold: false,
@@ -118,17 +120,27 @@ impl<'a, 'b> Brush<'a, 'b> {
         self.text("…", (area.x as f32 + width, baseline), size, color);
     }
 
-    pub fn icon(&mut self, icon: Icon, area: Rect, size: f32, color: Color) {
+    fn placed(&self, area: Rect, size: f32, grid: f32) -> Transform {
         let by = self.scale.0;
-        let factor = size / icons::GRID * by;
-        let left = ((area.x as f32 + (area.width as f32 - size) / 2.0) * by).round();
-        let top = ((area.y as f32 + (area.height as f32 - size) / 2.0) * by).round();
-        let transform = Transform {
+        let factor = size / grid * by;
+        Transform {
             scale_x: factor,
             scale_y: factor,
-            dx: left,
-            dy: top,
-        };
+            dx: ((area.x as f32 + (area.width as f32 - size) / 2.0) * by).round(),
+            dy: ((area.y as f32 + (area.height as f32 - size) / 2.0) * by).round(),
+        }
+    }
+
+    pub fn logo(&mut self, area: Rect, color: Color) {
+        let transform = self.placed(area, area.width as f32, icons::LOGO_GRID);
+        let [tile, facets] = icons::logo(transform);
+        self.target.fill_path(&tile, color);
+        self.target.fill_path(&facets, color);
+        self.target.fill_path(&facets, glass(FACET_ALPHA, 0xff_ffff));
+    }
+
+    pub fn icon(&mut self, icon: Icon, area: Rect, size: f32, color: Color) {
+        let transform = self.placed(area, size, icons::GRID);
         let path = icons::shape(icon, transform);
         self.target.fill_path(&path, color);
     }

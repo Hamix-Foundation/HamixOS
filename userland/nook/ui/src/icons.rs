@@ -22,6 +22,7 @@ macro_rules! builtin {
 }
 
 builtin!(LOGO, "hamixos");
+builtin!(NOOK, "nook");
 builtin!(CLOSE, "window-close");
 builtin!(NEW, "document-new");
 builtin!(SAVE, "document-save");
@@ -41,6 +42,7 @@ builtin!(THEME, "preferences-desktop-theme");
 builtin!(DESKTOP, "user-desktop");
 builtin!(ABOUT, "help-about");
 builtin!(CLOCK, "preferences-system-time");
+builtin!(KEYBOARD, "input-keyboard");
 pub const TERMINAL: Icon = Icon {
     name: Cow::Borrowed("nook-terminal"),
     svg: Cow::Borrowed(include_str!("../../apps/terminal/data/nook-terminal.svg")),
@@ -83,9 +85,10 @@ pub const BROWSER: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../../../browser/app/data/nook-browser.svg")),
 };
 
-pub const BUILTIN: [&Icon; 44] = [
+pub const BUILTIN: [&Icon; 46] = [
     &BROWSER,
     &LOGO,
+    &NOOK,
     &CLOSE,
     &NEW,
     &SAVE,
@@ -105,6 +108,7 @@ pub const BUILTIN: [&Icon; 44] = [
     &DESKTOP,
     &ABOUT,
     &CLOCK,
+    &KEYBOARD,
     &TERMINAL,
     &SETTINGS,
     &MAXIMIZE,

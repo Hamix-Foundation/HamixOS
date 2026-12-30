@@ -1282,12 +1282,13 @@ fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
     Some(target.join("release").join(name))
 }
 
-const PROFILED_SOURCES: [&str; 5] = [
+const PROFILED_SOURCES: [&str; 6] = [
     "browser/engine/src",
     "browser/js/src",
     "browser/scene/src",
     "browser/wire/src",
     "browser/linux/src",
+    "browser/wayland/src",
 ];
 
 fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, String> {
@@ -1300,7 +1301,7 @@ fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, Strin
             "-p",
             "nook-browser-linux",
             "--bin",
-            "nook-browser-linux",
+            "nook-browser",
         ])
         .env("CARGO_TARGET_DIR", &target);
     if let Some(flags) = flags {
@@ -1308,7 +1309,7 @@ fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, Strin
         build.env("RUSTFLAGS", format!("{given} {flags}").trim());
     }
     run_step("nook-browser-linux", &mut build)?;
-    Ok(target.join("release").join("nook-browser-linux"))
+    Ok(target.join("release").join("nook-browser"))
 }
 
 fn newest(folder: &Path) -> Option<SystemTime> {
@@ -1614,10 +1615,11 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 37] = [
+const HOST_LINTED: [&str; 38] = [
     "hxweb-fuzz",
     "xtask",
     "nook-browser-linux",
+    "nook-browser-wayland",
     "nook-browser-core",
     "microhx-model",
     "hxcrypt",
@@ -1654,7 +1656,8 @@ const HOST_LINTED: [&str; 37] = [
     "hxweb-jit",
 ];
 
-const HOST_TESTED: [&str; 34] = [
+const HOST_TESTED: [&str; 35] = [
+    "nook-browser-wayland",
     "hxweb-jit",
     "hxweb-fuzz",
     "xtask",

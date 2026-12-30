@@ -92,6 +92,7 @@ pub struct Look {
     pub is_active: bool,
     pub is_maximized: bool,
     pub is_fullscreen: bool,
+    pub is_framed: bool,
 }
 
 pub const fn height(shows_marks: bool, is_fullscreen: bool) -> u32 {
@@ -124,7 +125,8 @@ impl Look {
     }
 
     fn tab_width(&self) -> u32 {
-        let kept = 3 * WINDOW_BUTTON + BUTTON + HANDLE_LEAST + 2 * TABS_LEFT as u32;
+        let buttons = if self.is_framed { 0 } else { 3 * WINDOW_BUTTON };
+        let kept = buttons + BUTTON + HANDLE_LEAST + 2 * TABS_LEFT as u32;
         let room = self.width.saturating_sub(kept) / self.labels.len().max(1) as u32;
         room.clamp(TAB_LEAST, TAB_MOST)
     }
@@ -166,7 +168,8 @@ impl Look {
             Part::MainMenu => Rect::new(right - GAP - BUTTON as i32, STRIP as i32 + GAP, BUTTON, BUTTON_TALL),
             Part::NewTab => {
                 let x = TABS_LEFT + self.labels.len() as i32 * wide + 4;
-                Rect::new(x.min(window(2).x - BUTTON as i32 - 4), TAB_TOP + 1, 28, 28)
+                let end = if self.is_framed { right } else { window(2).x };
+                Rect::new(x.min(end - BUTTON as i32 - 4), TAB_TOP + 1, 28, 28)
             }
             Part::Minimize => window(2),
             Part::Maximize => window(1),
@@ -234,6 +237,7 @@ impl Look {
             .chain(marks)
             .chain([Part::Address, Part::Handle])
             .filter(|part| match part {
+                Part::Close | Part::Maximize | Part::Minimize => !self.is_framed,
                 Part::CloseTab(index) => self.closes(*index),
                 Part::Zoom => self.zoom != PLAIN_ZOOM,
                 _ => true,
@@ -415,7 +419,9 @@ impl Look {
         brush.fill(Rect::sized(self.width, STRIP), theme.strip);
         self.draw_strip(brush, theme);
         self.button(brush, theme, Part::NewTab, Icon::Plus, true);
-        self.draw_window_buttons(brush, theme);
+        if !self.is_framed {
+            self.draw_window_buttons(brush, theme);
+        }
         brush.fill(Rect::new(0, STRIP as i32, self.width, tall - STRIP), theme.bar);
         let reload = if self.is_loading { Icon::Close } else { Icon::Reload };
         self.button(brush, theme, Part::Back, Icon::Back, self.can_travel.0);

@@ -30,7 +30,7 @@ pub mod zones;
 
 pub use cursor::Cursor;
 pub use fonts::{Face, Fonts};
-pub use hxkeymap::Key;
+pub use hxkeymap::{Key, Layout, LayoutNumber, MAX_GROUPS as MAX_LAYOUTS, Shortcut};
 pub use style::Style;
 pub use theme::{Element, State, Theme, ThemeError};
 pub use ui::{Level, NodeId, ROOT, Response, Role, Spec, Ui};

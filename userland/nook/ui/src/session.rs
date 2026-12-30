@@ -170,7 +170,7 @@ impl Session {
         environment
     }
 
-    pub fn spawn(&self, launch: &Launch) -> Result<Child, SpawnError> {
+    fn stage(&self, launch: &Launch) -> Result<(), SpawnError> {
         let mut staged = Vec::new();
         let path = core::iter::once(launch.path);
         let entries = launch.argv.iter().chain(launch.environment);
@@ -185,6 +185,23 @@ impl Session {
             let part = Bytes::from_slice(part).ok_or(SpawnError::TooLong)?;
             self.proc.stage(part, i == 0).map_err(SpawnError::Stage)?;
         }
+        Ok(())
+    }
+
+    pub fn become_program(&self, launch: &Launch) -> SpawnError {
+        let replaced = self.stage(launch).and_then(|()| {
+            let stdio = proc::STDIO.map(|name| hxrt::lookup(name).map(Cap::Slot));
+            let argc = launch.argv.len() as u32;
+            self.proc.replace(stdio, argc).map_err(SpawnError::Spawn)
+        });
+        match replaced {
+            Ok(()) => hxrt::abort(),
+            Err(e) => e,
+        }
+    }
+
+    pub fn spawn(&self, launch: &Launch) -> Result<Child, SpawnError> {
+        self.stage(launch)?;
         let directory = launch
             .directory
             .and_then(|d| vfs_root()?.open_path(d, vfs::SEARCH | vfs::DIRECTORY, 0).ok());

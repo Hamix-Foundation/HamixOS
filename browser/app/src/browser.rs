@@ -13,7 +13,7 @@ use nook_ui::app::{AppWindow, FileMode, home_directory, is_directory, join, writ
 use nook_ui::fonts::Text;
 use nook_ui::session::{Child, Session};
 use nook_ui::style::Fill;
-use nook_ui::{Cursor, Key, NodeId, Response, Ui};
+use nook_ui::{Cursor, Key, NodeId, Response, Ui, icons};
 
 use crate::chrome::{self, Chrome, link_menu, page_menu};
 use crate::engine::{Engine, has_player};
@@ -382,7 +382,10 @@ impl<'a> Browser<'a> {
             chrome::ABOUT => {
                 let text = "A fast and careful web browser for HamixOS. Every tab runs in its own \
                     process that can reach neither files nor the network.";
-                if let Err(e) = self.window.message(ABOUT_DIALOG, "About Browser", text, &["Close"]) {
+                if let Err(e) = self
+                    .window
+                    .introduce(ABOUT_DIALOG, &icons::BROWSER, "Nook Browser", text)
+                {
                     println!("nook-browser: cannot show the about box: {e:?}");
                 }
             }

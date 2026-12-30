@@ -42,7 +42,7 @@ fn run() -> Result<(), WindowError> {
     if let Some(processor) = processor_name() {
         ui.add(page, Spec::label(&processor).class("muted"));
     }
-    ui.add(page, Spec::label("Desktop: Nook").class("muted"));
+    ui.add(page, Spec::label("Desktop: Nook").class("muted").icon(&icons::NOOK));
     let footer = ui.add(content, Spec::new("box").class("footer").row());
     ui.add(footer, Spec::new("box").grow(1));
     let close = ui.add(footer, Spec::button("Close").class("primary"));

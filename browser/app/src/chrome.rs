@@ -12,7 +12,7 @@ const HEIGHT: u32 = 700;
 const SHADOW_MARGIN: u32 = 24;
 const PROGRESS_STEPS: u32 = 1000;
 const FIRST_STEP: u32 = 80;
-pub const NAME: &str = "Browser";
+pub const NAME: &str = "Nook Browser";
 
 pub const NEW_TAB: u32 = 1;
 pub const CLOSE_TAB: u32 = 2;
@@ -74,7 +74,7 @@ fn menus() -> Vec<Menu> {
             .item(MenuItem::action("Style Sheets", STYLES).checked(true))
             .item(MenuItem::action("Images", IMAGES).checked(true))
             .item(MenuItem::action("Web Fonts", FONTS).checked(true)),
-        Menu::new("Help").item(MenuItem::action("About Browser", ABOUT).icon(&icons::ABOUT)),
+        Menu::new("Help").item(MenuItem::action("About Nook Browser", ABOUT).icon(&icons::ABOUT)),
     ]
 }
 

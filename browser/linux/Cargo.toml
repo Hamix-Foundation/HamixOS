@@ -5,12 +5,15 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[[bin]]
+name = "nook-browser"
+path = "src/main.rs"
+
 [dependencies]
 hxdraw = { path = "../../userland/draw" }
 hxweb-net = { path = "../net" }
-hxkeymap = { path = "../../userland/keymap" }
 hxweb-tls-library = { path = "../tls-library" }
-hxwayland-wire = { path = "../../userland/servers/wayland/wire" }
+nook-browser-wayland = { path = "../wayland" }
 hxweb = { path = "../engine" }
 hxweb-wire = { path = "../wire" }
 hxweb-jit = { path = "../jit" }

@@ -9,6 +9,7 @@ use nook_ui::{NodeId, Response, Spec, icons};
 
 use crate::pages::clock::ClockPage;
 use crate::pages::desktop::{self, Toggle};
+use crate::pages::keyboard::KeyboardPage;
 use crate::pages::login::LoginPage;
 use crate::pages::network::NetworkPage;
 use crate::pages::sound::SoundPage;
@@ -36,6 +37,7 @@ pub struct Settings<'c> {
     themes: ThemePage,
     wallpapers: Wallpapers,
     toggles: Vec<Toggle>,
+    keyboard: KeyboardPage,
     sound: SoundPage,
     network: NetworkPage,
     clock: ClockPage,
@@ -77,11 +79,12 @@ impl<'c> Settings<'c> {
             pages.push(node);
             node
         };
-        let (theme, wallpaper, desktop, sound) = (page(), page(), page(), page());
+        let (theme, wallpaper, desktop, keyboard, sound) = (page(), page(), page(), page(), page());
         let (network, clock, login, about) = (page(), page(), page(), page());
         let themes = ThemePage::build(ui, theme);
         let wallpapers = Wallpapers::build(ui, wallpaper);
         let toggles = desktop::build(ui, desktop);
+        let keyboard = KeyboardPage::build(ui, keyboard);
         let sound = SoundPage::build(ui, sound);
         let network = NetworkPage::build(ui, network);
         let clock = ClockPage::build(ui, clock);
@@ -96,6 +99,7 @@ impl<'c> Settings<'c> {
             themes,
             wallpapers,
             toggles,
+            keyboard,
             sound,
             network,
             clock,
@@ -141,6 +145,7 @@ impl<'c> Settings<'c> {
         let page: Vec<(String, NodeId)> = match PAGES[self.current].page {
             Page::Network => self.network.spots(),
             Page::Theme => self.themes.spots(),
+            Page::Keyboard => self.keyboard.spots(),
             Page::Clock => self.clock.spots(),
             Page::Login => self.login.spots(),
             _ => Vec::new(),
@@ -200,7 +205,11 @@ impl<'c> Settings<'c> {
             return Next::Stay;
         }
         let ui = self.window.ui();
-        if self.sound.respond(ui, response) || self.network.respond(ui, response) || self.clock.respond(response) {
+        if self.keyboard.respond(ui, response)
+            || self.sound.respond(ui, response)
+            || self.network.respond(ui, response)
+            || self.clock.respond(response)
+        {
             return Next::Stay;
         }
         match response {

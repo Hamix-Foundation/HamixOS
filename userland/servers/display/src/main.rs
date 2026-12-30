@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod compositor;
 mod cursor;
+mod layouts;
 mod outline;
 
 use alloc::sync::Arc;

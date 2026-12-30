@@ -256,6 +256,7 @@ impl Tab {
                 Report::Started(_)
                 | Report::Committed { .. }
                 | Report::Failed
+                | Report::Kept(_)
                 | Report::Title(_)
                 | Report::Renamed(_)
                 | Report::Progress { .. } => {}

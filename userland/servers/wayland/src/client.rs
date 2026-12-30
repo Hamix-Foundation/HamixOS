@@ -16,6 +16,7 @@ use wayland_wire::{Args, HEADER_BYTES, WireError, Writer, header};
 
 use crate::data::Transfers;
 use crate::input::{self, Modifiers};
+use crate::keymap::Keymap;
 use crate::memory::{Allowance, Mapping};
 use crate::protocol::*;
 use crate::shell::{Positioner, Shell};
@@ -58,39 +59,15 @@ pub const fn unsupported(object: u32, text: &'static str) -> Fault {
     }
 }
 
-pub struct Keymap {
-    pub file: vfs::Client,
-    pub format: u32,
-    pub size: u32,
-}
-
-impl Keymap {
-    pub const fn none(file: vfs::Client) -> Self {
-        Self {
-            file,
-            format: KEYMAP_NONE,
-            size: 0,
-        }
-    }
-
-    pub const fn xkb(file: vfs::Client, size: u32) -> Self {
-        Self {
-            file,
-            format: KEYMAP_XKB_V1,
-            size,
-        }
-    }
-}
-
 pub struct Context<'c> {
     pub connection: &'c Connection,
-    pub keymap: &'c Keymap,
+    pub keymap: Keymap,
     pub root: &'c vfs::Client,
     serial: u32,
 }
 
 impl<'c> Context<'c> {
-    pub const fn new(connection: &'c Connection, keymap: &'c Keymap, root: &'c vfs::Client) -> Self {
+    pub const fn new(connection: &'c Connection, keymap: Keymap, root: &'c vfs::Client) -> Self {
         Self {
             connection,
             keymap,
@@ -831,6 +808,24 @@ impl<'c> Client<'c> {
         Ok(())
     }
 
+    fn send_keymap(&mut self, keymap: &Keymap, keyboard: u32) {
+        let Ok(copy) = keymap.file.dup() else {
+            return;
+        };
+        let sent = self.send_descriptor(&copy);
+        let _ = copy.release();
+        if sent {
+            let message = self.output.message(keyboard, KEYBOARD_KEYMAP);
+            drop(message.uint(keymap.format).uint(keymap.size));
+        }
+    }
+
+    pub fn keymap_changed(&mut self, keymap: &Keymap) {
+        for keyboard in self.keyboards.clone() {
+            self.send_keymap(keymap, keyboard);
+        }
+    }
+
     fn seat(&mut self, ctx: &mut Context<'c>, object: u32, opcode: u16, args: &mut Args) -> Result<(), Fault> {
         match opcode {
             0 => {
@@ -844,18 +839,7 @@ impl<'c> Client<'c> {
                 self.create(id, Interface::Keyboard)?;
                 self.versions.insert(id, self.version(object));
                 self.keyboards.push(id);
-                if ctx.keymap.file.dup().is_ok_and(|copy| {
-                    let sent = self.send_descriptor(&copy);
-                    let _ = copy.release();
-                    sent
-                }) {
-                    drop(
-                        self.output
-                            .message(id, KEYBOARD_KEYMAP)
-                            .uint(ctx.keymap.format)
-                            .uint(ctx.keymap.size),
-                    );
-                }
+                self.send_keymap(&ctx.keymap, id);
                 if self.version(id) >= KEYBOARD_REPEAT_SINCE {
                     drop(
                         self.output
@@ -957,10 +941,14 @@ impl<'c> Client<'c> {
         }
     }
 
-    pub fn key(&mut self, ctx: &mut Context<'c>, code: u16, value: u32, time: u32) {
-        let pressed = value != 0;
-        if value == input::REPEAT {
+    pub fn key(&mut self, ctx: &mut Context<'c>, event: &Event) {
+        let (code, time) = (event.code, now_ms());
+        let pressed = event.value != 0;
+        if event.value == input::REPEAT {
             return;
+        }
+        if self.modifiers.set_layout(event.layout(), &ctx.keymap) {
+            self.send_modifiers(ctx);
         }
         let serial = ctx.next_serial();
         for k in self.keyboards.clone() {
@@ -989,7 +977,7 @@ impl<'c> Client<'c> {
                     .uint(depressed)
                     .uint(0)
                     .uint(locked)
-                    .uint(0),
+                    .uint(self.modifiers.group()),
             );
         }
     }

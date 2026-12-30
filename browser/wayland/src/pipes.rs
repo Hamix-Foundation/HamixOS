@@ -1,20 +1,25 @@
+#[cfg(target_os = "linux")]
 use std::ffi::c_int;
 use std::io::{self, BufReader, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::sync::mpsc::Receiver;
 
 use hxweb_wire::MAX_MESSAGE;
 
-const F_SETPIPE_SZ: c_int = 1031;
-const WIDE: c_int = 1 << 20;
-
-unsafe extern "C" {
-    fn fcntl(descriptor: c_int, command: c_int, ...) -> c_int;
-}
-
+#[cfg(target_os = "linux")]
 pub fn widen(pipe: &impl AsFd) {
+    const F_SETPIPE_SZ: c_int = 1031;
+    const WIDE: c_int = 1 << 20;
+    unsafe extern "C" {
+        fn fcntl(descriptor: c_int, command: c_int, ...) -> c_int;
+    }
     unsafe { fcntl(pipe.as_fd().as_raw_fd(), F_SETPIPE_SZ, WIDE) };
 }
+
+#[cfg(not(target_os = "linux"))]
+pub const fn widen(_: &impl AsFd) {}
 
 pub fn read_frame(source: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];

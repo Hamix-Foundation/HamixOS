@@ -6,6 +6,7 @@ const NUMBERS: u32 = 1 << 4;
 const FIFTH_LEVEL: u32 = 1 << 5;
 const LOGO: u32 = 1 << 6;
 const THIRD_LEVEL: u32 = 1 << 7;
+const GROUP_WORD: &str = "Group";
 const MAX_GROUPS: usize = 4;
 const MAX_LEVELS: usize = 8;
 
@@ -193,6 +194,7 @@ impl Reader {
             rest = after;
             let index = inside
                 .trim()
+                .trim_start_matches(GROUP_WORD)
                 .parse::<usize>()
                 .ok()
                 .filter(|n| (1..=MAX_GROUPS).contains(n));

@@ -8,16 +8,17 @@ use alloc::string::String;
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::time;
-use hxproto::window::{BUTTONS, Event, FOCUS_OUT, KEY, LAYER_PANEL, WINDOWS};
+use hxproto::window::{BUTTONS, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, WINDOWS};
 use hxrt::println;
 use nook_ui::app::{AppWindow, config_value, read_bytes, read_config};
 use nook_ui::system::Sound;
 use nook_ui::zones::{DEFAULT_ZONE, ZONE_KEY, Zone};
 use nook_ui::{NodeId, ROOT, Response, Spec, icons};
 
-use crate::context::ContextMenu;
+use crate::context::{Command, ContextMenu};
 use crate::desktop::{Desktop, Outcome, Request};
 use crate::launch::Launcher;
+use crate::layouts::LayoutButton;
 use crate::menu::{Choice, Menu};
 use crate::taskbar::Taskbar;
 use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray};
@@ -25,6 +26,7 @@ use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray};
 mod context;
 mod desktop;
 mod launch;
+mod layouts;
 mod menu;
 mod taskbar;
 mod tray;
@@ -123,6 +125,7 @@ struct Panel<'c> {
     start: NodeId,
     clock: NodeId,
     tasks: Taskbar,
+    layouts: LayoutButton,
     tray: Tray,
     top: i32,
 }
@@ -131,14 +134,17 @@ fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, 
     let area = Rect::new(0, (height - PANEL_HEIGHT) as i32, width, PANEL_HEIGHT);
     let mut window = AppWindow::fixed(connection, Spec::new("panel").row(), area, 0)?;
     let ui = window.ui();
-    let start = ui.add(ROOT, Spec::button("").class("start").icon(&icons::LOGO));
+    let start = ui.add(ROOT, Spec::button("").class("start").icon(&icons::NOOK));
     let mut tasks = Taskbar::new(ui, ROOT);
     ui.add(ROOT, Spec::new("box").grow(1));
+    let mut layouts = LayoutButton::new(ui, ROOT);
     let tray = Tray::new(ui, ROOT);
     let clock = ui.add(ROOT, Spec::label("").class("clock"));
     window.set_layer(LAYER_PANEL)?;
     window.window().reserve(0, PANEL_HEIGHT)?;
     window.window().manage()?;
+    layouts.configure(connection);
+    layouts.show(connection, window.ui());
     window.show()?;
     tasks.refresh(connection, window.ui())?;
     Ok(Panel {
@@ -146,6 +152,7 @@ fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, 
         start,
         clock,
         tasks,
+        layouts,
         tray,
         top: area.y,
     })
@@ -216,7 +223,13 @@ impl Shell<'_> {
     }
 
     fn on_context(&mut self, event: Event) -> Result<(), WindowError> {
-        if let Some(command) = self.context.handle(event)?
+        let command = self.context.handle(event)?;
+        if let Some(Command::Layout(layout)) = command
+            && let Err(e) = self.connection.choose_layout(layout.number())
+        {
+            println!("nook: cannot choose the layout: {e:?}");
+        }
+        if let Some(command) = command
             && let Some(request) = self.desktop.perform(command)
         {
             self.request(request);
@@ -231,6 +244,7 @@ impl Shell<'_> {
         }
         self.config = config;
         self.desktop.reconfigure();
+        self.panel.layouts.configure(self.connection);
         self.clock.shown = None;
         for window in [
             &mut self.panel.window,
@@ -268,6 +282,17 @@ impl Shell<'_> {
         Ok(())
     }
 
+    fn open_layouts(&mut self) -> Result<(), WindowError> {
+        self.set_menu(false)?;
+        self.popover.hide()?;
+        let window = &self.panel.window;
+        let anchor = window.on_screen(window.frame_of(self.panel.layouts.node));
+        let entries = self.panel.layouts.entries();
+        self.context.show(anchor.x, self.panel.top - TRAY_GAP, &entries)?;
+        println!("nook: layout menu open");
+        Ok(())
+    }
+
     fn on_menu(&mut self, response: Response) -> Result<Action, WindowError> {
         match self.menu.respond(response) {
             Some(Choice::Leave) => return Ok(Action::Leave),
@@ -292,6 +317,10 @@ impl Shell<'_> {
                 self.panel.tasks.refresh(self.connection, self.panel.window.ui())?;
                 return Ok(Action::Stay);
             }
+            if event.kind == LAYOUT {
+                self.panel.layouts.show(self.connection, self.panel.window.ui());
+                return Ok(Action::Stay);
+            }
             if event.kind == BUTTONS && event.value & LEFT_BUTTON != 0 {
                 self.start_reopens = !was_open;
             }
@@ -303,6 +332,7 @@ impl Shell<'_> {
                 Some(Response::Clicked(id)) if self.panel.tasks.clicked(self.connection, id) => {
                     self.set_menu(false)?;
                 }
+                Some(Response::Clicked(id)) if id == self.panel.layouts.node => self.open_layouts()?,
                 Some(Response::Clicked(id)) if self.panel.tray.indicator(id).is_some() => {
                     self.toggle_popover(id)?;
                 }
@@ -426,6 +456,13 @@ fn run() -> Result<(), WindowError> {
     shell.panel.window.redraw()?;
     let start_frame = shell.panel.window.ui().frame(shell.panel.start);
     let start = shell.panel.window.on_screen(start_frame);
+    let layout = shell.panel.window.frame_of(shell.panel.layouts.node);
+    let layout = shell.panel.window.on_screen(layout);
+    println!(
+        "nook: tray Layout at {},{}",
+        layout.x + layout.width as i32 / 2,
+        layout.y + layout.height as i32 / 2
+    );
     for indicator in [Indicator::Sound, Indicator::Network] {
         let button = shell.panel.tray.button(indicator);
         let frame = shell.panel.window.frame_of(button);

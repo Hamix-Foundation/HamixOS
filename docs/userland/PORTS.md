@@ -55,9 +55,9 @@ havoc на всіх трьох архітектурах.
 
 [havoc](https://github.com/ii8/havoc) — мінімальний термінал на Wayland (власний libtsm і вбудований шрифт).
 `havoc` у терміналі Nook відкриває вікно через `hxwayland` (заголовок видно на панелі задач), оболонка працює,
-введення доходить через розкладку XKB, яку `hxwayland` віддає з `/usr/share/X11/xkb/keymap/hamixos-us.xkb`.
-Крок `cargo xtask system --ports`: `havoc` → «client 2 shows "havoc"», `echo hamixos` (знімок `havoc-typed`),
-`exit` → «client 2 disconnected».
+введення доходить через розкладку XKB, яку `hxwayland` складає з вибраних у Nook розкладок ([опис](HXWAYLAND.md)). У тесті havoc — четвертий клієнт.
+Крок `cargo xtask system --ports`: `havoc` → «client 4 shows "havoc"», `echo hamixos` (знімок `havoc-typed`),
+`exit` → «client 4 disconnected».
 
 Вікно havoc отримує рамку Nook від `hxwayland` (заголовок, кнопки, зміна розміру, розгортання), буфер обміну
 працює через `wl_data_device_manager`. Курсор з теми Xcursor не показується (файлів теми в образі немає):

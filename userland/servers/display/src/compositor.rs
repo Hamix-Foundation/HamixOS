@@ -3,15 +3,16 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use hxdraw::{Color, Damage, Image, ImageMut, Rect};
+use hxkeymap::Pass;
 
 use hxgpu::{Buffer, Canvas, Pool};
 use hxproto::holder::Holder;
 use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, PointerEvent};
 use hxproto::window::{
     ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE, CURSOR_DEFAULT,
-    ENTER, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL,
-    LEAVE, MAX_EDGE, MAX_SESSIONS, MAX_SURFACES, MOTION, Point, RELATIVE, Server, Size, TITLE_MAX, TOPLEVEL_FOCUSED,
-    TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
+    ENTER, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY,
+    LAYER_PANEL, LAYOUT, LEAVE, MAX_EDGE, MAX_LAYOUTS, MAX_SESSIONS, MAX_SURFACES, MOTION, Point, RELATIVE, Server,
+    Size, TITLE_MAX, TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
@@ -22,6 +23,7 @@ use hxrt::sys::abi::Rights;
 use hxrt::sys::abi::bootinfo::extra::pixel;
 
 use crate::cursor;
+use crate::layouts::Layouts;
 use crate::outline;
 
 const SESSION_BASE: usize = 1 << 40;
@@ -158,6 +160,7 @@ pub struct Display {
     outline: Option<(u32, Rect)>,
     confined: Option<(u32, u8)>,
     raw: (i32, i32),
+    layouts: Layouts,
 }
 
 fn scale(value: i32, extent: u32) -> i32 {
@@ -212,6 +215,7 @@ impl Display {
             invitation: None,
             confined: None,
             raw: (mode.width as i32 / 2, mode.height as i32 / 2),
+            layouts: Layouts::default(),
         })
     }
 
@@ -447,8 +451,16 @@ impl Display {
         if key.action != hxproto::input::RELEASED {
             self.invitation.take_if(|i| i.guest == Guest::Anyone);
         }
-        if let Some(focus) = self.focus {
-            self.send(focus, KEY, key.code, u32::from(key.action));
+        let pass = self.layouts.key(key.code, key.action);
+        if matches!(pass, Pass::On | Pass::OnAndSwitch)
+            && let Some(focus) = self.focus
+            && let Some(owner) = self.owner_of(Some(focus))
+            && let Some(session) = self.sessions.get_mut(&owner)
+        {
+            session.push(Event::key(focus, key.code, key.action, self.layouts.current()));
+        }
+        if matches!(pass, Pass::OnAndSwitch | Pass::SwallowAndSwitch) && self.layouts.advance() {
+            self.tell_manager(LAYOUT);
         }
     }
 
@@ -790,6 +802,7 @@ impl Display {
         }
         if self.manager == Some(surface) {
             self.manager = None;
+            self.layouts = Layouts::default();
         }
         self.hide(surface);
         self.focused_before.retain(|&s| s != surface);
@@ -938,17 +951,21 @@ impl Display {
     }
 
     fn windows_changed(&mut self) {
+        self.tell_manager(WINDOWS);
+    }
+
+    fn tell_manager(&mut self, kind: u8) {
         let Some(manager) = self.manager else {
             return;
         };
         let Some(session) = self.manager_session().and_then(|b| self.sessions.get_mut(&b)) else {
             return;
         };
-        if session.events.iter().any(|e| e.kind == WINDOWS) {
+        if session.events.iter().any(|e| e.kind == kind) {
             return;
         }
         session.push(Event {
-            kind: WINDOWS,
+            kind,
             surface: manager,
             ..Event::default()
         });
@@ -997,6 +1014,21 @@ impl Display {
                 Ok(())
             }
         }
+    }
+
+    fn set_keyboard(&mut self, badge: usize, numbers: &[u8], shortcut: u8) -> Result<(), Error> {
+        self.require_manager(badge)?;
+        self.layouts.set(numbers, shortcut)?;
+        self.tell_manager(LAYOUT);
+        Ok(())
+    }
+
+    fn choose_layout(&mut self, badge: usize, layout: u8) -> Result<(), Error> {
+        self.require_manager(badge)?;
+        if self.layouts.choose(layout)? {
+            self.tell_manager(LAYOUT);
+        }
+        Ok(())
     }
 
     fn require_manager(&self, badge: usize) -> Result<(), Error> {
@@ -1055,6 +1087,18 @@ impl Server for Windows {
 
     fn invite(&mut self, caller: &Caller, process: u64) -> Result<(), Error> {
         self.0.lock().invite(caller.badge, process)
+    }
+
+    fn keyboard(&mut self, _: &Caller) -> Result<Keyboard, Error> {
+        Ok(self.0.lock().layouts.describe())
+    }
+
+    fn set_keyboard(&mut self, caller: &Caller, layouts: Bytes<MAX_LAYOUTS>, shortcut: u8) -> Result<(), Error> {
+        self.0.lock().set_keyboard(caller.badge, layouts.as_slice(), shortcut)
+    }
+
+    fn choose_layout(&mut self, caller: &Caller, layout: u8) -> Result<(), Error> {
+        self.0.lock().choose_layout(caller.badge, layout)
     }
 
     fn screen(&mut self, _: &Caller) -> Result<Size, Error> {

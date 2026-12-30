@@ -3,11 +3,42 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
-const SOL_SOCKET: c_int = 1;
+use system::{CLOSE_ON_EXEC, Count, Length, NO_SIGNAL, SOL_SOCKET, size_from};
+
+#[cfg(target_os = "linux")]
+mod system {
+    use std::ffi::c_int;
+
+    pub type Count = usize;
+    pub type Length = usize;
+    pub const SOL_SOCKET: c_int = 1;
+    pub const NO_SIGNAL: c_int = 0x4000;
+    pub const CLOSE_ON_EXEC: c_int = 0x4000_0000;
+
+    pub const fn size_from(length: Length) -> usize {
+        length
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod system {
+    use std::ffi::c_int;
+
+    pub type Count = c_int;
+    pub type Length = u32;
+    pub const SOL_SOCKET: c_int = 0xffff;
+    pub const NO_SIGNAL: c_int = 0x2_0000;
+    pub const CLOSE_ON_EXEC: c_int = 0x4_0000;
+
+    pub const fn size_from(length: Length) -> usize {
+        length as usize
+    }
+}
+
 const SCM_RIGHTS: c_int = 1;
-const NO_SIGNAL: c_int = 0x4000;
-const CLOSE_ON_EXEC: c_int = 0x4000_0000;
 const CONTROL_WORDS: usize = 32;
+const WORD: usize = size_of::<u64>();
+const DATA: usize = size_of::<Header>().next_multiple_of(WORD);
 
 #[repr(C)]
 struct Piece {
@@ -16,22 +47,13 @@ struct Piece {
 }
 
 #[repr(C)]
-struct Control {
-    length: usize,
-    level: c_int,
-    kind: c_int,
-    descriptor: c_int,
-    padding: c_int,
-}
-
-#[repr(C)]
 struct Message {
     name: *const c_void,
     name_length: u32,
     pieces: *const Piece,
-    piece_count: usize,
-    control: *const Control,
-    control_length: usize,
+    piece_count: Count,
+    control: *const u64,
+    control_length: Length,
     flags: c_int,
 }
 
@@ -46,15 +68,15 @@ struct Incoming {
     name: *const c_void,
     name_length: u32,
     pieces: *const Room,
-    piece_count: usize,
+    piece_count: Count,
     control: *mut u64,
-    control_length: usize,
+    control_length: Length,
     flags: c_int,
 }
 
 #[repr(C)]
 struct Header {
-    length: usize,
+    length: Length,
     level: c_int,
     kind: c_int,
 }
@@ -69,20 +91,24 @@ pub fn send_with_descriptor(socket: &UnixStream, bytes: &[u8], descriptor: &impl
         base: bytes.as_ptr().cast(),
         length: bytes.len(),
     };
-    let control = Control {
-        length: std::mem::offset_of!(Control, padding),
+    let header = Header {
+        length: (DATA + size_of::<RawFd>()) as Length,
         level: SOL_SOCKET,
         kind: SCM_RIGHTS,
-        descriptor: descriptor.as_fd().as_raw_fd(),
-        padding: 0,
     };
+    let mut control = [0u64; (DATA + WORD) / WORD];
+    let start = control.as_mut_ptr().cast::<u8>();
+    unsafe {
+        start.cast::<Header>().write(header);
+        start.add(DATA).cast::<RawFd>().write(descriptor.as_fd().as_raw_fd());
+    }
     let message = Message {
         name: std::ptr::null(),
         name_length: 0,
         pieces: &raw const piece,
         piece_count: 1,
-        control: &raw const control,
-        control_length: size_of::<Control>(),
+        control: control.as_ptr(),
+        control_length: size_of_val(&control) as Length,
         flags: 0,
     };
     let sent = unsafe { sendmsg(socket.as_raw_fd(), &raw const message, NO_SIGNAL) };
@@ -90,23 +116,23 @@ pub fn send_with_descriptor(socket: &UnixStream, bytes: &[u8], descriptor: &impl
 }
 
 fn descriptors_in(control: &[u64]) -> Vec<OwnedFd> {
-    let head = size_of::<Header>();
-    let bytes: Vec<u8> = control.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    let whole = size_of_val(control);
+    let start = control.as_ptr().cast::<u8>();
     let mut found = Vec::new();
     let mut at = 0;
-    while let Some(header) = bytes.get(at..at + head) {
-        let word = |from: usize| c_int::from_ne_bytes(header[from..from + 4].try_into().unwrap_or_default());
-        let length = usize::from_ne_bytes(header[..size_of::<usize>()].try_into().unwrap_or_default());
-        let Some(data) = bytes.get(at + head..at + length.max(head)).filter(|_| length >= head) else {
+    while at + DATA <= whole {
+        let header = unsafe { start.add(at).cast::<Header>().read() };
+        let length = size_from(header.length);
+        if length < DATA || length > whole - at {
             break;
-        };
-        if word(size_of::<usize>()) == SOL_SOCKET && word(size_of::<usize>() + 4) == SCM_RIGHTS {
-            for raw in data.as_chunks::<4>().0 {
-                let raw = RawFd::from_ne_bytes(*raw);
+        }
+        if (header.level, header.kind) == (SOL_SOCKET, SCM_RIGHTS) {
+            for index in 0..(length - DATA) / size_of::<RawFd>() {
+                let raw = unsafe { start.add(at + DATA).cast::<RawFd>().add(index).read() };
                 found.push(unsafe { OwnedFd::from_raw_fd(raw) });
             }
         }
-        at += length.next_multiple_of(size_of::<usize>());
+        at += length.next_multiple_of(WORD);
     }
     found
 }
@@ -123,11 +149,11 @@ pub fn receive(socket: &UnixStream, bytes: &mut [u8]) -> io::Result<(usize, Vec<
         pieces: &raw const room,
         piece_count: 1,
         control: control.as_mut_ptr(),
-        control_length: size_of_val(&control),
+        control_length: size_of_val(&control) as Length,
         flags: 0,
     };
     let count = unsafe { recvmsg(socket.as_raw_fd(), &raw mut message, CLOSE_ON_EXEC) };
     let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
-    let filled = message.control_length / size_of::<u64>();
+    let filled = size_from(message.control_length).div_ceil(WORD);
     Ok((count, descriptors_in(&control[..filled.min(CONTROL_WORDS)])))
 }

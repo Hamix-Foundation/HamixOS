@@ -170,6 +170,10 @@ pub fn parse(id: &str, text: &str) -> Result<Entry, EntryError> {
 }
 
 impl Entry {
+    pub fn is_named(&self, query: &str) -> bool {
+        contains_ignoring_case(&self.name, query.trim())
+    }
+
     pub fn matches(&self, query: &str) -> bool {
         let query = query.trim();
         if query.is_empty() {
