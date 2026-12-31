@@ -18,10 +18,12 @@ use super::menu::{Anchor, Choice, Menu, MenuItem, PopupMenu};
 use super::themes::{Look, current_look, load_theme};
 use super::timer::Timer;
 use crate::cursor::Cursor;
+use crate::edit::Modifiers;
 use crate::icons::{self, Icon};
 use crate::snap::{Zone, attracted};
 use crate::ui::{NodeId, ROOT, Response, ScrollStep, Spec, Ui, Wheel};
 
+const CHOICE_COMMANDS: u32 = 0xffff_0000;
 const LEFT_BUTTON: u32 = 1;
 const RIGHT_BUTTON: u32 = 2;
 const DOUBLE_CLICK_NS: u64 = 500_000_000;
@@ -243,6 +245,7 @@ pub struct AppWindow<'c> {
     raw_input: bool,
     popup: Option<Box<PopupMenu<'c>>>,
     popup_source: Option<NodeId>,
+    choosing: Option<NodeId>,
     closed_menu: Option<NodeId>,
     tooltip: Tooltip<'c>,
     dialog: Option<Box<Dialog<'c>>>,
@@ -309,6 +312,10 @@ impl<'c> AppWindow<'c> {
         if let Err(e) = self.window.set_title(text) {
             hxrt::println!("nook-ui: cannot name the window: {e:?}");
         }
+    }
+
+    pub const fn set_resizable(&mut self, resizable: bool) {
+        self.resizable = resizable;
     }
 
     pub fn set_brand(&mut self, name: &str, icon: &Icon) {
@@ -424,6 +431,7 @@ impl<'c> AppWindow<'c> {
             raw_input: false,
             popup: None,
             popup_source: None,
+            choosing: None,
             closed_menu: None,
             tooltip: Tooltip::default(),
             dialog: None,
@@ -621,6 +629,25 @@ impl<'c> AppWindow<'c> {
             false => Anchor::Below(frame),
         };
         self.open_popup(anchor, items, None)
+    }
+
+    fn open_choices(&mut self, id: NodeId) {
+        let chosen = self.ui.chosen(id);
+        let items: Vec<MenuItem> = self
+            .ui
+            .choices(id)
+            .iter()
+            .zip(0u32..)
+            .map(|(label, i)| MenuItem::action(label, CHOICE_COMMANDS + i).checked(chosen == Some(i as usize)))
+            .collect();
+        let frame = self.on_screen(self.ui.frame(id));
+        match self.open_popup(Anchor::Below(frame), &items, Some(id)) {
+            Ok(()) => {
+                self.choosing = Some(id);
+                self.ui.set_checked(id, true);
+            }
+            Err(e) => hxrt::println!("nook-ui: cannot open the choices: {e:?}"),
+        }
     }
 
     fn open_main_menu(&mut self) {
@@ -1457,6 +1484,11 @@ impl<'c> AppWindow<'c> {
 
     fn obey(&mut self, command: u32) -> Option<Response> {
         match command {
+            command if command >= CHOICE_COMMANDS => {
+                let id = self.choosing.take()?;
+                let index = (command - CHOICE_COMMANDS) as usize;
+                self.ui.choose(id, index).then_some(Response::Changed(id))
+            }
             MINIMIZE => {
                 self.minimize();
                 None
@@ -1525,7 +1557,20 @@ impl<'c> AppWindow<'c> {
                 }
                 None
             }
+            Response::Clicked(id) if self.ui.is_dropdown(id) => {
+                if closed != Some(id) {
+                    self.open_choices(id);
+                }
+                None
+            }
             Response::Selected(id) if self.double_click(id) => Some(Response::Activated(id)),
+            Response::Picked(list, index) => {
+                let is_repeated = self.ui.row_node(list, index).is_some_and(|row| self.double_click(row));
+                Some(match is_repeated {
+                    true => Response::Opened(list, index),
+                    false => Response::Picked(list, index),
+                })
+            }
             other => Some(other),
         }
     }
@@ -1565,6 +1610,7 @@ impl<'c> AppWindow<'c> {
                 return None;
             }
             let extend = self.keys.shift();
+            self.ui.set_time(now());
             return self.ui.press_with(x, y, extend);
         }
         if released {
@@ -1618,6 +1664,8 @@ impl<'c> AppWindow<'c> {
                 self.ui.select_all(focus);
                 Some(None)
             }
+            'z' => Some(self.ui.undo(focus).then_some(Response::Changed(focus))),
+            'y' => Some(self.ui.redo(focus).then_some(Response::Changed(focus))),
             _ => None,
         }
     }
@@ -1659,7 +1707,19 @@ impl<'c> AppWindow<'c> {
                     None => self.ui.key(key, self.keys.shift()),
                 }
             }
-            (false, key) => self.ui.key(key, self.keys.shift()),
+            (false, key) => {
+                let modifiers = Modifiers {
+                    shift: self.keys.shift(),
+                    ctrl: self.keys.ctrl(),
+                };
+                match self.ui.key_with(key, modifiers) {
+                    Some(Response::Clicked(id)) if self.ui.is_dropdown(id) => {
+                        self.open_choices(id);
+                        None
+                    }
+                    other => other,
+                }
+            }
         }
     }
 
@@ -1728,6 +1788,7 @@ impl<'c> AppWindow<'c> {
         match event.kind {
             MOTION | ENTER => self.motion(&event),
             LEAVE => {
+                self.ui.cancel_drag();
                 self.ui.leave();
                 self.hide_tooltip();
                 None
@@ -1747,6 +1808,7 @@ impl<'c> AppWindow<'c> {
             FOCUS_OUT => {
                 self.focused = false;
                 self.grab = None;
+                self.ui.cancel_drag();
                 if self.resize.take().is_some() | self.zone.take().is_some() {
                     self.hide_outline();
                 }

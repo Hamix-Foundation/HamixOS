@@ -4,16 +4,19 @@ use alloc::vec::Vec;
 use hxproto::window::MAX_DESKTOPS;
 use hxrt::println;
 use nook_ui::app::{
-    chosen_effects, config_value, save_desktops, save_lifting, save_setting, save_snapping, save_switcher,
-    snaps_windows,
+    LAUNCHER_HEIGHTS, LAUNCHER_WIDTHS, LauncherStyle, chosen_effects, chosen_launcher, chosen_launcher_size,
+    config_value, save_desktops, save_launcher, save_launcher_size, save_lifting, save_setting, save_snapping,
+    save_switcher, snaps_windows,
 };
 use nook_ui::{NodeId, Response, Spec, Ui};
 
-use super::rows;
+use super::rows::{self, Level};
 
+const SIZE_STEP: u32 = 20;
 const ICONS_KEY: &str = "desktop-icons";
 const OFF: &str = "no";
 const ON: &str = "yes";
+const LAUNCHERS: [LauncherStyle; 2] = [LauncherStyle::Categories, LauncherStyle::Grid];
 const SHORTCUTS: [(&str, &str); 3] = [
     ("Go to a desktop", "Super + 1…9"),
     ("Take the window along", "Super + Shift + 1…9"),
@@ -26,6 +29,9 @@ pub struct DesktopPage {
     snaps: NodeId,
     lifts: NodeId,
     scopes: Vec<NodeId>,
+    launchers: Vec<NodeId>,
+    width: Level,
+    height: Level,
 }
 
 impl DesktopPage {
@@ -34,6 +40,17 @@ impl DesktopPage {
         let is_on = config_value(ICONS_KEY).is_none_or(|value| value != OFF);
         let hint = "Files, folders and launchers from ~/Desktop";
         let icons = rows::switch(ui, rows, "Show icons on the desktop", hint, is_on);
+        let rows = rows::section(ui, page, "Applications menu");
+        let names = ["Categories", "All in a grid"];
+        let current = LAUNCHERS.iter().position(|&style| style == chosen_launcher());
+        let launchers = rows::choice(ui, rows, "Show programs as", &names, current);
+        let size = chosen_launcher_size(chosen_launcher());
+        let limits = (*LAUNCHER_WIDTHS.start(), *LAUNCHER_WIDTHS.end());
+        let width = rows::level(ui, rows, "Width", limits, " px");
+        width.show(ui, size.0);
+        let limits = (*LAUNCHER_HEIGHTS.start(), *LAUNCHER_HEIGHTS.end());
+        let height = rows::level(ui, rows, "Height", limits, " px");
+        height.show(ui, size.1);
         let rows = rows::section(ui, page, "Windows");
         let hint = "Drag to a side for a half, to the top for the whole screen";
         let snaps = rows::switch(ui, rows, "Snap windows to the edges", hint, snaps_windows());
@@ -63,6 +80,9 @@ impl DesktopPage {
             snaps,
             lifts,
             scopes,
+            launchers,
+            width,
+            height,
         }
     }
 
@@ -71,6 +91,8 @@ impl DesktopPage {
             ("snapping", self.snaps),
             ("lifting", self.lifts),
             ("switch everywhere", self.scopes[1]),
+            ("menu categories", self.launchers[0]),
+            ("menu grid", self.launchers[1]),
         ];
         let own = own.map(|(name, node)| (String::from(name), node));
         let counts = (1..).zip(&self.counts);
@@ -78,7 +100,13 @@ impl DesktopPage {
         counts.chain(own).collect()
     }
 
-    pub fn respond(&self, response: Response) -> bool {
+    pub fn respond(&self, ui: &mut Ui, response: Response) -> bool {
+        if let Response::Changed(id) = response
+            && (id == self.width.slider || id == self.height.slider)
+        {
+            self.resize_menu(ui);
+            return true;
+        }
         let Response::Toggled(id, on) = response else {
             return false;
         };
@@ -111,6 +139,18 @@ impl DesktopPage {
             }
             return true;
         }
+        if let Some(index) = self.launchers.iter().position(|&launcher| launcher == id) {
+            match save_launcher(LAUNCHERS[index]) {
+                Ok(()) => {
+                    let size = chosen_launcher_size(LAUNCHERS[index]);
+                    self.width.show(ui, size.0);
+                    self.height.show(ui, size.1);
+                    println!("nook-settings: applications menu {:?}", LAUNCHERS[index]);
+                }
+                Err(e) => println!("nook-settings: cannot save the menu style: {e:?}"),
+            }
+            return true;
+        }
         let Some(index) = self.counts.iter().position(|&count| count == id) else {
             return false;
         };
@@ -119,5 +159,13 @@ impl DesktopPage {
             Err(e) => println!("nook-settings: cannot save the desktops: {e:?}"),
         }
         true
+    }
+
+    fn resize_menu(&self, ui: &mut Ui) {
+        let size = (self.width.read(ui, SIZE_STEP), self.height.read(ui, SIZE_STEP));
+        match save_launcher_size(size) {
+            Ok(()) => println!("nook-settings: menu size {}x{}", size.0, size.1),
+            Err(e) => println!("nook-settings: cannot save the menu size: {e:?}"),
+        }
     }
 }

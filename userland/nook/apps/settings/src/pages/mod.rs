@@ -1,11 +1,13 @@
 pub mod about;
 pub mod clock;
 pub mod desktop;
+pub mod display;
 pub mod keyboard;
 pub mod login;
 pub mod motion;
 pub mod mouse;
 pub mod network;
+pub mod power;
 mod rows;
 pub mod sound;
 pub mod theme;
@@ -19,9 +21,11 @@ pub enum Page {
     Wallpaper,
     Motion,
     Desktop,
+    Display,
     Mouse,
     Keyboard,
     Sound,
+    Power,
     Network,
     Clock,
     Login,
@@ -50,7 +54,7 @@ const PERSONAL: Place = Place::Group("Personal");
 const DEVICES: Place = Place::Group("Devices");
 const SYSTEM: Place = Place::Group("System");
 
-pub const PAGES: [PageInfo; 13] = [
+pub const PAGES: [PageInfo; 15] = [
     PageInfo {
         page: Page::Theme,
         place: PERSONAL,
@@ -88,6 +92,15 @@ pub const PAGES: [PageInfo; 13] = [
         words: "virtual workspaces icons panel overview snap edges alt tab switch windows",
     },
     PageInfo {
+        page: Page::Display,
+        place: DEVICES,
+        id: "display",
+        title: "Display",
+        hint: "Resolution and brightness",
+        icon: &icons::DISPLAY,
+        words: "screen monitor resolution brightness backlight",
+    },
+    PageInfo {
         page: Page::Mouse,
         place: DEVICES,
         id: "mouse",
@@ -113,6 +126,15 @@ pub const PAGES: [PageInfo; 13] = [
         hint: "Volume and speakers",
         icon: &icons::VOLUME,
         words: "volume mute audio speakers",
+    },
+    PageInfo {
+        page: Page::Power,
+        place: DEVICES,
+        id: "power",
+        title: "Power",
+        hint: "Battery, screen and the power button",
+        icon: &icons::POWER,
+        words: "battery charge laptop screen off sleep energy button shut down",
     },
     PageInfo {
         page: Page::Network,

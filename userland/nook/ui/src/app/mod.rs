@@ -8,7 +8,8 @@ mod timer;
 mod window;
 
 pub use effects::{
-    MOTIONS, MotionStyle, SPEEDS, chosen_effects, chosen_motion, chosen_pointing, is_lively, save_desktops,
+    LAUNCHER_HEIGHTS, LAUNCHER_WIDTHS, LauncherStyle, MOTIONS, MotionStyle, SPEEDS, chosen_effects, chosen_launcher,
+    chosen_launcher_size, chosen_motion, chosen_pointing, is_lively, save_desktops, save_launcher, save_launcher_size,
     save_lifting, save_motion, save_pointing, save_snapping, save_switcher, snaps_windows,
 };
 pub use filedialog::{FileChoice, FileDialog, FileMode, join, parent_of, places, sorted_entries};

@@ -9,18 +9,20 @@ use nook_ui::{NodeId, Response, Spec, icons};
 
 use crate::pages::clock::ClockPage;
 use crate::pages::desktop::DesktopPage;
+use crate::pages::display::DisplayPage;
 use crate::pages::keyboard::KeyboardPage;
 use crate::pages::login::LoginPage;
 use crate::pages::motion::MotionPage;
 use crate::pages::mouse::MousePage;
 use crate::pages::network::NetworkPage;
+use crate::pages::power::PowerPage;
 use crate::pages::sound::SoundPage;
 use crate::pages::theme::ThemePage;
 use crate::pages::wallpaper::Wallpapers;
 use crate::pages::{PAGES, Page, Place, about, index_of, starting_page};
 
 const WIDTH: u32 = 780;
-const HEIGHT: u32 = 520;
+const HEIGHT: u32 = 590;
 const SHADOW_MARGIN: u32 = 24;
 const CHECK_NS: u64 = 200_000_000;
 const REFRESH_NS: u64 = 1_000_000_000;
@@ -32,6 +34,7 @@ pub enum Next {
 
 pub struct Settings<'c> {
     pub window: AppWindow<'c>,
+    connection: &'c Connection,
     nav: Vec<(NodeId, usize)>,
     groups: Vec<NodeId>,
     search: NodeId,
@@ -44,6 +47,8 @@ pub struct Settings<'c> {
     wallpapers: Wallpapers,
     motion: MotionPage,
     desktop: DesktopPage,
+    display: DisplayPage,
+    power: PowerPage,
     mouse: MousePage,
     keyboard: KeyboardPage,
     sound: SoundPage,
@@ -98,6 +103,8 @@ impl<'c> Settings<'c> {
         let wallpapers = Wallpapers::build(ui, page(Page::Wallpaper));
         let motion = MotionPage::build(ui, page(Page::Motion));
         let desktop = DesktopPage::build(ui, page(Page::Desktop));
+        let display = DisplayPage::build(ui, page(Page::Display), connection, screen);
+        let power = PowerPage::build(ui, page(Page::Power));
         let mouse = MousePage::build(ui, page(Page::Mouse));
         let keyboard = KeyboardPage::build(ui, page(Page::Keyboard), page(Page::Layouts));
         let sound = SoundPage::build(ui, page(Page::Sound));
@@ -107,6 +114,7 @@ impl<'c> Settings<'c> {
         about::build(ui, page(Page::About), (screen.width, screen.height));
         let mut settings = Self {
             window,
+            connection,
             nav,
             groups,
             search,
@@ -119,6 +127,8 @@ impl<'c> Settings<'c> {
             wallpapers,
             motion,
             desktop,
+            display,
+            power,
             mouse,
             keyboard,
             sound,
@@ -178,6 +188,7 @@ impl<'c> Settings<'c> {
             Page::Theme => self.themes.spots(),
             Page::Motion => self.motion.spots(),
             Page::Desktop => self.desktop.spots(),
+            Page::Power => self.power.spots(),
             Page::Mouse => self.mouse.spots(),
             Page::Keyboard => self.keyboard.spots(),
             Page::Clock => self.clock.spots(),
@@ -210,13 +221,17 @@ impl<'c> Settings<'c> {
             self.window.wake_after(CHECK_NS);
         }
         let now = hxrt::time::monotonic_ns();
-        if !matches!(page, Page::Sound | Page::Network) || now.saturating_sub(self.refreshed) < REFRESH_NS / 2 {
+        if !matches!(page, Page::Sound | Page::Network | Page::Power | Page::Display)
+            || now.saturating_sub(self.refreshed) < REFRESH_NS / 2
+        {
             return;
         }
         self.refreshed = now;
         let ui = self.window.ui();
         match page {
             Page::Sound => self.sound.refresh(ui),
+            Page::Power => self.power.refresh(ui),
+            Page::Display => self.display.refresh(ui, self.connection),
             _ => self.network.refresh(ui),
         }
         if self.network.take_change() {
@@ -283,7 +298,9 @@ impl<'c> Settings<'c> {
             || self.network.respond(ui, response)
             || self.clock.respond(ui, response)
             || self.mouse.respond(ui, response)
-            || self.desktop.respond(response)
+            || self.desktop.respond(ui, response)
+            || self.power.respond(response)
+            || self.display.respond(ui, self.connection, response)
         {
             return Next::Stay;
         }

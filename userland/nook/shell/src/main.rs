@@ -7,27 +7,30 @@ use alloc::string::String;
 
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
+use hxproto::input::{BRIGHTNESS_DOWN, BRIGHTNESS_UP, LOGO, MUTE, POWER, VOLUME_DOWN, VOLUME_UP};
 use hxproto::time;
-use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, SWITCH, WINDOWS};
+use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, SPECIAL_KEY, SWITCH, WINDOWS};
 use hxrt::println;
 use nook_ui::app::{AppWindow, config_value, read_bytes, read_config};
-use nook_ui::system::Sound;
+use nook_ui::system::{self, POWER_BUTTON_KEY, PowerButton, REST_KEY, Sound};
 use nook_ui::zones::{DEFAULT_ZONE, ZONE_KEY, Zone};
 use nook_ui::{NodeId, ROOT, Response, Spec, icons};
 
 use crate::context::{Command, ContextMenu};
 use crate::desktop::{Desktop, Outcome, Request};
 use crate::desktops::DesktopSwitch;
+use crate::gauge::Gauge;
 use crate::launch::Launcher;
 use crate::layouts::LayoutButton;
 use crate::menu::{Choice, Menu};
 use crate::switcher::Switcher;
 use crate::taskbar::Taskbar;
-use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray};
+use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray, Volume};
 
 mod context;
 mod desktop;
 mod desktops;
+mod gauge;
 mod launch;
 mod layouts;
 mod menu;
@@ -57,6 +60,10 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const UNSET_CLOCK: i64 = 0;
+const BRIGHTNESS_STEP: u8 = 10;
+const POWER_OFF_CODE: i32 = 70;
+const RESTART_CODE: i32 = 71;
+const SECONDS_PER_MINUTE: u32 = 60;
 const STARTUP_SOUND: &str = "/usr/share/nook/sounds/startup.wav";
 
 #[derive(Default)]
@@ -170,9 +177,12 @@ fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, 
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Stay,
     Leave,
+    PowerOff,
+    Restart,
 }
 
 struct Shell<'c> {
@@ -185,6 +195,7 @@ struct Shell<'c> {
     menu: Menu<'c>,
     popover: Popover<'c>,
     switcher: Switcher<'c>,
+    gauge: Gauge<'c>,
     launcher: Launcher,
     clock: Clock,
     modifiers: Modifiers,
@@ -258,6 +269,8 @@ impl Shell<'_> {
         self.config = config;
         self.desktop.reconfigure();
         self.panel.layouts.configure(self.connection);
+        self.panel.tray.configure(self.panel.window.ui());
+        self.apply_rest();
         self.panel.desktops.configure(self.connection);
         self.clock.shown = None;
         for window in [
@@ -269,9 +282,67 @@ impl Shell<'_> {
             &mut self.desktop.window,
             &mut self.popover.window,
             &mut self.switcher.window,
+            &mut self.gauge.window,
             self.context.window(),
         ] {
             window.refresh_theme();
+        }
+    }
+
+    fn apply_rest(&self) {
+        let minutes = config_value(REST_KEY).and_then(|minutes| minutes.parse::<u32>().ok());
+        let seconds = minutes.unwrap_or(0).saturating_mul(SECONDS_PER_MINUTE);
+        if let Err(e) = self.connection.set_rest(seconds) {
+            println!("nook: cannot set when the screen turns off: {e:?}");
+        }
+    }
+
+    fn on_special_key(&mut self, code: u16) -> Result<Action, WindowError> {
+        let volume = match code {
+            MUTE => Volume::Mute,
+            VOLUME_DOWN => Volume::Down,
+            VOLUME_UP => Volume::Up,
+            BRIGHTNESS_DOWN | BRIGHTNESS_UP => return self.step_brightness(code == BRIGHTNESS_UP),
+            POWER => return Ok(self.on_power_button()),
+            LOGO => {
+                let open = !self.menu.open;
+                self.set_menu(open)?;
+                return Ok(Action::Stay);
+            }
+            _ => return Ok(Action::Stay),
+        };
+        let Some(output) = self.panel.tray.change_volume(volume) else {
+            return Ok(Action::Stay);
+        };
+        if self.panel.tray.refresh(self.panel.window.ui()) {
+            self.popover.sync(&self.panel.tray);
+        }
+        let percent = if output.muted { 0 } else { u32::from(output.volume) };
+        self.gauge.show(system::volume_icon(Some(&output)), percent)?;
+        Ok(Action::Stay)
+    }
+
+    fn step_brightness(&mut self, is_up: bool) -> Result<Action, WindowError> {
+        let Some(now) = self.connection.brightness() else {
+            return Ok(Action::Stay);
+        };
+        let wanted = match is_up {
+            true => now.saturating_add(BRIGHTNESS_STEP).min(100),
+            false => now.saturating_sub(BRIGHTNESS_STEP),
+        };
+        self.connection.set_brightness(wanted)?;
+        let shown = self.connection.brightness().unwrap_or(wanted);
+        self.gauge.show(&icons::BRIGHTNESS, shown.into())?;
+        Ok(Action::Stay)
+    }
+
+    fn on_power_button(&self) -> Action {
+        let action = PowerButton::named(config_value(POWER_BUTTON_KEY).as_deref().unwrap_or_default());
+        println!("nook: power button: {}", action.name());
+        match action {
+            PowerButton::PowerOff => Action::PowerOff,
+            PowerButton::Leave => Action::Leave,
+            PowerButton::Nothing => Action::Stay,
         }
     }
 
@@ -314,6 +385,8 @@ impl Shell<'_> {
     fn on_menu(&mut self, response: Response) -> Result<Action, WindowError> {
         match self.menu.respond(response) {
             Some(Choice::Leave) => return Ok(Action::Leave),
+            Some(Choice::Restart) => return Ok(Action::Restart),
+            Some(Choice::PowerOff) => return Ok(Action::PowerOff),
             Some(Choice::Launch(entry)) => {
                 self.set_menu(false)?;
                 if let Err(e) = self.launcher.start(&entry) {
@@ -341,6 +414,9 @@ impl Shell<'_> {
             if event.kind == SWITCH {
                 self.switcher.mark(self.connection, event.value)?;
                 return Ok(Action::Stay);
+            }
+            if event.kind == SPECIAL_KEY {
+                return self.on_special_key(event.code);
             }
             if event.kind == LAYOUT {
                 self.panel.layouts.show(self.connection, self.panel.window.ui());
@@ -383,12 +459,12 @@ impl Shell<'_> {
         Ok(Action::Stay)
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self) -> Action {
         self.launcher.reap();
         self.launcher.watch_wayland();
         let now = hxrt::time::monotonic_ns();
         if self.ticked.is_some_and(|at| now.saturating_sub(at) < TICK_NS) {
-            return;
+            return Action::Stay;
         }
         self.ticked = Some(now);
         self.reconfigure();
@@ -401,23 +477,33 @@ impl Shell<'_> {
             ui.set_text(self.panel.clock, &time);
             ui.set_tooltip(self.panel.clock, Some(&date));
         }
+        match self.panel.tray.power_pressed() {
+            true => self.on_power_button(),
+            false => Action::Stay,
+        }
     }
 
     fn pump(&mut self) -> Result<Action, WindowError> {
         let connection = self.connection;
         let was_open = self.menu.open;
-        self.tick();
+        let action = self.tick();
+        if action != Action::Stay {
+            return Ok(action);
+        }
         while let Some(event) = connection.event() {
-            if let Action::Leave = self.dispatch(event, was_open)? {
-                return Ok(Action::Leave);
+            let action = self.dispatch(event, was_open)?;
+            if action != Action::Stay {
+                return Ok(action);
             }
         }
+        self.gauge.tick()?;
         for window in [
             &mut self.panel.window,
             &mut self.menu.window,
             &mut self.desktop.window,
             &mut self.popover.window,
             &mut self.switcher.window,
+            &mut self.gauge.window,
         ] {
             window.tick();
             window.redraw_if_dirty()?;
@@ -462,7 +548,7 @@ fn start_ticker(connection: &Connection) {
     }
 }
 
-fn run() -> Result<(), WindowError> {
+fn run() -> Result<Action, WindowError> {
     let connection = Connection::open()?;
     let screen = connection.screen()?;
     let mut launcher = Launcher::new();
@@ -479,12 +565,14 @@ fn run() -> Result<(), WindowError> {
         menu: Menu::new(&connection, screen.height, PANEL_HEIGHT, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,
         switcher: Switcher::new(&connection, SHADOW_MARGIN)?,
+        gauge: Gauge::new(&connection, usable, SHADOW_MARGIN)?,
         launcher,
         clock: Clock::default(),
         modifiers: Modifiers::default(),
         start_reopens: true,
     };
-    shell.tick();
+    shell.apply_rest();
+    let _ = shell.tick();
     shell.panel.window.redraw()?;
     let start_frame = shell.panel.window.ui().frame(shell.panel.start);
     let start = shell.panel.window.on_screen(start_frame);
@@ -495,7 +583,7 @@ fn run() -> Result<(), WindowError> {
         layout.x + layout.width as i32 / 2,
         layout.y + layout.height as i32 / 2
     );
-    for indicator in [Indicator::Sound, Indicator::Network] {
+    for indicator in [Indicator::Sound, Indicator::Network, Indicator::Battery] {
         let button = shell.panel.tray.button(indicator);
         let frame = shell.panel.window.frame_of(button);
         let at = shell.panel.window.on_screen(frame);
@@ -519,9 +607,10 @@ fn run() -> Result<(), WindowError> {
     play_startup_sound();
     start_ticker(&connection);
     loop {
-        if let Action::Leave = shell.pump()? {
+        let action = shell.pump()?;
+        if action != Action::Stay {
             println!("nook: leaving the session");
-            return Ok(());
+            return Ok(action);
         }
         shell.launcher.wayland_fired(connection.wait_for_badges());
     }
@@ -529,7 +618,9 @@ fn run() -> Result<(), WindowError> {
 
 fn main() -> i32 {
     match run() {
-        Ok(()) => 0,
+        Ok(Action::PowerOff) => POWER_OFF_CODE,
+        Ok(Action::Restart) => RESTART_CODE,
+        Ok(_) => 0,
         Err(e) => {
             println!("nook: {e:?}");
             1

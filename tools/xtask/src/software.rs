@@ -53,7 +53,7 @@ const COMPONENTS: [Described; 7] = [
         key: NETWORK,
         title: "Network stack",
         is_default: true,
-        paths: &["bin/hxnet"],
+        paths: &["bin/hxnet", "lib/firmware/*"],
         services: &["bin/hxnet>/svc/net"],
         needs: &[],
     },

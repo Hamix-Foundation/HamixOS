@@ -33,6 +33,8 @@ const NOBODY: u32 = 65534;
 const FAILURE_DELAY: Duration = Duration::from_secs(1);
 const CRASH_DELAY: Duration = Duration::from_secs(2);
 const MOST_CRASHES: u32 = 5;
+const POWER_OFF_CODE: i32 = 70;
+const RESTART_CODE: i32 = 71;
 
 pub fn claims_display() -> bool {
     system::give_seat(0) == Ok(system::Seat::Given)
@@ -246,9 +248,22 @@ enum Answer {
     Power(Power),
 }
 
-pub fn start_desktop(u: &User) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Left,
+    PowerOff,
+    Restart,
+    Failed,
+}
+
+pub fn start_desktop(u: &User) -> Ending {
     let session = Command::new(LOGIN).args(["-f", &u.name, DESKTOP]).status();
-    session.is_ok_and(|status| status.success())
+    match session.ok().and_then(|status| status.code()) {
+        Some(0) => Ending::Left,
+        Some(POWER_OFF_CODE) => Ending::PowerOff,
+        Some(RESTART_CODE) => Ending::Restart,
+        _ => Ending::Failed,
+    }
 }
 
 fn turn(power: Power) {
@@ -259,6 +274,14 @@ fn turn(power: Power) {
     loop {
         std::thread::sleep(CRASH_DELAY);
     }
+}
+
+pub fn power_off() {
+    turn(Power::Off);
+}
+
+pub fn restart() {
+    turn(Power::Restart);
 }
 
 pub fn run() -> ! {
@@ -280,8 +303,11 @@ pub fn run() -> ! {
         match answer {
             Some(Answer::Enter(u)) => {
                 crashes = 0;
-                if !start_desktop(&u) {
-                    std::thread::sleep(CRASH_DELAY);
+                match start_desktop(&u) {
+                    Ending::Left => {}
+                    Ending::PowerOff => turn(Power::Off),
+                    Ending::Restart => turn(Power::Restart),
+                    Ending::Failed => std::thread::sleep(CRASH_DELAY),
                 }
             }
             Some(Answer::Power(power)) => turn(power),

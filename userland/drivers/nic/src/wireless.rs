@@ -20,6 +20,23 @@ pub trait Antenna {
     fn acknowledge(&mut self);
 }
 
+pub(crate) fn header_bytes(control: &[u8; 2]) -> usize {
+    const DATA: u8 = 2;
+    const SERVICE: u8 = 0x80;
+    const RELAYED: u8 = 3;
+    let is_data = control[0] >> 2 & 3 == DATA;
+    let relay = if control[1] & RELAYED == RELAYED { 6 } else { 0 };
+    let service = if control[0] & SERVICE != 0 { 2 } else { 0 };
+    match is_data {
+        true => 24 + relay + service,
+        false => 24,
+    }
+}
+
+pub(crate) fn padding(header: usize) -> usize {
+    header.next_multiple_of(4) - header
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub name: Vec<u8>,

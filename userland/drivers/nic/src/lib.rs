@@ -7,6 +7,7 @@ pub mod atheros;
 mod board;
 mod buffers;
 pub mod intel;
+pub mod intel_wireless;
 pub mod realtek;
 mod ring;
 pub mod wireless;

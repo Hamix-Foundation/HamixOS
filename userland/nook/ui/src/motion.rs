@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 
 use hxdraw::{Axis, Color, Rect};
 
+use crate::nodes::PerNode;
 use crate::style::{Borders, Fill, Line, Shadow, Style};
 use crate::ui::NodeId;
 
@@ -107,7 +108,7 @@ struct Glide {
 pub(crate) struct Motion {
     pub(crate) enabled: bool,
     pub(crate) now: u64,
-    settled: Vec<Style>,
+    settled: PerNode<Style>,
     fades: BTreeMap<NodeId, Fade>,
     glides: BTreeMap<NodeId, Glide>,
 }
@@ -121,13 +122,27 @@ impl Motion {
         !self.fades.is_empty() || !self.glides.is_empty()
     }
 
-    pub(crate) fn retarget(&mut self, shown: &[Style], targets: &[Style]) {
+    pub(crate) fn forget(&mut self, id: NodeId) {
+        self.fades.remove(&id);
+        self.glides.remove(&id);
+        if let Some(settled) = self.settled.get_mut(id) {
+            settled.hidden = true;
+        }
+    }
+
+    pub(crate) fn retarget(
+        &mut self,
+        shown: &PerNode<Style>,
+        targets: &PerNode<Style>,
+        ids: impl Iterator<Item = NodeId>,
+    ) {
         if !self.enabled {
             return;
         }
-        for (id, target) in targets.iter().enumerate() {
+        for id in ids {
+            let target = &targets[id];
             let Some((settled, shown)) = self.settled.get(id).zip(shown.get(id)) else {
-                break;
+                continue;
             };
             if looks_alike(settled, target) {
                 continue;
@@ -143,7 +158,7 @@ impl Motion {
                 );
             }
         }
-        self.settled = targets.to_vec();
+        self.settled = targets.clone();
     }
 
     pub(crate) fn restart(&mut self) {
@@ -152,7 +167,7 @@ impl Motion {
         self.glides.clear();
     }
 
-    pub(crate) fn apply(&mut self, styles: &mut [Style]) -> Vec<NodeId> {
+    pub(crate) fn apply(&mut self, styles: &mut PerNode<Style>) -> Vec<NodeId> {
         let (now, settled) = (self.now, &self.settled);
         let mut touched = Vec::new();
         self.fades.retain(|&id, fade| {
@@ -184,7 +199,7 @@ impl Motion {
         }
     }
 
-    pub(crate) fn gliding(&mut self, styles: &[Style]) -> Vec<(NodeId, Rect)> {
+    pub(crate) fn gliding(&mut self, styles: &PerNode<Style>) -> Vec<(NodeId, Rect)> {
         let now = self.now;
         let mut moved = Vec::new();
         self.glides.retain(|&id, glide| {

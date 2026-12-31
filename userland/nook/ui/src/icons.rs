@@ -76,6 +76,24 @@ builtin!(UP, "go-up");
 builtin!(HOME, "go-home");
 builtin!(REFRESH, "view-refresh");
 builtin!(MENU, "open-menu");
+builtin!(BATTERY_EMPTY, "battery-empty");
+builtin!(BATTERY_LOW, "battery-low");
+builtin!(BATTERY_MEDIUM, "battery-medium");
+builtin!(BATTERY_GOOD, "battery-good");
+builtin!(BATTERY_FULL, "battery-full");
+builtin!(BATTERY_CHARGING, "battery-charging");
+builtin!(POWER, "preferences-system-power");
+builtin!(DISPLAY, "video-display");
+builtin!(BRIGHTNESS, "display-brightness");
+builtin!(CATEGORY_INTERNET, "category-internet");
+builtin!(CATEGORY_OFFICE, "category-office");
+builtin!(CATEGORY_GRAPHICS, "category-graphics");
+builtin!(CATEGORY_MEDIA, "category-media");
+builtin!(CATEGORY_GAMES, "category-games");
+builtin!(CATEGORY_DEVELOPMENT, "category-development");
+builtin!(CATEGORY_ACCESSORIES, "category-accessories");
+builtin!(CATEGORY_SYSTEM, "category-system");
+builtin!(CATEGORY_OTHER, "category-other");
 pub const FILES: Icon = Icon {
     name: Cow::Borrowed("nook-files"),
     svg: Cow::Borrowed(include_str!("../../apps/files/data/nook-files.svg")),
@@ -86,7 +104,7 @@ pub const NOTEPAD: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../apps/notepad/data/nook-notepad.svg")),
 };
 
-pub const BUILTIN: [&Icon; 51] = [
+pub const BUILTIN: [&Icon; 69] = [
     &LOGO,
     &NOOK,
     &CLOSE,
@@ -136,8 +154,26 @@ pub const BUILTIN: [&Icon; 51] = [
     &HOME,
     &REFRESH,
     &MENU,
+    &BATTERY_EMPTY,
+    &BATTERY_LOW,
+    &BATTERY_MEDIUM,
+    &BATTERY_GOOD,
+    &BATTERY_FULL,
+    &BATTERY_CHARGING,
+    &POWER,
+    &DISPLAY,
+    &BRIGHTNESS,
     &FILES,
     &NOTEPAD,
+    &CATEGORY_INTERNET,
+    &CATEGORY_OFFICE,
+    &CATEGORY_GRAPHICS,
+    &CATEGORY_MEDIA,
+    &CATEGORY_GAMES,
+    &CATEGORY_DEVELOPMENT,
+    &CATEGORY_ACCESSORIES,
+    &CATEGORY_SYSTEM,
+    &CATEGORY_OTHER,
 ];
 
 pub fn builtin(name: &str) -> Option<Icon> {

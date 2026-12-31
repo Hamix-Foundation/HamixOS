@@ -14,7 +14,7 @@ crate::structure! {
 
 crate::protocol! {
     name "hxgpu";
-    version (1, 0);
+    version (1, 1);
     errors {
         NoMemory = 1,
         NoOutput = 2,
@@ -22,6 +22,7 @@ crate::protocol! {
         NotAttached = 4,
         NotActive = 5,
         OutOfRange = 6,
+        Unsupported = 7,
     }
     messages {
         16 outputs() -> u8;
@@ -33,5 +34,8 @@ crate::protocol! {
         22 notify(output: u8, signal: Cap) -> ();
         23 active(output: u8) -> bool;
         24 detach(output: u8) -> ();
+        25 brightness(output: u8) -> u8;
+        26 set_brightness(output: u8, percent: u8) -> ();
+        27 rest(output: u8, is_resting: bool) -> ();
     }
 }

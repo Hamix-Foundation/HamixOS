@@ -8,6 +8,7 @@ pub mod fdt;
 pub mod font;
 pub mod logo;
 pub mod panic_screen;
+pub mod screen;
 pub mod splash;
 
 use core::mem::{align_of, size_of};

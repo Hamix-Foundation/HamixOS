@@ -9,7 +9,7 @@ use hxproto::window::Event;
 use super::files::{home_directory, is_directory, list_dir};
 use super::window::{AppWindow, Frame};
 use crate::icons;
-use crate::{NodeId, Response, Spec};
+use crate::{NodeId, Response, Row, Spec};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 430;
@@ -30,7 +30,6 @@ pub enum FileChoice {
 }
 
 struct Shown {
-    node: NodeId,
     name: String,
     folder: bool,
 }
@@ -128,7 +127,11 @@ impl<'c> FileDialog<'c> {
                 (ui.add(side, Spec::item(label).icon(icon).class("side-item")), path)
             })
             .collect();
-        let list = ui.add(body, Spec::new("list").scroll().grow(1).class("files"));
+        let list = Spec::new("list")
+            .grow(1)
+            .class("files")
+            .placeholder("This folder is empty");
+        let list = ui.add_virtual_list(body, list);
         let footer = ui.add(content, Spec::new("box").row().class("dialog-buttons"));
         let name = match mode {
             FileMode::Save => {
@@ -200,30 +203,29 @@ impl<'c> FileDialog<'c> {
         let entries = sorted_entries(directory, false);
         let ui = self.window.ui();
         ui.set_text(self.location, directory);
-        ui.remove_children(self.list);
         self.shown = entries
             .into_iter()
             .filter(|(_, folder)| *folder || self.mode != FileMode::Folder)
-            .map(|(name, folder)| {
-                let icon = if folder { &icons::FOLDER } else { &icons::DOCUMENT };
-                let spec = Spec::item(&name).icon(icon).class("file");
-                let spec = if folder { spec.class("folder") } else { spec };
-                let node = ui.add(self.list, spec);
-                Shown { node, name, folder }
+            .map(|(name, folder)| Shown { name, folder })
+            .collect();
+        let rows = self
+            .shown
+            .iter()
+            .map(|shown| {
+                let row = Row::new(&shown.name).class("file");
+                match shown.folder {
+                    true => row.icon(&icons::FOLDER).class("folder"),
+                    false => row.icon(&icons::DOCUMENT),
+                }
             })
             .collect();
-        if self.shown.is_empty() {
-            ui.add(self.list, Spec::label("This folder is empty").class("hint"));
-        }
+        ui.set_rows(self.list, rows);
         ui.set_disabled(self.up, directory == ROOT);
     }
 
     fn selected(&mut self) -> Option<(String, bool)> {
-        let ui = self.window.ui();
-        self.shown
-            .iter()
-            .find(|s| ui.is_checked(s.node))
-            .map(|s| (s.name.clone(), s.folder))
+        let index = self.window.ui().selected_row(self.list)?;
+        self.shown.get(index).map(|s| (s.name.clone(), s.folder))
     }
 
     fn typed_name(&mut self) -> Option<String> {
@@ -253,8 +255,8 @@ impl<'c> FileDialog<'c> {
         }
     }
 
-    fn activate(&mut self, node: NodeId) -> Option<FileChoice> {
-        let shown = self.shown.iter().find(|s| s.node == node)?;
+    fn activate(&mut self, index: usize) -> Option<FileChoice> {
+        let shown = self.shown.get(index)?;
         let path = join(&self.directory, &shown.name);
         match (shown.folder, self.mode) {
             (true, _) => {
@@ -285,20 +287,18 @@ impl<'c> FileDialog<'c> {
             Response::Selected(id) => {
                 if let Some(path) = self.places.iter().find(|(node, _)| *node == id).map(|(_, p)| p.clone()) {
                     self.enter(&path);
-                    return None;
                 }
-                let file = self
-                    .shown
-                    .iter()
-                    .find(|s| s.node == id && !s.folder)
-                    .map(|s| s.name.clone());
+                None
+            }
+            Response::Picked(_, index) => {
+                let file = self.shown.get(index).filter(|s| !s.folder).map(|s| s.name.clone());
                 if let (Some(name), Some(entry), FileMode::Save) = (file, self.name, self.mode) {
                     self.window.ui().set_text(entry, &name);
                 }
                 None
             }
             Response::Activated(id) if Some(id) == self.name => self.accept(),
-            Response::Activated(id) => self.activate(id),
+            Response::Opened(_, index) => self.activate(index),
             _ => None,
         }
     }

@@ -10,6 +10,7 @@ mod layouts;
 mod outline;
 mod overview;
 mod pointing;
+mod rest;
 mod scene;
 mod shortcuts;
 mod slide;
@@ -70,7 +71,9 @@ fn animate(display: Arc<Mutex<Display>>, ticks: Notification) {
 
 fn tidy(display: Arc<Mutex<Display>>) {
     while hxrt::time::sleep_ns(TIDY_NS).is_ok() {
-        display.lock().end_abandoned();
+        let mut display = display.lock();
+        display.end_abandoned();
+        display.rest_when_idle();
     }
 }
 

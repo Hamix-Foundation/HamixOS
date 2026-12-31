@@ -1,3 +1,4 @@
+use microhx_boot::screen::{self, Size, Wish};
 use microhx_boot::{Framebuffer, pixel};
 
 use crate::global::Global;
@@ -18,10 +19,10 @@ const MAX_MODES: usize = 256;
 const USABLE: u16 = 1 << 0 | 1 << 4 | 1 << 7;
 const DIRECT_COLOUR: u8 = 6;
 const BITS_PER_PIXEL: u8 = 32;
-const EDID_BYTES: usize = 128;
-const EDID_MAGIC: [u8; 8] = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0];
-const EDID_TIMING: usize = 54;
-const COMMON: (u16, u16) = (1024, 768);
+const COMMON: Size = Size {
+    width: 1024,
+    height: 768,
+};
 const KEEP_TEXT: &str = "video=text";
 
 #[repr(C, align(16))]
@@ -52,16 +53,9 @@ fn ask(function: u32, ebx: u32, ecx: u32) -> Option<&'static [u8; 512]> {
     (r.eax & 0xffff == SUCCESS).then(|| &ANSWER.get().0)
 }
 
-fn native_size() -> Option<(u16, u16)> {
+fn native_size() -> Option<Size> {
     ANSWER.get().0.fill(0);
-    let edid = &ask(QUERY_DISPLAY, READ_EDID, 0)?[..EDID_BYTES];
-    let sums = edid.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte)) == 0;
-    if !sums || edid[..8] != EDID_MAGIC || word(edid, EDID_TIMING) == 0 {
-        return None;
-    }
-    let active =
-        |low: usize, high: usize| u16::from(edid[EDID_TIMING + low]) | u16::from(edid[EDID_TIMING + high] & 0xf0) << 4;
-    Some((active(2, 4), active(5, 7)))
+    screen::native_size(ask(QUERY_DISPLAY, READ_EDID, 0)?)
 }
 
 fn describe(number: u16, version: u16) -> Option<Mode> {
@@ -96,7 +90,7 @@ fn describe(number: u16, version: u16) -> Option<Mode> {
     })
 }
 
-fn choose() -> Option<Mode> {
+fn choose(asked: Option<Size>) -> Option<Mode> {
     ANSWER.get().0[..4].copy_from_slice(b"VBE2");
     let controller = ask(QUERY_CONTROLLER, 0, 0)?;
     let version = word(controller, 4);
@@ -112,31 +106,31 @@ fn choose() -> Option<Mode> {
         }
     }
     let native = native_size();
-    let mut best: Option<(u32, Mode)> = None;
-    for &number in numbers.iter().take_while(|&&number| number != MODE_LIST_END) {
-        let Some(mode) = describe(number, version) else {
-            continue;
-        };
-        let size = (mode.screen.width, mode.screen.height);
-        let is = |wanted: (u16, u16)| size == (wanted.0.into(), wanted.1.into());
-        let rank = match () {
-            () if native.is_some_and(is) => 3,
-            () if is(COMMON) => 2,
-            () if size.0 < u32::from(COMMON.0) => 1,
-            () => 0,
-        };
-        if best.as_ref().is_none_or(|(known, _)| rank > *known) {
-            best = Some((rank, mode));
-        }
+    let modes = numbers
+        .iter()
+        .take_while(|&&number| number != MODE_LIST_END)
+        .filter_map(|&number| describe(number, version))
+        .map(|mode| (u32::from(mode.number), size_of(&mode.screen)));
+    let wish = Wish {
+        asked,
+        native: native.or(Some(COMMON)),
+        current: None,
+    };
+    describe(screen::choose(modes, &wish)? as u16, version)
+}
+
+fn size_of(screen: &Framebuffer) -> Size {
+    Size {
+        width: screen.width,
+        height: screen.height,
     }
-    best.map(|(_, mode)| mode)
 }
 
 pub fn enter(cmdline: &str) -> Framebuffer {
     if cmdline.split_ascii_whitespace().any(|word| word == KEEP_TEXT) {
         return Framebuffer::default();
     }
-    let Some(mode) = choose() else {
+    let Some(mode) = choose(Size::asked_in(cmdline)) else {
         return Framebuffer::default();
     };
     crate::println!("hxboot: screen {}x{}", mode.screen.width, mode.screen.height);

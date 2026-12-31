@@ -2,10 +2,13 @@
 
 use layouts::{ACCENTS, LAYOUTS};
 pub use switch::{Pass, Shortcut, Switch};
+pub use tap::LogoTap;
 pub use xkb::{MAX_GROUPS, write_keymap};
 
+mod compose;
 mod layouts;
 mod switch;
+mod tap;
 #[cfg(test)]
 mod tests;
 mod xkb;
@@ -34,6 +37,7 @@ const END: u16 = 107;
 const DOWN: u16 = 108;
 const PAGE_DOWN: u16 = 109;
 const DELETE: u16 = 111;
+const COMPOSE: u16 = 127;
 const LEFT_LOGO: u16 = 125;
 const RIGHT_LOGO: u16 = 126;
 
@@ -152,6 +156,15 @@ pub struct Keymap {
     caps: bool,
     layout: LayoutNumber,
     accent: Option<char>,
+    compose: Compose,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Compose {
+    #[default]
+    Off,
+    Started,
+    After(char),
 }
 
 impl Keymap {
@@ -201,6 +214,11 @@ impl Keymap {
     }
 
     fn key(&mut self, code: u16) -> Key {
+        if code == COMPOSE {
+            self.accent = None;
+            self.compose = Compose::Started;
+            return Key::None;
+        }
         let key = match code {
             ESCAPE => Key::Escape,
             BACKSPACE => Key::Backspace,
@@ -218,6 +236,7 @@ impl Keymap {
             _ => return self.printable(code),
         };
         self.accent = None;
+        self.compose = Compose::Off;
         key
     }
 
@@ -239,7 +258,17 @@ impl Keymap {
         }
         blank
             .or_else(|| self.typed(code))
-            .map_or(Key::None, |c| self.accented(c))
+            .map_or(Key::None, |c| match self.compose {
+                Compose::Off => self.accented(c),
+                Compose::Started => {
+                    self.compose = Compose::After(c);
+                    Key::None
+                }
+                Compose::After(first) => {
+                    self.compose = Compose::Off;
+                    compose::composed(first, c).map_or(Key::None, Key::Char)
+                }
+            })
     }
 
     fn typed(&self, code: u16) -> Option<char> {

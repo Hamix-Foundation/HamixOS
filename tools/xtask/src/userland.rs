@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 38] = [
+pub const PROGRAMS: [Program; 39] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -40,6 +40,11 @@ pub const PROGRAMS: [Program; 38] = [
         package: "hxfs",
         bin: "hxfs",
         path: "bin/hxfs",
+    },
+    Program {
+        package: "hxacpi",
+        bin: "hxacpi",
+        path: "bin/hxacpi",
     },
     Program {
         package: "hxaudio",
@@ -594,22 +599,24 @@ pub const FONTS: [(&str, &[u8]); 4] = [
         include_bytes!("../../../userland/font/fonts/noto/OFL.txt"),
     ),
 ];
+const FIRMWARE_DIR: &str = "firmware";
 pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc/vfs,/svc/proc \
     hxroot.start=bin/hxdev@2!/svc/platform>/svc/dev/display>/svc/dev/input>/svc/dev/usb>/svc/dev/net\
     >/svc/dev/audio>/svc/dev/disk>/svc/dev/clock>/svc/dev/console,\
+    bin/hxacpi@2!/svc/platform>/svc/battery>/svc/soft-off,\
     bin/hxgpu@2</svc/dev/display>/svc/gpu,\
     bin/hxdisplay@2</svc/gpu</svc/input>/svc/display,\
     bin/hxcon@2!/cap/debug</svc/dev/console>/svc/console</svc/input</svc/gpu</svc/proc,\
     bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,\
     bin/hxusb@2</svc/dev/usb</svc/input-feed,\
     bin/hxtime@2</svc/dev/clock>/svc/time>/svc/clock,\
-    bin/hxnet@2</svc/dev/net>/svc/net,\
+    bin/hxnet@2</svc/dev/net</svc/initrd>/svc/net,\
     bin/hxaudio@2</svc/dev/audio>/svc/audio,\
     bin/hxblk@2</svc/dev/disk>/svc/blk,\
     bin/hxfs@2</svc/blk</svc/time>/svc/fs,\
     bin/hxvfs@2:tmp=32:overlay=64</svc/initrd</svc/time</svc/fs</svc/proc>/svc/vfs,\
     bin/hxswap@2</svc/blk>/svc/swap,\
-    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio";
+    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio</svc/battery</svc/soft-off";
 
 const INPUT_START: &str = "bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,";
 
@@ -620,7 +627,8 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 41] = [
+pub const PACKAGES: [&str; 43] = [
+    "hxacpi",
     "hxdev",
     "hxslot",
     "hxswap",
@@ -641,6 +649,7 @@ pub const PACKAGES: [&str; 41] = [
     "hxinit",
     "hxdriver",
     "hxinput",
+    "hxhda",
     "hxhid",
     "hxusb",
     "hxgpu",
@@ -909,7 +918,15 @@ pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<
         .chain(of_browser)
         .map(|p| strip_debug(&std_dir.join(p.bin), &stripped.join(p.bin)).map(|out| (p.path.to_string(), out)));
     let ports = crate::ports::installed(arch).into_iter().map(Ok);
-    rust.chain(c).chain(with_std).chain(ports).collect()
+    let firmware = firmware().map(Ok);
+    rust.chain(c).chain(with_std).chain(ports).chain(firmware).collect()
+}
+
+fn firmware() -> impl Iterator<Item = (String, PathBuf)> {
+    let files = crate::ports::files_under(&root().join(FIRMWARE_DIR));
+    files
+        .into_iter()
+        .map(|(name, path)| (format!("lib/firmware/{name}"), path))
 }
 
 pub fn output_dir(arch: Arch, release: bool) -> PathBuf {

@@ -12,6 +12,8 @@ use hxrt::sys::abi::CPtr;
 use crate::class::Class;
 
 const PAGE: u64 = PAGE_SIZE as u64;
+const VENDOR: usize = 0x00;
+const INTEL: u16 = 0x8086;
 const COMMAND: usize = 0x04;
 const COMMAND_IO: u16 = 1 << 0;
 const COMMAND_MEMORY: u16 = 1 << 1;
@@ -36,6 +38,11 @@ const EXPRESS_DOWNSTREAM_PORT: u16 = 6;
 const EXPRESS_LINK_CONTROL: usize = 0x10;
 const LINK_SLEEP_MASK: u16 = 0b11;
 const CLASS_WORD: usize = 0x08;
+const HD_AUDIO: u32 = 0x0403;
+const HD_AUDIO_TRAFFIC: usize = 0x44;
+const HD_AUDIO_TRAFFIC_MASK: u8 = 0b111;
+const HD_AUDIO_CONTROL: usize = 0x78;
+const HD_AUDIO_NO_SNOOP: u16 = 1 << 11;
 const CLASS_EHCI: u32 = 0x0c_03_20;
 const EHCI_CAPABILITY_BYTES: usize = 0x10;
 const EHCI_PARAMETERS: usize = 0x08;
@@ -151,11 +158,22 @@ impl Function {
         self.registers.write(COMMAND, command | bits);
     }
 
+    fn keep_sound_coherent(&self) {
+        let is_intel = self.registers.read::<u16>(VENDOR) == INTEL;
+        if is_intel && self.registers.read::<u32>(CLASS_WORD) >> 16 == HD_AUDIO {
+            let traffic: u8 = self.registers.read(HD_AUDIO_TRAFFIC);
+            self.registers.write(HD_AUDIO_TRAFFIC, traffic & !HD_AUDIO_TRAFFIC_MASK);
+            let control: u16 = self.registers.read(HD_AUDIO_CONTROL);
+            self.registers.write(HD_AUDIO_CONTROL, control & !HD_AUDIO_NO_SNOOP);
+        }
+    }
+
     pub fn enable(&self) {
         self.wake();
         if self.class == Some(Class::Net) {
             self.keep_link_awake();
         }
+        self.keep_sound_coherent();
         self.permit(COMMAND_MEMORY | COMMAND_MASTER | COMMAND_NO_INTX);
     }
 

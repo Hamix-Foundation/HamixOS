@@ -1,5 +1,5 @@
 use hxdraw::{ImageMut, Rect};
-use nook_ui::{DEFAULT_THEME, Face, Fonts, ScrollStep, Spec, Theme, Ui};
+use nook_ui::{DEFAULT_THEME, Face, Fonts, NodeId, ROOT, ScrollStep, Spec, Theme, Ui};
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 60;
@@ -33,7 +33,7 @@ impl Screen {
 #[test]
 fn hover_fades_between_the_two_styles() {
     let (mut ui, mut screen) = (ui(), Screen::new());
-    ui.add(0, Spec::button(""));
+    ui.add(ROOT, Spec::button(""));
     ui.set_animated(true);
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
     ui.pointer(20, 20);
@@ -51,7 +51,7 @@ fn hover_fades_between_the_two_styles() {
 #[test]
 fn a_still_interface_changes_at_once() {
     let (mut ui, mut screen) = (ui(), Screen::new());
-    ui.add(0, Spec::button(""));
+    ui.add(ROOT, Spec::button(""));
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
     ui.pointer(20, 20);
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
@@ -62,7 +62,7 @@ fn a_still_interface_changes_at_once() {
 #[test]
 fn only_shrinking_children_give_way() {
     let (mut ui, mut screen) = (ui(), Screen::new());
-    let row = ui.add(0, Spec::new("row").row());
+    let row = ui.add(ROOT, Spec::new("row").row());
     let shrinking = [0; 2].map(|_| ui.add(row, Spec::new("box").shrink()));
     let fixed = ui.add(row, Spec::new("box"));
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));
@@ -78,23 +78,23 @@ fn changes_repaint_only_their_place_and_look_like_a_whole_redraw() {
     let build = || {
         let fonts = Fonts::new(Face::parse(sans), None, Face::parse(mono)).unwrap();
         let mut ui = Ui::new(Theme::parse(DEFAULT_THEME), fonts, Spec::new("window"));
-        let list = ui.add(0, Spec::new("box").class("rows"));
+        let list = ui.add(ROOT, Spec::new("box").class("rows"));
         ui.add_radio_row(list, "One", "First", true);
         ui.add_radio_row(list, "Two", "Second", false);
-        ui.add(0, Spec::button("Save"));
-        ui.add_entry(0, "", "Name");
-        let slider = ui.add_slider(0, 10, 100);
-        ui.add(0, Spec::label("Status").wrap());
-        let hidden = ui.add(0, Spec::label("Later"));
+        ui.add(ROOT, Spec::button("Save"));
+        ui.add_entry(ROOT, "", "Name");
+        let slider = ui.add_slider(ROOT, 10, 100);
+        ui.add(ROOT, Spec::label("Status").wrap());
+        let hidden = ui.add(ROOT, Spec::label("Later"));
         ui.set_hidden(hidden, true);
         (ui, list, slider)
     };
     let (mut ui, list, slider) = build();
     let radio = ui.children(list)[1];
-    let [button, entry, _, status, hidden] = [2, 3, 4, 5, 6].map(|i| ui.children(0)[i - 1]);
+    let [button, entry, _, status, hidden] = [2, 3, 4, 5, 6].map(|i| ui.children(ROOT)[i - 1]);
     let mut pixels = vec![0u32; 400 * 300];
     ui.render(&mut ImageMut::new(&mut pixels, 400, 300, 400).unwrap(), area);
-    let centre = |ui: &Ui, id: usize| {
+    let centre = |ui: &Ui, id: NodeId| {
         let f = ui.frame(id);
         (f.x + f.width as i32 / 2, f.y + f.height as i32 / 2)
     };
@@ -140,7 +140,7 @@ fn changes_repaint_only_their_place_and_look_like_a_whole_redraw() {
 #[test]
 fn a_touchpad_moves_the_list_without_laying_it_out_again() {
     let (mut ui, mut screen) = (ui(), Screen::new());
-    let list = ui.add(0, Spec::new("list").scroll().grow(1));
+    let list = ui.add(ROOT, Spec::new("list").scroll().grow(1));
     let rows: Vec<_> = (0..10).map(|_| ui.add(list, Spec::button(""))).collect();
     ui.set_animated(true);
     ui.set_time(10 * MILLISECOND);
@@ -169,7 +169,7 @@ fn a_touchpad_moves_the_list_without_laying_it_out_again() {
 #[test]
 fn without_animations_the_list_stops_at_its_edge() {
     let (mut ui, mut screen) = (ui(), Screen::new());
-    let list = ui.add(0, Spec::new("list").scroll().grow(1));
+    let list = ui.add(ROOT, Spec::new("list").scroll().grow(1));
     let row = ui.add(list, Spec::button(""));
     ui.add(list, Spec::button(""));
     screen.draw(|image| ui.render(image, Rect::sized(WIDTH, HEIGHT)));

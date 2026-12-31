@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod audio;
+pub mod battery;
 pub mod blk;
 pub mod console;
 pub mod cred;
@@ -58,6 +59,7 @@ pub const PROTOCOLS: &[&Protocol] = &[
     &platform::PROTOCOL,
     &device::PROTOCOL,
     &power::PROTOCOL,
+    &battery::PROTOCOL,
     &console::PROTOCOL,
     &gpu::PROTOCOL,
     &input::PROTOCOL,

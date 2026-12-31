@@ -5,6 +5,7 @@ use core::ops::Range;
 
 use hxproto::Cap;
 use hxproto::audio::{self, DEVICE_PLAYBACK, FORMAT_S16, Format, Output, VOLUME_MAX};
+use hxproto::battery::{self, CHARGING, DISCHARGING, IDLE, Supply};
 use hxproto::net::{
     self, Address, FAILURE_NEEDS_PASSPHRASE, FAILURE_NO_ANSWER, FAILURE_NONE, FAILURE_NOT_FOUND, FAILURE_UNSUPPORTED,
     FAILURE_WRONG_PASSPHRASE, FAMILY_V4, FAMILY_V6, LINK_LOOPBACK, LINK_WIRELESS, Link, PASSPHRASE_BYTES,
@@ -327,5 +328,170 @@ pub fn describe_link(link: Option<&Link>) -> String {
         Some(l) if !l.carrier => String::from("Cable unplugged"),
         Some(l) if !l.configured => String::from("Connecting…"),
         Some(l) => format!("Connected, {}", address_text(&l.address)),
+    }
+}
+
+pub const BATTERY_KEY: &str = "battery";
+pub const REST_KEY: &str = "screen-off";
+pub const POWER_BUTTON_KEY: &str = "power-button";
+pub const LOW_PERCENT: u8 = 15;
+const MINUTES_PER_HOUR: u32 = 60;
+const MILLIWATTS: u32 = 1000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatteryStyle {
+    Hidden,
+    Icon,
+    #[default]
+    Percent,
+}
+
+impl BatteryStyle {
+    pub const ALL: [Self; 3] = [Self::Percent, Self::Icon, Self::Hidden];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Icon => "icon",
+            Self::Percent => "percent",
+        }
+    }
+
+    pub fn named(name: &str) -> Self {
+        let mut all = Self::ALL.into_iter();
+        all.find(|style| style.name() == name).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerButton {
+    #[default]
+    PowerOff,
+    Leave,
+    Nothing,
+}
+
+impl PowerButton {
+    pub const ALL: [Self; 3] = [Self::PowerOff, Self::Leave, Self::Nothing];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PowerOff => "power-off",
+            Self::Leave => "leave",
+            Self::Nothing => "nothing",
+        }
+    }
+
+    pub fn named(name: &str) -> Self {
+        let mut all = Self::ALL.into_iter();
+        all.find(|action| action.name() == name).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Charge {
+    pub state: u8,
+    pub percent: u8,
+    pub minutes: u32,
+    pub milliwatts: u32,
+    pub on_adapter: bool,
+}
+
+impl Charge {
+    pub fn of(supply: &Supply, batteries: &[battery::Battery]) -> Option<Self> {
+        if batteries.is_empty() {
+            return None;
+        }
+        let sum = |part: fn(&battery::Battery) -> u32| batteries.iter().map(|b| u64::from(part(b))).sum::<u64>();
+        let (charge, full, milliwatts) = (sum(|b| b.charge), sum(|b| b.full), sum(|b| b.milliwatts));
+        let is_any = |state: u8| batteries.iter().any(|b| b.state == state);
+        let state = match (is_any(CHARGING), is_any(DISCHARGING)) {
+            (true, _) => CHARGING,
+            (_, true) => DISCHARGING,
+            _ => IDLE,
+        };
+        let left = match state {
+            CHARGING => full.saturating_sub(charge),
+            DISCHARGING => charge,
+            _ => 0,
+        };
+        let minutes = (left * u64::from(MINUTES_PER_HOUR))
+            .checked_div(milliwatts)
+            .unwrap_or(0);
+        Some(Self {
+            state,
+            percent: ((charge * 100 + full / 2).checked_div(full).unwrap_or(0)).min(100) as u8,
+            minutes: u32::try_from(minutes).unwrap_or(0),
+            milliwatts: u32::try_from(milliwatts).unwrap_or(0),
+            on_adapter: supply.on_adapter,
+        })
+    }
+
+    pub const fn is_low(&self) -> bool {
+        self.state == DISCHARGING && self.percent <= LOW_PERCENT
+    }
+
+    pub const fn icon(&self) -> &'static Icon {
+        match (self.state, self.percent) {
+            (CHARGING, _) => &icons::BATTERY_CHARGING,
+            (_, 0..=5) => &icons::BATTERY_EMPTY,
+            (_, 6..=30) => &icons::BATTERY_LOW,
+            (_, 31..=60) => &icons::BATTERY_MEDIUM,
+            (_, 61..=85) => &icons::BATTERY_GOOD,
+            _ => &icons::BATTERY_FULL,
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let percent = self.percent;
+        match self.state {
+            CHARGING if self.minutes > 0 => format!("{percent}%, full in {}", duration(self.minutes)),
+            CHARGING => format!("{percent}%, charging"),
+            DISCHARGING if self.minutes > 0 => format!("{percent}%, {} left", duration(self.minutes)),
+            DISCHARGING => format!("{percent}%, on battery"),
+            _ if self.on_adapter => format!("{percent}%, plugged in"),
+            _ => format!("{percent}%"),
+        }
+    }
+
+    pub fn describe_power(&self) -> String {
+        let (whole, tenths) = (self.milliwatts / MILLIWATTS, self.milliwatts % MILLIWATTS / 100);
+        match self.state {
+            CHARGING => format!("Charging with {whole}.{tenths} W"),
+            DISCHARGING => format!("Using {whole}.{tenths} W"),
+            _ => String::from(if self.on_adapter { "Not charging" } else { "Idle" }),
+        }
+    }
+}
+
+pub fn duration(minutes: u32) -> String {
+    match (minutes / MINUTES_PER_HOUR, minutes % MINUTES_PER_HOUR) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+pub struct Power(battery::Client);
+
+impl Power {
+    pub fn connect() -> Option<Self> {
+        let service = hxrt::lookup(battery::SERVICE)?;
+        battery::Client::connect(Endpoint(service)).ok().map(Self)
+    }
+
+    pub fn supply(&self) -> Option<Supply> {
+        self.0.supply().ok()
+    }
+
+    pub fn batteries(&self, supply: &Supply) -> Vec<battery::Battery> {
+        (0..supply.batteries)
+            .filter_map(|index| self.0.battery(index).ok())
+            .collect()
+    }
+
+    pub fn charge(&self) -> Option<Charge> {
+        let supply = self.supply()?;
+        Charge::of(&supply, &self.batteries(&supply))
     }
 }

@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod backlight;
 mod virtio_gpu;
 
 use alloc::boxed::Box;
@@ -10,6 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use alloc::sync::Arc;
+use backlight::Backlight;
 use hxdriver::{Mmio, pci, virtio};
 use hxgpu::{Buffer, Pool};
 use hxproto::device;
@@ -56,6 +58,8 @@ struct Output {
     clients: BTreeMap<usize, Client>,
     order: Vec<usize>,
     pool: Arc<Pool>,
+    backlight: Option<Backlight>,
+    is_resting: bool,
 }
 
 fn framebuffer(devices: &device::Client, pool: &Arc<Pool>) -> Result<Output, &'static str> {
@@ -115,6 +119,8 @@ impl Output {
             format,
             clients: BTreeMap::new(),
             order: Vec::new(),
+            backlight: None,
+            is_resting: false,
         }
     }
 
@@ -127,6 +133,7 @@ impl Output {
         if previous == current {
             return;
         }
+        self.rest(false);
         self.signal(previous);
         match current {
             Some(badge) => {
@@ -156,7 +163,7 @@ impl Output {
     }
 
     fn show(&mut self, badge: usize, x: usize, y: usize, width: usize, height: usize) {
-        let Some(client) = self.clients.get(&badge) else {
+        let Some(client) = self.clients.get(&badge).filter(|_| !self.is_resting) else {
             return;
         };
         match &mut self.scanout {
@@ -181,6 +188,33 @@ impl Output {
                 }
             }
         }
+    }
+
+    fn rest(&mut self, is_resting: bool) {
+        if core::mem::replace(&mut self.is_resting, is_resting) == is_resting {
+            return;
+        }
+        if let Some(backlight) = &self.backlight {
+            backlight.set_dark(is_resting);
+        }
+        let active = self.active();
+        match (&mut self.scanout, active) {
+            (Scanout::Framebuffer { memory, stride }, _) if is_resting => {
+                let black = alloc::vec![0; self.width];
+                for line in 0..self.height {
+                    memory.copy_in(line * *stride, &black);
+                }
+            }
+            (Scanout::Virtio(gpu), _) if is_resting => {
+                let _ = gpu.scan_out(0);
+            }
+            (_, Some(badge)) => {
+                self.scan_out(badge);
+                self.show(badge, 0, 0, self.width, self.height);
+            }
+            _ => {}
+        }
+        println!("hxgpu: {} is {}", self.name, if is_resting { "off" } else { "on" });
     }
 
     fn signal(&self, badge: Option<usize>) {
@@ -335,6 +369,28 @@ impl Server for Gpu {
         Ok(self.output(output)?.active() == Some(caller.badge))
     }
 
+    fn brightness(&mut self, _: &Caller, output: u8) -> Result<u8, Error> {
+        let backlight = self.output(output)?.backlight.as_ref();
+        backlight.map(Backlight::percent).ok_or(Error::Unsupported)
+    }
+
+    fn set_brightness(&mut self, caller: &Caller, output: u8, percent: u8) -> Result<(), Error> {
+        let output = self.output(output)?;
+        output.client(caller.badge)?;
+        let backlight = output.backlight.as_mut().ok_or(Error::Unsupported)?;
+        backlight.set_percent(percent);
+        Ok(())
+    }
+
+    fn rest(&mut self, caller: &Caller, output: u8, is_resting: bool) -> Result<(), Error> {
+        let output = self.output(output)?;
+        if output.active() != Some(caller.badge) {
+            return Err(Error::NotActive);
+        }
+        output.rest(is_resting);
+        Ok(())
+    }
+
     fn detach(&mut self, caller: &Caller, output: u8) -> Result<(), Error> {
         self.output(output)?.detach(caller.badge)
     }
@@ -356,7 +412,13 @@ fn main() -> i32 {
     };
     let mut outputs = Vec::new();
     match framebuffer(&devices, &pool) {
-        Ok(screen) => outputs.push(screen),
+        Ok(mut screen) => {
+            screen.backlight = Backlight::find(&devices);
+            if let Some(backlight) = &screen.backlight {
+                println!("hxgpu: backlight at {}%", backlight.percent());
+            }
+            outputs.push(screen);
+        }
         Err(e) => println!("hxgpu: {e}"),
     }
     outputs.extend(virtio_outputs(&devices, &pool));

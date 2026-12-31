@@ -110,7 +110,11 @@ pub fn for_each_handle(guid: &Guid, mut visit: impl FnMut(Handle)) {
         return;
     }
     (0..count).for_each(|i| visit(unsafe { *handles.add(i) }));
-    unsafe { (boot().free_pool)(handles as *mut u8) };
+    free_pool(handles as *mut u8);
+}
+
+pub fn free_pool(memory: *mut u8) {
+    unsafe { (boot().free_pool)(memory) };
 }
 
 pub fn random(out: &mut [u8]) -> bool {

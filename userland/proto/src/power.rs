@@ -1,3 +1,6 @@
+pub const SERVICE: &str = "/svc/power";
+pub const SOFT_OFF: &str = "/svc/soft-off";
+
 crate::protocol! {
     name "hxpower";
     version (1, 0);

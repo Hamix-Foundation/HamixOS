@@ -53,6 +53,7 @@ struct Platform {
     splash: Mode,
     rations: Rations,
     board: Option<Bytes<BOARD_BYTES>>,
+    acpi_root: u64,
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
@@ -278,6 +279,13 @@ impl Server for Platform {
         self.board.ok_or(Error::Absent)
     }
 
+    fn acpi_root(&mut self, _: &Caller) -> Result<u64, Error> {
+        match self.acpi_root {
+            0 => Err(Error::Absent),
+            root => Ok(root),
+        }
+    }
+
     fn io_device(&mut self, caller: &Caller, requester: u16) -> Result<Cap, Error> {
         if let Some(&(_, issued)) = self.io_devices.iter().find(|&&(taken, _)| taken == requester) {
             return Ok(Cap::Slot(issued));
@@ -414,6 +422,7 @@ pub fn serve(endpoint: Endpoint, bi: &'static BootInfo) -> Result<(), KernelErro
         splash: Mode::from_cmdline(crate::cmdline(bi)),
         rations: Rations::new(),
         board: board_name(bi),
+        acpi_root: bi.acpi_rsdp as u64,
     };
     let handle = thread::spawn(move || match Listener::new(endpoint) {
         Ok(mut listener) => listener.serve(&mut Service(platform), |_| false),

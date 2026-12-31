@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 hxdriver = { path = "../../drivers/lib" }
+hxhda = { path = "../../drivers/hda" }
 hxmath = { path = "../../math" }
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }

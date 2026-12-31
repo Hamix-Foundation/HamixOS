@@ -587,6 +587,8 @@ pub enum Part {
     Files,
     Browser,
     Terminal,
+    Sound,
+    Power,
 }
 
 impl Part {
@@ -599,6 +601,8 @@ impl Part {
             "files" => Self::Files,
             "browser" => Self::Browser,
             "terminal" => Self::Terminal,
+            "sound" => Self::Sound,
+            "power" => Self::Power,
             _ => return None,
         })
     }
@@ -653,6 +657,9 @@ fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, record
     }
     if has(Part::Terminal) {
         terminal(machine, width, height, ports, &dump.with_extension("resize.ppm"))?;
+    }
+    if opts.parts.contains(&Part::Power) {
+        power(machine, width, height)?;
     }
     if !opts.parts.is_empty() {
         return Ok(());
@@ -765,7 +772,7 @@ fn desktop_menu(machine: &mut Machine, width: usize, height: usize, dump: &Path)
     machine.expect("nook: 4 items on the desktop", STEP_BUDGET)
 }
 
-const SETTINGS_FRAME: (usize, usize) = (780, 520);
+const SETTINGS_FRAME: (usize, usize) = (780, 590);
 const TITLE_BAR_MIDDLE: usize = 14;
 const DRAG_STEPS: usize = 40;
 const DRAG_BY: (usize, usize) = (60, 40);
@@ -1093,6 +1100,64 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     machine.press("ctrl-q")?;
     machine.expect("nook: process ", STEP_BUDGET)?;
     machine.expect(" exited with 0", STEP_BUDGET)
+}
+
+fn power(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
+    for log in [crate::battery::REPORTED, crate::battery::SHOWN] {
+        if !machine.log.contains(log) {
+            return Err(format!("the log has no {log:?}"));
+        }
+    }
+    let battery = reported(machine, "nook: tray Battery at ")?;
+    click(machine, battery, width, height)?;
+    machine.expect("nook: power popover settings at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    machine.snapshot("battery-popover")?;
+    let settings = reported(machine, "nook: power popover settings at ")?;
+    click(machine, settings, width, height)?;
+    machine.expect("nook-settings: page power", STEP_BUDGET)?;
+    machine.expect("nook-settings: ready", STEP_BUDGET)?;
+    machine.snapshot("settings-power")?;
+    for (choice, outcome) in [
+        ("battery hidden", "nook: tray battery is not shown"),
+        ("battery percent", crate::battery::SHOWN),
+        ("power-button leave", "nook-settings: power-button = leave"),
+    ] {
+        let at = reported(machine, &format!("nook-settings: {choice} at "))?;
+        click(machine, at, width, height)?;
+        machine.expect(outcome, STEP_BUDGET)?;
+    }
+    let page = reported(machine, "nook-settings: side display at ")?;
+    click(machine, page, width, height)?;
+    machine.expect("nook-settings: page display", STEP_BUDGET)?;
+    machine.snapshot("settings-display")?;
+    machine.press("ctrl-q")?;
+    machine.expect(" exited with 0", STEP_BUDGET)?;
+    for (key, outcome) in [
+        ("volumeup", "nook: gauge audio-volume-"),
+        ("volumedown", "nook: gauge audio-volume-"),
+        ("audiomute", "nook: gauge audio-volume-muted 0%"),
+        ("audiomute", "nook: gauge audio-volume-"),
+    ] {
+        machine.press(key)?;
+        machine.expect(outcome, STEP_BUDGET)?;
+    }
+    machine.snapshot("volume-gauge")?;
+    machine.qmp("{\"execute\":\"system_powerdown\"}")?;
+    machine.expect("hxacpi: the power button is pressed", STEP_BUDGET)?;
+    machine.expect("nook: power button: leave", STEP_BUDGET)?;
+    machine.expect("nook: leaving the session", STEP_BUDGET)?;
+    machine.expect("hxdisplay: gave the screen back", STEP_BUDGET)?;
+    machine.type_line("poweroff")?;
+    machine.expect("hxacpi: power off requested", STEP_BUDGET)?;
+    stops(machine)
+}
+
+fn stops(machine: &mut Machine) -> Result<(), String> {
+    match machine.stopped(STEP_BUDGET) {
+        true => Ok(()),
+        false => Err("poweroff did not stop the machine".into()),
+    }
 }
 
 fn tray(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
@@ -2025,13 +2090,13 @@ fn swap_on_disk(opts: &Options, scratch: &Path) -> Result<(), String> {
         as_administrator(&mut machine, "swapctl create 128", "\n")?;
         machine.run_at(USER_PROMPT, "swapinfo -h", "128M")?;
     }
-    shut_down(&mut machine, opts.arch)?;
+    shut_down(&mut machine)?;
     drop(machine);
     let mut machine = installed_login(opts, scratch)?;
     if !machine.log.contains("128 MiB on disk") {
         return Err("the swap partition is not found after a restart".into());
     }
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn set_up(opts: &Options, scratch: &Path) -> Result<(), String> {
@@ -2055,7 +2120,7 @@ fn set_up(opts: &Options, scratch: &Path) -> Result<(), String> {
     machine.expect(BANNER, STEP_BUDGET)?;
     machine.run_at(USER_PROMPT, "hostname; ls /etc/setup-pending", INSTALLED_HOST)?;
     machine.expect("No such file", STEP_BUDGET)?;
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn installed_login(opts: &Options, scratch: &Path) -> Result<Machine, String> {
@@ -2082,15 +2147,9 @@ fn as_administrator(machine: &mut Machine, command: &str, answer: &str) -> Resul
     machine.expect(answer, STEP_BUDGET)
 }
 
-fn shut_down(machine: &mut Machine, arch: Arch) -> Result<(), String> {
+fn shut_down(machine: &mut Machine) -> Result<(), String> {
     as_administrator(machine, "poweroff", "\n")?;
-    match arch {
-        Arch::X86_64 => machine.expect("hxinit: halted", STEP_BUDGET),
-        _ => match machine.stopped(STEP_BUDGET) {
-            true => Ok(()),
-            false => Err("poweroff did not stop the machine".into()),
-        },
-    }
+    stops(machine)
 }
 
 fn log_in_over_serial(machine: &mut Machine) -> Result<(), String> {
@@ -2157,7 +2216,7 @@ fn first_start(opts: &Options, scratch: &Path) -> Result<(), String> {
     }
     as_administrator(&mut machine, "sh -c 'echo set by oleh > /etc/motd.local; id -u'", "\n0")?;
     change_login_mode(&mut machine, "text")?;
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn second_start(opts: &Options, scratch: &Path) -> Result<(), String> {
@@ -2169,7 +2228,7 @@ fn second_start(opts: &Options, scratch: &Path) -> Result<(), String> {
         return Err("nook-dm started although only the console is chosen".into());
     }
     change_login_mode(&mut machine, "console")?;
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn upgrade_system(opts: &Options, scratch: &Path, repository: PathBuf, newer: &str) -> Result<(), String> {
@@ -2198,7 +2257,7 @@ fn upgrade_system(opts: &Options, scratch: &Path, repository: PathBuf, newer: &s
     )?;
     as_administrator(&mut machine, "pantry upgrade", "waits for a restart")?;
     machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}"))?;
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn return_to_previous(opts: &Options, scratch: &Path, newer: &str) -> Result<(), String> {
@@ -2213,11 +2272,11 @@ fn return_to_previous(opts: &Options, scratch: &Path, newer: &str) -> Result<(),
         "pantry system rollback",
         &format!("the next start uses HamixOS {current}"),
     )?;
-    shut_down(&mut machine, opts.arch)?;
+    shut_down(&mut machine)?;
     drop(machine);
     let mut machine = installed_login(opts, scratch)?;
     machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}\r\n"))?;
-    shut_down(&mut machine, opts.arch)
+    shut_down(&mut machine)
 }
 
 fn disk(machine: &mut Machine, arch: Arch) -> Result<(), String> {
@@ -2358,6 +2417,12 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     }
     if opts.ps2_only {
         return chosen_commands(&mut machine, &[PS2_ONLY_COMMAND.to_string()]);
+    }
+    if opts.parts.contains(&Part::Sound) {
+        sound(&mut machine, opts)?;
+    }
+    if opts.parts.iter().all(|&part| part == Part::Sound) && !opts.parts.is_empty() {
+        return Ok(());
     }
     if opts.desktop_only || !opts.parts.is_empty() {
         if opts.parts.is_empty() || opts.parts.contains(&Part::Terminal) {
@@ -2533,7 +2598,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     clock_rate(&mut machine)?;
     machine.run("/bin/hxlibc-test ukrainian", UKRAINIAN)?;
     network(&mut machine, opts.net)?;
-    sound(&mut machine, opts.arch)?;
+    sound(&mut machine, opts)?;
     machine.run(SCREEN_LINE, &format!("\n{SCREEN_ANSWER}"))?;
     std::thread::sleep(Duration::from_secs(1));
     check_screen(&mut machine, &scratch.join(format!("console-{arch}.ppm")))?;
@@ -2557,13 +2622,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     machine.expect("Stopping services", STEP_BUDGET)?;
     machine.expect("hxinit: console ", STEP_BUDGET)?;
     machine.expect("hxinit: services stopped", STEP_BUDGET)?;
-    match opts.arch {
-        Arch::X86_64 => machine.expect("hxinit: halted", STEP_BUDGET),
-        _ => match machine.stopped(STEP_BUDGET) {
-            true => Ok(()),
-            false => Err("poweroff did not stop the machine".into()),
-        },
-    }
+    stops(&mut machine)
 }
 
 pub fn recorded_audio(arch: Arch) -> PathBuf {
@@ -2637,13 +2696,14 @@ fn steady_frequency(tone: &[i16], rate: u32) -> f64 {
     halves.len() as f64 * f64::from(rate) / 2.0 / samples.max(1) as f64
 }
 
-fn sound(machine: &mut Machine, arch: Arch) -> Result<(), String> {
-    if !machine.log.contains("hxaudio: virtio-sound at ") {
-        return Err("hxaudio did not find the virtio-sound device".into());
+fn sound(machine: &mut Machine, opts: &Options) -> Result<(), String> {
+    let greeting = opts.sound.greeting();
+    if !machine.log.contains(greeting) {
+        return Err(format!("the log has no {greeting:?}"));
     }
     machine.run("/bin/hxlibc-test tone 1", "hxlibc-test: tone played")?;
     std::thread::sleep(Duration::from_secs(1));
-    let path = recorded_audio(arch);
+    let path = recorded_audio(opts.arch);
     let wav = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (frequency, peak) = heard_tone(&wav)?;
     println!("\nxtask: recorded a {frequency:.1} Hz tone peaking at {peak}");

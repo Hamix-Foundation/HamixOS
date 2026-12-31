@@ -1,3 +1,4 @@
 target/
 /browser/
 *.core
+/firmware/

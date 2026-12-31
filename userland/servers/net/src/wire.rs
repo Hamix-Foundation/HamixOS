@@ -10,11 +10,13 @@ use hxdriver::{DeviceError, Mmio, virtio};
 use hxnic::allwinner::{self, Allwinner, Identity};
 use hxnic::atheros::{self, Atheros};
 use hxnic::intel::{self, Intel};
+use hxnic::intel_wireless::{self, IntelWireless};
 use hxnic::realtek::{self, Realtek};
 use hxnic::wireless::{Wireless, WirelessCard};
 use hxnic::{Board, Card, ETHERNET_MTU, Fault, Memory, Signal, Station};
 use hxproto::device::Client;
-use hxrt::ipc::Notification;
+use hxproto::{Bytes, initrd};
+use hxrt::ipc::{Endpoint, Notification};
 use hxrt::println;
 
 #[cfg(feature = "radio-model")]
@@ -25,6 +27,8 @@ const MSIX_VECTOR: u16 = 0;
 const MSIX_CAPABILITY: u8 = 0x11;
 const LOCAL_ADMINISTERED: u8 = 0x02;
 const NANOSECONDS_PER_MICROSECOND: u64 = 1000;
+const INITRD: &str = "/svc/initrd";
+const FIRMWARE_BYTES_MAX: usize = 4 << 20;
 const CARRIER_POLLS: usize = 40;
 const CARRIER_INTERVAL_NS: u64 = 100_000_000;
 
@@ -115,6 +119,7 @@ enum Kind {
     Intel,
     Realtek,
     Atheros,
+    IntelWireless,
     #[cfg(feature = "orangepi-zero2w")]
     Allwinner,
 }
@@ -125,6 +130,9 @@ fn kind_of(function: &Function) -> Option<Kind> {
         (intel::VENDOR, device) if intel::Family::of(device).is_some() => Some(Kind::Intel),
         (realtek::VENDOR, device) if realtek::is_supported(device) => Some(Kind::Realtek),
         (atheros::VENDOR, device) if atheros::is_supported(device) => Some(Kind::Atheros),
+        (intel_wireless::VENDOR, device) if intel_wireless::firmware_path(device).is_some() => {
+            Some(Kind::IntelWireless)
+        }
         #[cfg(feature = "orangepi-zero2w")]
         (hxsunxi::onboard::VENDOR, hxsunxi::onboard::ETHERNET) => Some(Kind::Allwinner),
         _ => None,
@@ -137,6 +145,32 @@ fn onboard_identity(function: &Function) -> Identity {
         station: core::array::from_fn(|i| function.read(hxsunxi::onboard::STATION + i)),
         calibration: function.read(hxsunxi::onboard::CALIBRATION),
     }
+}
+
+fn stored_file(path: &str) -> Option<Vec<u8>> {
+    let files = initrd::Client::connect(Endpoint(hxrt::lookup(INITRD)?)).ok()?;
+    let path = Bytes::<{ initrd::PATH_BYTES }>::from_slice(path.as_bytes())?;
+    let size = usize::try_from(files.size(path).ok()?).ok()?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .ok()
+        .filter(|()| size <= FIRMWARE_BYTES_MAX)?;
+    while data.len() < size {
+        let chunk = files.read(path, data.len() as u64).ok()?;
+        if chunk.as_slice().is_empty() {
+            return None;
+        }
+        data.extend_from_slice(chunk.as_slice());
+    }
+    Some(data)
+}
+
+fn wireless_firmware(device: u16) -> Result<Vec<u8>, DeviceError> {
+    let path = intel_wireless::firmware_path(device).ok_or(DeviceError::Unsupported)?;
+    stored_file(path).ok_or_else(|| {
+        println!("hxnet: the wireless card needs /{path}, which is not in this image");
+        DeviceError::Unsupported
+    })
 }
 
 fn registers(devices: &Client, function: &Function, bytes: usize) -> Result<Registers, DeviceError> {
@@ -188,6 +222,15 @@ impl Wire {
             Kind::Atheros => {
                 let board = registers(devices, function, atheros::REGISTER_BYTES)?;
                 let antenna = Atheros::open(board, fallback).map_err(device_error)?;
+                Box::new(WirelessCard::new(antenna, hxrt::random::fill))
+            }
+            Kind::IntelWireless => {
+                let firmware = wireless_firmware(device)?;
+                let board = registers(devices, function, intel_wireless::REGISTER_BYTES)?;
+                let antenna = IntelWireless::open(board, how, firmware, fallback).map_err(device_error)?;
+                if !antenna.is_radio_allowed() {
+                    println!("hxnet: the radio is switched off by a key or a switch");
+                }
                 Box::new(WirelessCard::new(antenna, hxrt::random::fill))
             }
             #[cfg(feature = "orangepi-zero2w")]

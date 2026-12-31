@@ -4,14 +4,18 @@
 extern crate alloc;
 
 mod audio;
+mod intel_hda;
 mod resample;
 mod service;
+mod sound;
 mod stream;
 mod virtio_sound;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
 
+use hxdriver::DeviceError;
 use hxdriver::pci::{self, Function};
 use hxdriver::wake::{Interrupt, Timer, ticks_after_ns};
 use hxproto::device;
@@ -21,8 +25,10 @@ use hxrt::sync::Mutex;
 use hxrt::{println, thread};
 
 use audio::Audio;
+use intel_hda::IntelHda;
 use service::Service;
-use virtio_sound::{FRAME_BYTES, NO_VECTOR, PERIODS, PERIODS_PER_SECOND, SOUND, VENDOR, VirtioSound};
+use sound::{FRAME_BYTES, PERIODS, PERIODS_PER_SECOND, Sound};
+use virtio_sound::{NO_VECTOR, SOUND, VENDOR, VirtioSound};
 
 hxrt::main!(main);
 
@@ -33,30 +39,48 @@ const NULL_RATE: u32 = 48_000;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 struct Device {
-    sound: VirtioSound,
+    sound: Box<dyn Sound>,
     interrupt: Option<Interrupt>,
+}
+
+fn open_virtio(
+    devices: &device::Client,
+    function: &Function,
+    interrupt: Option<&Interrupt>,
+) -> Result<Box<dyn Sound>, DeviceError> {
+    let vector = if interrupt.is_some() { MSIX_VECTOR } else { NO_VECTOR };
+    let sound = VirtioSound::open(devices, function, vector)?;
+    if !sound.vectors_match(vector) {
+        return Err(DeviceError::Malformed);
+    }
+    println!("hxaudio: stream {}, {} Hz", sound.pcm.stream, sound.pcm.rate);
+    Ok(Box::new(sound))
+}
+
+fn open_intel(devices: &device::Client, function: &Function) -> Result<Box<dyn Sound>, DeviceError> {
+    let sound = IntelHda::open(devices, function)?;
+    println!("hxaudio: codec {:08x}, {} outputs", sound.codec(), sound.outputs());
+    Ok(Box::new(sound))
 }
 
 fn open(devices: &device::Client, function: &Function, signal: Notification) -> Option<Device> {
     let a = function.address;
     let opened = Interrupt::of(devices, function, signal).and_then(|interrupt| {
-        let vector = if interrupt.is_some() { MSIX_VECTOR } else { NO_VECTOR };
-        let sound = VirtioSound::open(devices, function, vector)?;
-        match sound.vectors_match(vector) {
-            true => Ok(Device { sound, interrupt }),
-            false => Err(hxdriver::DeviceError::Malformed),
-        }
+        let sound = match function.ids() {
+            (VENDOR, SOUND) => open_virtio(devices, function, interrupt.as_ref()),
+            _ => open_intel(devices, function),
+        }?;
+        Ok(Device { sound, interrupt })
     });
     match opened {
         Ok(device) => {
             println!(
-                "hxaudio: virtio-sound at {:02x}:{:02x}.{}, stream {}, {} Hz, {}",
+                "hxaudio: {} at {:02x}:{:02x}.{}, {}",
+                device.sound.name(),
                 a.bus,
                 a.device,
                 a.function,
-                device.sound.pcm.stream,
-                device.sound.pcm.rate,
-                if device.interrupt.is_some() { "msi-x" } else { "polled" }
+                if device.interrupt.is_some() { "msi" } else { "polled" }
             );
             Some(device)
         }
@@ -68,7 +92,8 @@ fn open(devices: &device::Client, function: &Function, signal: Notification) -> 
 }
 
 fn find(devices: &device::Client, signal: Notification) -> Option<Device> {
-    let functions = pci::find_all(devices, |f| f.ids() == (VENDOR, SOUND)).ok()?;
+    let is_known = |f: &Function| f.ids() == (VENDOR, SOUND) || f.class() >> 8 == intel_hda::CLASS;
+    let functions = pci::find_all(devices, is_known).ok()?;
     functions.iter().find_map(|f| open(devices, f, signal))
 }
 
@@ -103,6 +128,7 @@ fn play(mut device: Device, audio: &Mutex<Audio>, signal: Notification) -> i32 {
             audio.lock().render(device.sound.samples(period));
             device.sound.submit(period);
         }
+        device.sound.look_around();
     }
 }
 
@@ -138,7 +164,7 @@ fn main() -> i32 {
     };
     let device = find(&devices, signal);
     let (name, rate): (&[u8], u32) = match &device {
-        Some(d) => (b"virtio-sound", d.sound.pcm.rate),
+        Some(d) => (d.sound.name().as_bytes(), d.sound.rate()),
         None => {
             println!("hxaudio: no sound device, mixing into a null sink");
             (b"null", NULL_RATE)

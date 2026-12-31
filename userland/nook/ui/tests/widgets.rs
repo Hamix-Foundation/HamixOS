@@ -1,5 +1,5 @@
 use hxdraw::{ImageMut, Rect};
-use nook_ui::{Cursor, DEFAULT_THEME, Face, Fonts, Key, Response, Spec, Tabs, Theme, Ui};
+use nook_ui::{Cursor, DEFAULT_THEME, Face, Fonts, Key, Modifiers, NodeId, ROOT, Response, Spec, Tabs, Theme, Ui};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
@@ -20,7 +20,7 @@ fn render(ui: &mut Ui) {
     ui.render(&mut image, Rect::sized(WIDTH, HEIGHT));
 }
 
-fn click(ui: &mut Ui, id: usize) -> Option<Response> {
+fn click(ui: &mut Ui, id: NodeId) -> Option<Response> {
     let frame = ui.frame(id);
     let (x, y) = (frame.x + frame.width as i32 / 2, frame.y + frame.height as i32 / 2);
     ui.press(x, y);
@@ -30,8 +30,8 @@ fn click(ui: &mut Ui, id: usize) -> Option<Response> {
 #[test]
 fn checkboxes_and_switches_toggle() {
     let mut ui = ui();
-    let check = ui.add_checkbox(0, "Wrap lines", false);
-    let switch = ui.add_switch(0, "Wi-Fi", true);
+    let check = ui.add_checkbox(ROOT, "Wrap lines", false);
+    let switch = ui.add_switch(ROOT, "Wi-Fi", true);
     render(&mut ui);
     assert_eq!(click(&mut ui, check), Some(Response::Toggled(check, true)));
     assert!(ui.is_checked(check));
@@ -45,7 +45,7 @@ fn checkboxes_and_switches_toggle() {
 #[test]
 fn radios_choose_one_of_a_group() {
     let mut ui = ui();
-    let group = ui.add(0, Spec::new("box"));
+    let group = ui.add(ROOT, Spec::new("box"));
     let first = ui.add_radio(group, "Small", true);
     let second = ui.add_radio(group, "Large", false);
     render(&mut ui);
@@ -56,7 +56,7 @@ fn radios_choose_one_of_a_group() {
 #[test]
 fn sliders_follow_the_pointer_and_keys() {
     let mut ui = ui();
-    let slider = ui.add_slider(0, 0, 100);
+    let slider = ui.add_slider(ROOT, 0, 100);
     render(&mut ui);
     let frame = ui.frame(slider);
     let end = frame.x + frame.width as i32 - 1;
@@ -75,14 +75,14 @@ fn sliders_follow_the_pointer_and_keys() {
 #[test]
 fn fractions_share_the_free_space() {
     let mut ui = ui();
-    let bar = ui.add(0, Spec::new("box").row());
+    let bar = ui.add(ROOT, Spec::new("box").row());
     let half = ui.add(bar, Spec::new("box").fraction(500));
     let rest = ui.add(bar, Spec::new("box").grow(1));
     render(&mut ui);
     let inner = ui.frame(bar).width;
     assert_eq!(ui.frame(half).width, inner / 2);
     assert_eq!(ui.frame(half).width + ui.frame(rest).width, inner);
-    let progress = ui.add_progress(0, 25, 100);
+    let progress = ui.add_progress(ROOT, 25, 100);
     render(&mut ui);
     let fill = ui.children(progress)[0];
     let room = ui.frame(progress).width - 2;
@@ -92,7 +92,7 @@ fn fractions_share_the_free_space() {
 #[test]
 fn entries_are_single_lines_with_selection_and_paste() {
     let mut ui = ui();
-    let entry = ui.add_entry(0, "", "Search");
+    let entry = ui.add_entry(ROOT, "", "Search");
     render(&mut ui);
     ui.focus(entry);
     for c in "hello".chars() {
@@ -114,11 +114,11 @@ fn entries_are_single_lines_with_selection_and_paste() {
 #[test]
 fn cursors_come_from_code_css_and_roles() {
     let mut ui = ui();
-    let button = ui.add(0, Spec::button("OK"));
-    let editor = ui.add(0, Spec::editor("text").grow(1));
-    let busy = ui.add(0, Spec::label("busy").cursor(Cursor::Wait).tooltip("Working"));
+    let button = ui.add(ROOT, Spec::button("OK"));
+    let editor = ui.add(ROOT, Spec::editor("text").grow(1));
+    let busy = ui.add(ROOT, Spec::label("busy").cursor(Cursor::Wait).tooltip("Working"));
     render(&mut ui);
-    let centre = |id: usize| {
+    let centre = |id: NodeId| {
         let f = ui.frame(id);
         (f.x + f.width as i32 / 2, f.y + f.height as i32 / 2)
     };
@@ -137,7 +137,7 @@ fn cursors_come_from_code_css_and_roles() {
 #[test]
 fn tabs_show_one_page() {
     let mut ui = ui();
-    let mut tabs = Tabs::new(&mut ui, 0);
+    let mut tabs = Tabs::new(&mut ui, ROOT);
     let general = tabs.add(&mut ui, "General");
     let advanced = tabs.add(&mut ui, "Advanced");
     render(&mut ui);
@@ -153,16 +153,16 @@ fn tabs_show_one_page() {
 #[test]
 fn inserted_nodes_keep_their_place() {
     let mut ui = ui();
-    let first = ui.add(0, Spec::label("a"));
-    let last = ui.add(0, Spec::label("c"));
-    let middle = ui.insert(0, 1, Spec::label("b"));
-    assert_eq!(ui.children(0), [first, middle, last]);
+    let first = ui.add(ROOT, Spec::label("a"));
+    let last = ui.add(ROOT, Spec::label("c"));
+    let middle = ui.insert(ROOT, 1, Spec::label("b"));
+    assert_eq!(ui.children(ROOT), [first, middle, last]);
 }
 
 #[test]
 fn a_long_hint_wraps_beside_the_indicator() {
     let mut ui = ui();
-    let list = ui.add(0, Spec::new("box").class("rows"));
+    let list = ui.add(ROOT, Spec::new("box").class("rows"));
     let hint = "Type the name and the password in the console, the desktop starts right after that and stays there";
     let short = ui.add_radio_row(list, "Short", "Hint", true);
     let long = ui.add_radio_row(list, "Long", hint, false);
@@ -176,4 +176,79 @@ fn a_long_hint_wraps_beside_the_indicator() {
     assert!(ui.frame(words).bottom() <= row.bottom());
     assert_eq!(click(&mut ui, long), Some(Response::Toggled(long, true)));
     assert!(ui.is_checked(long) && !ui.is_checked(short));
+}
+
+fn typed(ui: &mut Ui, id: NodeId, text: &str) {
+    ui.focus(id);
+    for c in text.chars() {
+        ui.key(Key::Char(c), false);
+    }
+}
+
+#[test]
+fn typing_is_undone_word_by_word_and_redone() {
+    let mut ui = ui();
+    let editor = ui.add(ROOT, Spec::editor("").grow(1));
+    render(&mut ui);
+    typed(&mut ui, editor, "добрий день");
+    assert!(ui.undo(editor));
+    assert_eq!(ui.text(editor), "добрий");
+    assert!(ui.undo(editor));
+    assert_eq!(ui.text(editor), "");
+    assert!(!ui.undo(editor));
+    assert!(ui.redo(editor) && ui.redo(editor));
+    assert_eq!(ui.text(editor), "добрий день");
+    ui.select_all(editor);
+    typed(&mut ui, editor, "x");
+    assert!(!ui.can_redo(editor));
+    assert!(ui.undo(editor));
+    assert_eq!(ui.text(editor), "добрий день");
+    assert_eq!(ui.selected_text(editor).as_deref(), Some("добрий день"));
+    ui.set_text(editor, "new");
+    assert!(!ui.can_undo(editor));
+}
+
+#[test]
+fn control_moves_and_erases_by_words() {
+    let control = Modifiers {
+        shift: false,
+        ctrl: true,
+    };
+    let mut ui = ui();
+    let editor = ui.add(ROOT, Spec::editor("").grow(1));
+    render(&mut ui);
+    typed(&mut ui, editor, "one, двійка three");
+    ui.key_with(Key::Left, control);
+    assert_eq!(ui.caret(editor), (0, 12));
+    ui.key_with(Key::Left, control);
+    assert_eq!(ui.caret(editor), (0, 5));
+    ui.key_with(Key::Delete, control);
+    assert_eq!(ui.text(editor), "one,  three");
+    ui.key_with(Key::Backspace, control);
+    assert_eq!(ui.text(editor), " three");
+    ui.key_with(Key::End, control);
+    ui.key_with(
+        Key::Left,
+        Modifiers {
+            shift: true,
+            ctrl: true,
+        },
+    );
+    assert_eq!(ui.selected_text(editor).as_deref(), Some("three"));
+}
+
+#[test]
+fn two_presses_select_a_word() {
+    let mut ui = ui();
+    let editor = ui.add(ROOT, Spec::editor("hello world").grow(1));
+    render(&mut ui);
+    let frame = ui.frame(editor);
+    let (x, y) = (frame.x + 12, frame.y + 10);
+    ui.set_time(1_000_000_000);
+    ui.press(x, y);
+    ui.release();
+    ui.set_time(1_100_000_000);
+    ui.press(x, y);
+    ui.release();
+    assert_eq!(ui.selected_text(editor).as_deref(), Some("hello"));
 }

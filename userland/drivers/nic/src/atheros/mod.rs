@@ -7,7 +7,7 @@ mod transmit;
 use alloc::vec::Vec;
 
 use crate::board::{Board, Fault};
-use crate::wireless::Antenna;
+use crate::wireless::{Antenna, header_bytes, padding};
 use crate::{Station, is_station, station_words};
 use eeprom::Eeprom;
 use radio::Tuning;
@@ -368,23 +368,6 @@ impl<B: Board> Antenna for Atheros<B> {
     }
 
     fn acknowledge(&mut self) {}
-}
-
-fn header_bytes(control: &[u8; 2]) -> usize {
-    const DATA: u8 = 2;
-    const SERVICE: u8 = 0x80;
-    const RELAYED: u8 = 3;
-    let is_data = control[0] >> 2 & 3 == DATA;
-    let relay = if control[1] & RELAYED == RELAYED { 6 } else { 0 };
-    let service = if control[0] & SERVICE != 0 { 2 } else { 0 };
-    match is_data {
-        true => 24 + relay + service,
-        false => 24,
-    }
-}
-
-fn padding(header: usize) -> usize {
-    header.next_multiple_of(4) - header
 }
 
 fn low_address(address: u64) -> Result<u32, Fault> {

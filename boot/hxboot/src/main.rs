@@ -164,6 +164,7 @@ fn module_progress(percent: usize) -> u16 {
 }
 
 fn boot_kernel(volume: &fs::Volume, entry: &Entry) -> Result<Never, Error> {
+    graphics::choose_mode(entry.cmdline);
     let screen = graphics::framebuffer().unwrap_or_default();
     if screen.base == 0 {
         println!("hxboot: the firmware gives no framebuffer, the screen stays dark; try a legacy BIOS start");

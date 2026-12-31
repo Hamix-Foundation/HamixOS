@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::icons::{self, Icon};
-use crate::ui::{NodeId, Response, Role, Spec, Ui};
+use crate::ui::{NodeId, Part, Response, Role, Spec, Ui};
 
 impl Ui {
     pub fn add_checkbox(&mut self, parent: NodeId, text: &str, checked: bool) -> NodeId {
@@ -17,7 +17,7 @@ impl Ui {
             self.add(switch, Spec::label(text).grow(1));
         }
         let track = self.add(switch, Spec::new("track").row());
-        self.add(track, Spec::new("spacer").grow(1));
+        self.add(track, Spec::new("spacer").grow(1).part(Part::Spacer));
         self.add(track, Spec::new("knob"));
         self.set_checked(switch, on);
         switch
@@ -49,8 +49,8 @@ impl Ui {
 
     pub fn add_slider(&mut self, parent: NodeId, value: u32, max: u32) -> NodeId {
         let slider = self.add(parent, Spec::new("scale").row().role(Role::Slider).level(value, max));
-        self.add(slider, Spec::new("fill"));
-        self.add(slider, Spec::new("thumb"));
+        self.add(slider, Spec::new("fill").part(Part::Fill));
+        self.add(slider, Spec::new("thumb").part(Part::Thumb));
         self.add(slider, Spec::new("rest").grow(1));
         self.set_level(slider, value);
         slider
@@ -58,7 +58,7 @@ impl Ui {
 
     pub fn add_progress(&mut self, parent: NodeId, value: u32, max: u32) -> NodeId {
         let bar = self.add(parent, Spec::new("progressbar").row().level(value, max));
-        self.add(bar, Spec::new("fill"));
+        self.add(bar, Spec::new("fill").part(Part::Fill));
         self.set_level(bar, value);
         bar
     }

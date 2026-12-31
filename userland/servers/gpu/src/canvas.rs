@@ -73,6 +73,18 @@ impl Canvas {
         Ok(self.gpu.present(self.output)?)
     }
 
+    pub fn brightness(&self) -> Result<u8, CanvasError> {
+        Ok(self.gpu.brightness(self.output)?)
+    }
+
+    pub fn set_brightness(&self, percent: u8) -> Result<(), CanvasError> {
+        Ok(self.gpu.set_brightness(self.output, percent)?)
+    }
+
+    pub fn rest(&self, is_resting: bool) -> Result<(), CanvasError> {
+        Ok(self.gpu.rest(self.output, is_resting)?)
+    }
+
     pub fn flush(&self, first_row: usize, end_row: usize) {
         let _ = self.flush_checked(first_row, end_row);
     }

@@ -7,6 +7,8 @@ use hxdriver::virtio::{DESC_NEXT, DESC_WRITE, Queue, Transport};
 use hxproto::device::Client;
 use hxrt::time::{monotonic_ns, sleep_ns};
 
+use crate::sound::{CHANNELS, FRAME_BYTES, PERIODS, PERIODS_PER_SECOND};
+
 pub use hxdriver::virtio::{NO_VECTOR, VENDOR};
 
 pub const SOUND: u16 = 0x1059;
@@ -42,13 +44,7 @@ const XFER_AT: usize = 0;
 const STATUS_AT: usize = 32;
 const STATUS_BYTES: u32 = 8;
 const SAMPLES_AT: usize = 64;
-const SAMPLE_BYTES: usize = 2;
 const DESCRIPTORS_PER_PERIOD: u16 = 3;
-
-pub const CHANNELS: usize = 2;
-pub const PERIODS: usize = 4;
-pub const PERIODS_PER_SECOND: u32 = 100;
-pub const FRAME_BYTES: usize = CHANNELS * SAMPLE_BYTES;
 
 const RATES: [(u32, u8); 6] = [
     (48_000, 7),

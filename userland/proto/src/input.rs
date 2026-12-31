@@ -3,6 +3,14 @@ use crate::Cap;
 pub const RELEASED: u8 = 0;
 pub const PRESSED: u8 = 1;
 pub const REPEATED: u8 = 2;
+pub const LOGO: u16 = 125;
+
+pub const MUTE: u16 = 113;
+pub const VOLUME_DOWN: u16 = 114;
+pub const VOLUME_UP: u16 = 115;
+pub const POWER: u16 = 116;
+pub const BRIGHTNESS_DOWN: u16 = 224;
+pub const BRIGHTNESS_UP: u16 = 225;
 
 pub const BUTTON_LEFT: u8 = 1;
 pub const BUTTON_RIGHT: u8 = 2;

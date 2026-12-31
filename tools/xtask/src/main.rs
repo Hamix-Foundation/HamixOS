@@ -1,4 +1,5 @@
 mod abi;
+mod battery;
 mod board;
 mod builder;
 mod changed;
@@ -240,6 +241,36 @@ impl DiskBus {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum SoundCard {
+    Virtio,
+    Hda,
+}
+
+impl SoundCard {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "virtio" => Self::Virtio,
+            "hda" => Self::Hda,
+            _ => return None,
+        })
+    }
+
+    fn devices(self) -> &'static [&'static str] {
+        match self {
+            Self::Virtio => &["virtio-sound-pci,audiodev=snd0"],
+            Self::Hda => &["ich9-intel-hda,id=hda", "hda-duplex,bus=hda.0,audiodev=snd0"],
+        }
+    }
+
+    fn greeting(self) -> &'static str {
+        match self {
+            Self::Virtio => "hxaudio: virtio-sound at ",
+            Self::Hda => "hxaudio: Intel HD Audio at ",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum UsbBus {
     Xhci,
     Ehci,
@@ -439,6 +470,7 @@ struct Options {
     menu_timeout: u32,
     iommu: Iommu,
     disk: DiskBus,
+    sound: SoundCard,
     net: NetCard,
     usb: UsbBus,
     ps2_only: bool,
@@ -1232,6 +1264,10 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     }
     cmd.args(&opts.extra);
     if opts.system {
+        if opts.parts.contains(&system::Part::Power) {
+            cmd.arg("-acpitable")
+                .arg(format!("sig=SSDT,rev=2,data={}", battery::table()?.display()));
+        }
         if !opts.serial_only {
             cmd.args(["-device", "virtio-gpu-pci,id=vgpu"]);
         }
@@ -1255,7 +1291,10 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
             true => host_audio(),
             false => format!("wav,id=snd0,path={}", system::recorded_audio(opts.arch).display()),
         };
-        cmd.args(["-audiodev", &audio, "-device", "virtio-sound-pci,audiodev=snd0"]);
+        cmd.args(["-audiodev", &audio]);
+        for device in opts.sound.devices() {
+            cmd.args(["-device", device]);
+        }
     }
     Ok(cmd)
 }
@@ -1488,7 +1527,7 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 24] = [
+const HOST_LINTED: [&str; 26] = [
     "xtask",
     "microhx-model",
     "hxcrypt",
@@ -1501,6 +1540,8 @@ const HOST_LINTED: [&str; 24] = [
     "hxmem",
     "hxfs-volume",
     "hxinit-services",
+    "hxaml",
+    "hxhda",
     "hxhid",
     "hxnic",
     "hxwlan",
@@ -1515,7 +1556,7 @@ const HOST_LINTED: [&str; 24] = [
     "hximage",
 ];
 
-const HOST_TESTED: [&str; 23] = [
+const HOST_TESTED: [&str; 25] = [
     "xtask",
     "hxheap",
     "hxmem",
@@ -1527,6 +1568,8 @@ const HOST_TESTED: [&str; 23] = [
     "hxslots",
     "hxmath",
     "hxzone",
+    "hxaml",
+    "hxhda",
     "hxhid",
     "hxnic",
     "hxwlan",
@@ -1761,8 +1804,9 @@ fn usage() -> ExitCode {
          --net <virtio|e1000|e1000e|igb|radio>   system: the network card (default virtio); radio tests Wi-Fi against a model\n  \
          --usb <xhci|ehci|ohci>            system: the USB host controller (default xhci)\n  \
          --disk <virtio|nvme|sata>         system: how the hxfs volume is attached (default virtio)\n  \
+         --sound <virtio|hda>              system: the sound card (default virtio)\n  \
          --desktop                         system: only the Nook desktop\n  \
-         --part <settings|desktops|tray|notepad|files|browser|terminal>\n                                           system: start Nook and check this part alone (may be repeated)\n  \
+         --part <settings|desktops|tray|notepad|files|browser|terminal|sound|power>\n                                           system: start Nook and check this part alone (may be repeated)\n  \
          --ps2                             system: x86_64 with only the PS/2 keyboard and mouse, input steps alone\n  \
          --kvm                             x86_64: run under KVM with the host CPU (needed for VMX guests)\n  \
          --cpu <max|cortex-a53>            aarch64: cortex-a53 also means GICv2, like small boards\n  \
@@ -1809,6 +1853,7 @@ fn main() -> ExitCode {
         menu_timeout: 3,
         iommu: Iommu::Auto,
         disk: DiskBus::Virtio,
+        sound: SoundCard::Virtio,
         net: NetCard::Virtio,
         usb: UsbBus::Xhci,
         ps2_only: false,
@@ -1882,6 +1927,10 @@ fn main() -> ExitCode {
             },
             "--net" => match args.next().as_deref().and_then(NetCard::parse) {
                 Some(net) => opts.net = net,
+                None => return usage(),
+            },
+            "--sound" => match args.next().as_deref().and_then(SoundCard::parse) {
+                Some(card) => opts.sound = card,
                 None => return usage(),
             },
             "--usb" => match args.next().as_deref().and_then(UsbBus::parse) {

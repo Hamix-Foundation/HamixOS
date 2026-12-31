@@ -134,6 +134,31 @@ button.primary:disabled {
 }
 button.danger { color: var(--danger); }
 
+dropdown {
+  border-radius: var(--radius);
+  min-height: 30px;
+  min-width: 120px;
+  padding: 3px 8px 3px 13px;
+  gap: 8px;
+  border: 1px solid var(--edge);
+  background: var(--button-bg);
+  box-shadow: inset 0 1px var(--rim), 0 1px 1px var(--lift);
+  icon-size: 12px;
+  transition: all var(--smooth);
+}
+dropdown:hover { border-color: var(--edge-hover); background: var(--button-hover-bg); }
+dropdown:active, dropdown:checked { background: var(--button-pressed-bg); box-shadow: inset 0 1px 3px var(--sunk); }
+dropdown:focus-visible { border-color: var(--accent); outline: 2px solid var(--focus); outline-offset: 0; }
+dropdown:disabled, dropdown:disabled label { color: var(--disabled-text); }
+spinbox { gap: 4px; }
+spinbox button.spin { min-width: 30px; padding: 0; }
+spinbox label.spin-value { min-width: 40px; text-align: center; }
+spinbox:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+table-header { padding: 2px 8px; gap: 8px; color: var(--muted); }
+table item { gap: 8px; }
+item.dragging, button.dragging { background: var(--row-hover); }
+item.drop-target, button.drop-target { background: var(--row-hover); border: 1px solid var(--accent); }
+
 button.close, button.minimize, button.maximize, button.tool, button.main-menu {
   border-radius: var(--radius);
   min-width: 26px;
@@ -362,6 +387,25 @@ label.search {
 menu list { border: none; background: transparent; box-shadow: none; }
 menu item { border-radius: var(--radius-item); border-bottom: none; }
 menu label.empty { padding: 8px 10px; color: var(--muted); }
+menu box.menu-body { gap: 6px; }
+menu box.categories { width: 160px; padding: 2px; gap: 1px; border-right: 1px solid var(--edge-soft); }
+menu item.category { min-height: 30px; padding: 2px 8px; gap: 8px; icon-size: 16px; }
+menu item.category:checked, menu item.category:checked label {
+  color: var(--selected-text);
+}
+menu item.category:checked { background: var(--selected-bg); }
+menu button.launcher { min-height: 42px; padding: 3px 10px; gap: 10px; }
+menu button.launcher image { icon-size: 28px; width: 28px; }
+menu button.launcher box.words { gap: 1px; padding: 4px 0; }
+menu button.launcher:hover label.hint, menu button.launcher:focus-visible label.hint { color: var(--selected-text); }
+menu list.tiles { padding: 4px; gap: 4px; }
+menu button.tile { min-height: 92px; padding: 12px 4px 6px; gap: 8px; text-align: center; }
+menu button.tile image { icon-size: 40px; min-height: 40px; }
+menu button.tile label { text-align: center; font-size: 12px; }
+menu box.menu-footer { gap: 4px; padding: 3px 3px 2px; }
+menu box.menu-footer label.person { padding: 0 8px; }
+menu button.session { min-height: 30px; padding: 1px 10px; icon-size: 16px; text-align: center; }
+menu button.session.primary { color: var(--accent-text); background: var(--primary-bg); border-color: var(--accent-edge); }
 
 menu.popover { padding: 12px 14px; gap: 8px; }
 menu.popover label.section-title { margin: 0; }
@@ -648,7 +692,8 @@ switch knob {
 switch:hover knob { background: var(--button-hover-bg); }
 
 scale { height: 18px; padding: 0; }
-scale.wide { width: 220px; }
+scale.wide, progressbar.wide { width: 220px; }
+progressbar.wide { margin: 10px 0; }
 box.list-row label.percent { width: 44px; text-align: right; }
 scale fill {
   margin: 5px 0;

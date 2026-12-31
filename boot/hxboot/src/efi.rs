@@ -80,6 +80,25 @@ pub const CONSOLE_OUT_DEVICE: Guid = Guid {
     c: 0x11d4,
     d: [0x9a, 0x46, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
 };
+pub const EDID_ACTIVE: Guid = Guid {
+    a: 0xbd8c_1056,
+    b: 0x9f36,
+    c: 0x44ec,
+    d: [0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86],
+};
+pub const EDID_DISCOVERED: Guid = Guid {
+    a: 0x1c0c_34f6,
+    b: 0xd380,
+    c: 0x41fa,
+    d: [0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa],
+};
+
+#[repr(C)]
+pub struct Edid {
+    pub size: u32,
+    pub bytes: *const u8,
+}
+
 pub const GRAPHICS_OUTPUT: Guid = Guid {
     a: 0x9042_a9de,
     b: 0x23dc,
@@ -295,7 +314,8 @@ pub struct ConsoleControl {
 
 #[repr(C)]
 pub struct GraphicsOutput {
-    pub query_mode: usize,
+    pub query_mode:
+        unsafe extern "efiapi" fn(*mut GraphicsOutput, u32, *mut usize, *mut *const GraphicsModeInfo) -> Status,
     pub set_mode: unsafe extern "efiapi" fn(*mut GraphicsOutput, u32) -> Status,
     pub blt: usize,
     pub mode: *const GraphicsMode,

@@ -124,7 +124,6 @@ pub mod ioport {
         reserve(0x61, 0x61);
         reserve(0xf4, 0xf7);
         reserve(0x3f8, 0x3ff);
-        reserve(0x604, 0x604);
     }
 
     pub fn read(port: u16, size: usize) -> u32 {

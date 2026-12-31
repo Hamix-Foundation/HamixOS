@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod alps;
 mod descriptor;
 mod keys;
 mod report;

@@ -12,6 +12,11 @@ const MOTION_KEY: &str = "motion";
 const SWITCHER_KEY: &str = "window-switcher";
 const SNAP_KEY: &str = "snap-windows";
 const LIFT_KEY: &str = "lift-windows";
+const LAUNCHER_KEY: &str = "launcher";
+const LAUNCHER_WIDTH_KEY: &str = "launcher-width";
+const LAUNCHER_HEIGHT_KEY: &str = "launcher-height";
+const GRID: &str = "grid";
+const CATEGORIES: &str = "categories";
 const EVERYWHERE: &str = "all";
 const HERE: &str = "current";
 const DESKTOPS_KEY: &str = "desktops";
@@ -98,6 +103,55 @@ pub fn snaps_windows() -> bool {
 
 pub fn save_snapping(is_on: bool) -> Result<(), FileError> {
     save_setting(SNAP_KEY, if is_on { YES } else { NO })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherStyle {
+    Categories,
+    Grid,
+}
+
+pub fn chosen_launcher() -> LauncherStyle {
+    match config_value(LAUNCHER_KEY).as_deref() {
+        Some(GRID) => LauncherStyle::Grid,
+        _ => LauncherStyle::Categories,
+    }
+}
+
+pub const LAUNCHER_WIDTHS: RangeInclusive<u32> = 420..=900;
+pub const LAUNCHER_HEIGHTS: RangeInclusive<u32> = 300..=740;
+
+pub fn chosen_launcher_size(style: LauncherStyle) -> (u32, u32) {
+    let (width, height) = match style {
+        LauncherStyle::Categories => (500, 420),
+        LauncherStyle::Grid => (500, 360),
+    };
+    let saved = |key: &str| config_value(key).and_then(|value| value.parse::<u32>().ok());
+    (
+        saved(LAUNCHER_WIDTH_KEY)
+            .unwrap_or(width)
+            .clamp(*LAUNCHER_WIDTHS.start(), *LAUNCHER_WIDTHS.end()),
+        saved(LAUNCHER_HEIGHT_KEY)
+            .unwrap_or(height)
+            .clamp(*LAUNCHER_HEIGHTS.start(), *LAUNCHER_HEIGHTS.end()),
+    )
+}
+
+pub fn save_launcher_size((width, height): (u32, u32)) -> Result<(), FileError> {
+    let width = width.clamp(*LAUNCHER_WIDTHS.start(), *LAUNCHER_WIDTHS.end());
+    let height = height.clamp(*LAUNCHER_HEIGHTS.start(), *LAUNCHER_HEIGHTS.end());
+    save_settings(&[
+        (LAUNCHER_WIDTH_KEY, alloc::format!("{width}")),
+        (LAUNCHER_HEIGHT_KEY, alloc::format!("{height}")),
+    ])
+}
+
+pub fn save_launcher(style: LauncherStyle) -> Result<(), FileError> {
+    let value = match style {
+        LauncherStyle::Categories => CATEGORIES,
+        LauncherStyle::Grid => GRID,
+    };
+    save_setting(LAUNCHER_KEY, value)
 }
 
 pub fn save_lifting(is_on: bool) -> Result<(), FileError> {

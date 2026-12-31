@@ -129,3 +129,46 @@ fn the_xkb_keymap_has_a_group_for_each_layout() {
     assert_eq!(text.matches("symbols[Group3]").count(), KEYS);
     assert!(text.contains("\tkey <RTRN>"));
 }
+
+#[test]
+fn the_compose_key_joins_two_characters() {
+    let mut keys = Keymap::default();
+    assert_eq!(typed(&mut keys, &[], COMPOSE), Key::None);
+    assert_eq!(typed(&mut keys, &[], C), Key::None);
+    assert_eq!(typed(&mut keys, &[], C), Key::None);
+    assert_eq!(typed(&mut keys, &[], C), Key::Char('c'));
+    typed(&mut keys, &[], COMPOSE);
+    typed(&mut keys, &[], EQUALS);
+    assert_eq!(typed(&mut keys, &[], E), Key::Char('€'));
+    typed(&mut keys, &[], COMPOSE);
+    typed(&mut keys, &[LEFT_SHIFT], 40);
+    assert_eq!(typed(&mut keys, &[], E), Key::Char('ë'));
+    typed(&mut keys, &[], COMPOSE);
+    assert_eq!(typed(&mut keys, &[], 1), Key::Escape);
+    assert_eq!(typed(&mut keys, &[], A), Key::Char('a'));
+}
+
+#[test]
+fn logo_alone_is_a_tap() {
+    const LOGO: u16 = 125;
+    const SPACE: u16 = 57;
+    const SHIFT: u16 = 42;
+    let mut tap = crate::LogoTap::default();
+    let mut run = |keys: &[(u16, u8)]| {
+        keys.iter()
+            .fold(false, |any, &(code, action)| tap.key(code, action) | any)
+    };
+    assert!(run(&[(LOGO, 1), (LOGO, 2), (LOGO, 0)]));
+    assert!(!run(&[(LOGO, 1), (SPACE, 1), (SPACE, 0), (LOGO, 0)]));
+    assert!(!run(&[(SHIFT, 1), (LOGO, 1), (LOGO, 0), (SHIFT, 0)]));
+    assert!(!run(&[(LOGO, 1), (SHIFT, 1), (SHIFT, 0), (LOGO, 0)]));
+    assert!(run(&[(LOGO, 1), (LOGO, 0)]));
+}
+
+#[test]
+fn a_click_spoils_the_tap() {
+    let mut tap = crate::LogoTap::default();
+    tap.key(125, 1);
+    tap.spoil();
+    assert!(!tap.key(125, 0));
+}

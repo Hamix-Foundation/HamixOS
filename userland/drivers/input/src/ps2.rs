@@ -2,13 +2,14 @@ use alloc::vec::Vec;
 
 use hxdriver::DeviceError;
 use hxdriver::wake::{Interrupt, ticks_after_ns};
-use hxhid::{Touchpad, synaptics};
+use hxhid::{Contacts, Touchpad, alps, synaptics};
 use hxproto::Cap;
 use hxproto::device::{Client, PS2_COMMAND, PS2_DATA};
 use hxproto::input::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, PRESSED, PointerEvent, RELEASED,
 };
 use hxrt::ipc::Notification;
+use hxrt::println;
 use hxrt::sync::Mutex;
 use hxrt::sys;
 use hxrt::sys::abi::CPtr;
@@ -38,6 +39,11 @@ const POINTER_OFF: u8 = 1 << 5;
 const TRANSLATES: u8 = 1 << 6;
 
 const PLAIN_SCALE: u8 = 0xe6;
+const DOUBLE_SCALE: u8 = 0xe7;
+const STREAM: u8 = 0xea;
+const UNWRAP: u8 = 0xec;
+const REMOTE: u8 = 0xf0;
+const RESET: u8 = 0xff;
 const SET_RESOLUTION: u8 = 0xe8;
 const STATUS: u8 = 0xe9;
 const TOUCHPAD_MODE_RATE: u8 = 20;
@@ -56,6 +62,10 @@ const HAS_WHEEL: u8 = 3;
 const HAS_SIDE_BUTTONS: u8 = 4;
 
 const ANSWER_NS: u64 = 250_000_000;
+const RESET_NS: u64 = 2_000_000_000;
+const TRAILING_NS: u64 = 20_000_000;
+const PASSED: u8 = 0xaa;
+const NIBBLE_RATES: [u8; 7] = [10, 20, 40, 60, 80, 100, 200];
 const MOST_STALE_BYTES: usize = 256;
 const MOST_BYTES_AT_ONCE: usize = 1024;
 
@@ -221,23 +231,46 @@ impl Packets {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Maker {
+    Synaptics,
+    Alps(alps::Kind),
+}
+
 struct Pad {
+    maker: Maker,
     bytes: [u8; synaptics::PACKET_BYTES],
     filled: usize,
     touchpad: Touchpad,
+    stick_buttons: u8,
+    pad_buttons: u8,
 }
 
 impl Pad {
-    fn new() -> Self {
+    fn new(maker: Maker) -> Self {
+        let range = match maker {
+            Maker::Synaptics => synaptics::X_RANGE,
+            Maker::Alps(_) => alps::X_RANGE,
+        };
         Self {
+            maker,
             bytes: [0; synaptics::PACKET_BYTES],
             filled: 0,
-            touchpad: Touchpad::new(synaptics::X_RANGE),
+            touchpad: Touchpad::new(range),
+            stick_buttons: 0,
+            pad_buttons: 0,
+        }
+    }
+
+    fn is_aligned(&self, byte: u8) -> bool {
+        match self.maker {
+            Maker::Synaptics => synaptics::is_aligned(self.filled, byte),
+            Maker::Alps(_) => alps::is_aligned(self.filled, byte),
         }
     }
 
     fn take(&mut self, byte: u8) -> Vec<PointerEvent> {
-        if !synaptics::is_aligned(self.filled, byte) {
+        if !self.is_aligned(byte) {
             self.filled = 0;
             return Vec::new();
         }
@@ -247,10 +280,42 @@ impl Pad {
             return Vec::new();
         }
         self.filled = 0;
+        let packet = match self.maker {
+            Maker::Synaptics => synaptics::decode(&self.bytes).map(alps::Packet::Touch),
+            Maker::Alps(kind) => alps::decode(&self.bytes, kind),
+        };
+        match packet {
+            Some(alps::Packet::Touch(contacts)) => self.touch(&contacts),
+            Some(alps::Packet::Stick(stick)) => self.nudge(stick).into_iter().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn touch(&mut self, contacts: &Contacts) -> Vec<PointerEvent> {
         let now = hxrt::time::monotonic_ns() / NS_PER_MS;
-        let contacts = synaptics::decode(&self.bytes);
-        let gestures = contacts.map(|contacts| self.touchpad.update(&contacts, now));
-        gestures.unwrap_or_default().iter().map(PointerEvent::from).collect()
+        let gestures = self.touchpad.update(contacts, now);
+        if let Some(last) = gestures.last() {
+            self.pad_buttons = last.buttons;
+        }
+        let with_stick = |gesture| {
+            let event = PointerEvent::from(gesture);
+            PointerEvent {
+                buttons: event.buttons | self.stick_buttons,
+                ..event
+            }
+        };
+        gestures.iter().map(with_stick).collect()
+    }
+
+    fn nudge(&mut self, stick: alps::Stick) -> Option<PointerEvent> {
+        let has_news = (stick.x, stick.y) != (0, 0) || stick.buttons != self.stick_buttons;
+        self.stick_buttons = stick.buttons;
+        has_news.then(|| PointerEvent {
+            x: stick.x,
+            y: stick.y,
+            buttons: stick.buttons | self.pad_buttons,
+            ..PointerEvent::default()
+        })
     }
 }
 
@@ -268,7 +333,7 @@ impl Pointing {
                 model,
                 buttons: 0,
             }),
-            Model::Touchpad => Self::Touchpad(Pad::new()),
+            Model::Touchpad(maker) => Self::Touchpad(Pad::new(maker)),
         }
     }
 
@@ -283,7 +348,7 @@ impl Pointing {
 #[derive(Clone, Copy)]
 enum Model {
     Mouse(u8),
-    Touchpad,
+    Touchpad(Maker),
 }
 
 struct Ports {
@@ -312,7 +377,11 @@ impl Ports {
     }
 
     fn await_status(&self, bit: u8, wanted: bool) -> Result<(), DeviceError> {
-        let deadline = ticks_after_ns(ANSWER_NS);
+        self.await_status_for(bit, wanted, ANSWER_NS)
+    }
+
+    fn await_status_for(&self, bit: u8, wanted: bool, patience_ns: u64) -> Result<(), DeviceError> {
+        let deadline = ticks_after_ns(patience_ns);
         while (self.status()? & bit != 0) != wanted {
             if sys::counter() >= deadline {
                 return Err(DeviceError::Unresponsive);
@@ -333,7 +402,11 @@ impl Ports {
     }
 
     fn receive(&self) -> Result<u8, DeviceError> {
-        self.await_status(HAS_OUTPUT, true)?;
+        self.receive_within(ANSWER_NS)
+    }
+
+    fn receive_within(&self, patience_ns: u64) -> Result<u8, DeviceError> {
+        self.await_status_for(HAS_OUTPUT, true, patience_ns)?;
         self.data()
     }
 
@@ -397,27 +470,117 @@ impl Ports {
         })
     }
 
-    fn is_touchpad(&self) -> Result<bool, DeviceError> {
-        self.send_mode(0)?;
+    fn status_report(&self) -> Result<[u8; 3], DeviceError> {
         self.ask(Unit::Pointer, STATUS)?;
-        let answer = [self.receive()?, self.receive()?, self.receive()?];
-        Ok(answer[1] == synaptics::IDENTITY)
+        Ok([self.receive()?, self.receive()?, self.receive()?])
     }
 
-    fn start_touchpad(&self) -> Result<Model, DeviceError> {
+    fn reset_pointer(&self) -> Result<(), DeviceError> {
+        self.ask(Unit::Pointer, RESET)?;
+        match self.receive_within(RESET_NS)? {
+            PASSED => {
+                self.receive()?;
+                Ok(())
+            }
+            _ => Err(DeviceError::Malformed),
+        }
+    }
+
+    fn is_synaptics(&self) -> Result<bool, DeviceError> {
+        self.send_mode(0)?;
+        Ok(self.status_report()?[1] == synaptics::IDENTITY)
+    }
+
+    fn start_synaptics(&self) -> Result<Model, DeviceError> {
         self.send_mode(synaptics::ABSOLUTE_MODE)?;
         self.rate(TOUCHPAD_MODE_RATE)?;
         self.ask(Unit::Pointer, REPORT)?;
-        Ok(Model::Touchpad)
+        Ok(Model::Touchpad(Maker::Synaptics))
     }
 
-    fn start_pointer(&self) -> Result<Model, DeviceError> {
-        self.command(ENABLE_POINTER)?;
-        self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
-        if self.is_touchpad().unwrap_or(false) {
-            return self.start_touchpad();
+    fn thrice(&self, command: u8) -> Result<[u8; 3], DeviceError> {
+        self.ask(Unit::Pointer, SET_RESOLUTION)?;
+        self.ask(Unit::Pointer, 0)?;
+        (0..3).try_for_each(|_| self.ask(Unit::Pointer, command))?;
+        self.status_report()
+    }
+
+    fn alps_kind(&self) -> Result<Option<alps::Kind>, DeviceError> {
+        let kind = alps::identify(self.thrice(UNWRAP)?);
+        self.ask(Unit::Pointer, STREAM)?;
+        Ok(kind)
+    }
+
+    fn alps_nibble(&self, nibble: u8) -> Result<(), DeviceError> {
+        match nibble & 0xf {
+            0x0 => self.ask(Unit::Pointer, REMOTE),
+            0x1 => self.ask(Unit::Pointer, RESTORE_DEFAULTS),
+            0x2 => self.ask(Unit::Pointer, DOUBLE_SCALE),
+            rate @ 0x3..=0x9 => self.rate(NIBBLE_RATES[usize::from(rate) - 3]),
+            0xa => {
+                self.ask(Unit::Pointer, IDENTIFY)?;
+                self.receive()?;
+                while self.receive_within(TRAILING_NS).is_ok() {}
+                Ok(())
+            }
+            resolution @ 0xb..=0xe => {
+                self.ask(Unit::Pointer, SET_RESOLUTION)?;
+                self.ask(Unit::Pointer, resolution - 0xb)
+            }
+            _ => self.ask(Unit::Pointer, PLAIN_SCALE),
         }
-        self.discard_stale()?;
+    }
+
+    fn alps_byte(&self, value: u8) -> Result<(), DeviceError> {
+        self.alps_nibble(value >> 4)?;
+        self.alps_nibble(value)
+    }
+
+    fn alps_select(&self, register: u16) -> Result<(), DeviceError> {
+        self.ask(Unit::Pointer, UNWRAP)?;
+        register
+            .to_be_bytes()
+            .into_iter()
+            .try_for_each(|byte| self.alps_byte(byte))
+    }
+
+    fn alps_read(&self, register: u16) -> Result<u8, DeviceError> {
+        self.alps_select(register)?;
+        let [high, low, value] = self.status_report()?;
+        match [high, low] == register.to_be_bytes() {
+            true => Ok(value),
+            false => Err(DeviceError::Malformed),
+        }
+    }
+
+    fn set_alps_registers(&self) -> Result<(), DeviceError> {
+        self.alps_read(alps::WAKING_REGISTER)?;
+        self.alps_select(alps::REPORT_RATE_REGISTER)?;
+        self.alps_byte(alps::REPORT_RATE)?;
+        let mode = self.alps_read(alps::MODE_REGISTER)?;
+        self.alps_byte(mode | alps::ABSOLUTE_MODE)
+    }
+
+    fn start_alps(&self, kind: alps::Kind) -> Result<Model, DeviceError> {
+        self.thrice(UNWRAP)?;
+        let set = self.set_alps_registers();
+        self.ask(Unit::Pointer, STREAM)?;
+        set?;
+        self.ask(Unit::Pointer, REPORT)?;
+        Ok(Model::Touchpad(Maker::Alps(kind)))
+    }
+
+    fn start_touchpad(&self) -> Result<Option<Model>, DeviceError> {
+        if self.is_synaptics()? {
+            return self.start_synaptics().map(Some);
+        }
+        match self.alps_kind()? {
+            Some(kind) => self.start_alps(kind).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn start_mouse(&self) -> Result<Model, DeviceError> {
         self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
         let model = match self.model_after(WHEEL_KNOCK)? {
             HAS_WHEEL => self.model_after(BUTTON_KNOCK)?,
@@ -426,6 +589,25 @@ impl Ports {
         self.rate(REPORTS_PER_SECOND)?;
         self.ask(Unit::Pointer, REPORT)?;
         Ok(Model::Mouse(model))
+    }
+
+    fn start_pointer(&self) -> Result<Model, DeviceError> {
+        self.command(ENABLE_POINTER)?;
+        if let Err(e) = self.reset_pointer() {
+            println!("hxinput: the pointer does not answer a reset: {e:?}");
+            self.discard_stale()?;
+        }
+        self.ask(Unit::Pointer, RESTORE_DEFAULTS)?;
+        match self.start_touchpad() {
+            Ok(Some(model)) => return Ok(model),
+            Ok(None) => {}
+            Err(e) => {
+                println!("hxinput: the touchpad works as a mouse: {e:?}");
+                self.reset_pointer()?;
+            }
+        }
+        self.discard_stale()?;
+        self.start_mouse()
     }
 }
 
@@ -464,7 +646,10 @@ impl Controller {
         let has_keyboard = ports.start_keyboard().is_ok();
         ports.command(DISABLE_KEYBOARD)?;
         ports.discard_stale()?;
-        let model = ports.start_pointer().ok();
+        let model = ports
+            .start_pointer()
+            .inspect_err(|e| println!("hxinput: no PS/2 pointer: {e:?}"))
+            .ok();
         ports.command(DISABLE_POINTER)?;
         ports.discard_stale()?;
         let line = |unit: Unit| -> Result<Line, DeviceError> {

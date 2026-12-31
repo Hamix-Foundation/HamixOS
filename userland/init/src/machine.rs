@@ -3,8 +3,6 @@ use hxproto::{power, vfs};
 use hxrt::ipc::Endpoint;
 use hxrt::println;
 
-const POWER: &str = "/svc/power";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goal {
     PowerOff,
@@ -42,13 +40,12 @@ pub fn sync(root: Option<&vfs::Client>) {
 }
 
 pub fn finish(goal: Goal) -> Option<power::Error> {
-    let service = hxrt::lookup(POWER).and_then(|ep| power::Client::connect(Endpoint(ep)).ok());
-    let Some(service) = service else {
-        return Some(power::Error::Unsupported);
+    let services = [power::SOFT_OFF, power::SERVICE].into_iter();
+    let mut services = services.filter_map(|name| power::Client::connect(Endpoint(hxrt::lookup(name)?)).ok());
+    let is_refused = |service: power::Client| match goal {
+        Goal::PowerOff => service.power_off().is_err(),
+        Goal::Reboot => service.reset().is_err(),
+        Goal::Halt => false,
     };
-    match goal {
-        Goal::PowerOff => service.power_off().err(),
-        Goal::Reboot => service.reset().err(),
-        Goal::Halt => None,
-    }
+    services.all(is_refused).then_some(power::Error::Unsupported)
 }

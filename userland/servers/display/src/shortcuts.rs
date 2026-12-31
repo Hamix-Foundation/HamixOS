@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
-use hxproto::input::RELEASED;
+use hxkeymap::LogoTap;
+use hxproto::input::{BRIGHTNESS_DOWN, BRIGHTNESS_UP, MUTE, POWER, RELEASED, VOLUME_DOWN, VOLUME_UP};
 use hxproto::window::MAX_DESKTOPS;
 
 const ESCAPE: u16 = 1;
@@ -18,6 +19,11 @@ const RIGHT: u16 = 106;
 const DOWN: u16 = 108;
 const LEFT_LOGO: u16 = 125;
 const RIGHT_LOGO: u16 = 126;
+const SPECIAL: [u16; 6] = [MUTE, VOLUME_DOWN, VOLUME_UP, POWER, BRIGHTNESS_DOWN, BRIGHTNESS_UP];
+
+pub fn is_special(code: u16) -> bool {
+    SPECIAL.contains(&code)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
@@ -28,6 +34,7 @@ pub enum Wish {
     Accept,
     Cancel,
     LetGo,
+    Menu,
     Switch { is_forward: bool },
     TakeWindow,
     KeepWindow,
@@ -63,6 +70,7 @@ pub struct Shortcuts {
     has_shift: bool,
     has_alt: bool,
     swallowed: Vec<u16>,
+    tap: LogoTap,
 }
 
 impl Shortcuts {
@@ -103,8 +111,13 @@ impl Shortcuts {
         })
     }
 
+    pub fn spoil_tap(&mut self) {
+        self.tap.spoil();
+    }
+
     pub fn key(&mut self, code: u16, action: u8, mode: Mode) -> Answer {
         let is_down = action != RELEASED;
+        let is_tap = self.tap.key(code, action);
         match code {
             LEFT_SHIFT | RIGHT_SHIFT => {
                 self.has_shift = is_down;
@@ -114,7 +127,10 @@ impl Shortcuts {
                 self.has_logo = is_down;
                 return Answer {
                     is_swallowed: false,
-                    wish: (!is_down).then_some(Wish::LetGo),
+                    wish: (!is_down).then_some(match is_tap && mode == Mode::Plain {
+                        true => Wish::Menu,
+                        false => Wish::LetGo,
+                    }),
                 };
             }
             LEFT_ALT => {

@@ -5,7 +5,8 @@ use crate::fonts::Text;
 use crate::icons::{self, Icon};
 use crate::style::{Shadow, Style, TextAlign};
 use crate::svg::Paint;
-use crate::ui::{ICON_GAP, NodeId, Role, Ui, frame_edges, shrink};
+use crate::ui::{Direction, ICON_GAP, NodeId, Role, Ui, frame_edges, shrink};
+use alloc::borrow::Cow;
 use alloc::string::String;
 
 const MASK: char = '•';
@@ -324,6 +325,9 @@ impl Ui {
         for line in &lines {
             let x = match align {
                 TextAlign::End => content.x + content.width.saturating_sub(text.width_of(line)) as i32,
+                TextAlign::Center if icon_width == 0 => {
+                    content.x + (content.width.saturating_sub(text.width_of(line)) / 2) as i32
+                }
                 _ => left + icon_width as i32,
             };
             if let Some(shadow) = style.text_shadow {
@@ -341,9 +345,13 @@ impl Ui {
         let node = &self.nodes[id];
         let style = &self.styles[id];
         let text = Text::of(&self.fonts, style, &node.spec.text);
-        let shown: alloc::string::String = match node.spec.masked {
-            true => node.spec.text.chars().map(|_| MASK).collect(),
-            false => node.spec.text.clone(),
+        let shown: Cow<str> = match node.spec.masked {
+            true => node.spec.text.chars().map(|_| MASK).collect::<String>().into(),
+            false => node.spec.text.as_str().into(),
+        };
+        let shown_at = |index: usize| match node.spec.masked {
+            true => node.spec.text[..index].chars().count() * MASK.len_utf8(),
+            false => index,
         };
         let step = text.line_step().max(1);
         let clip = target.set_clip(content.intersect(&target.clip()));
@@ -354,8 +362,8 @@ impl Ui {
                 crate::style::Fill::Solid(c) => c,
                 _ => style.color.fade(SELECTION_ALPHA),
             };
-            let (first_row, first_column) = row_column(&shown, start);
-            let (last_row, last_column) = row_column(&shown, end);
+            let (first_row, first_column) = row_column(&shown, shown_at(start));
+            let (last_row, last_column) = row_column(&shown, shown_at(end));
             for (row, line) in shown.split('\n').enumerate().skip(first).take(visible) {
                 if row < first_row || row > last_row {
                     continue;
@@ -389,7 +397,7 @@ impl Ui {
             text.draw(target, content.x, y, line, style.color);
         }
         if self.focus == Some(id) && !style.hidden {
-            let (row, column) = row_column(&shown, node.caret.index);
+            let (row, column) = row_column(&shown, shown_at(node.caret.index));
             let line = shown.split('\n').nth(row).unwrap_or("");
             let x = content.x + text.offset_of(line, column) as i32;
             let y = content.y + (row as u32 * step) as i32 - node.offset();
@@ -403,13 +411,15 @@ impl Ui {
         let Some(slider) = &self.sliders[id] else {
             return;
         };
-        if node.extent <= inner.height || inner.height == 0 {
+        let sideways = node.spec.role == Role::Scroll && node.spec.direction == Direction::Row;
+        let view = if sideways { inner.width } else { inner.height };
+        if node.extent <= view || view == 0 {
             return;
         }
-        let track = inner.height.saturating_sub(2 * SCROLLBAR_MARGIN);
-        let thumb = (u64::from(track) * u64::from(inner.height) / u64::from(node.extent)) as u32;
+        let track = view.saturating_sub(2 * SCROLLBAR_MARGIN);
+        let thumb = (u64::from(track) * u64::from(view) / u64::from(node.extent)) as u32;
         let thumb = thumb.max(MIN_THUMB).min(track);
-        let range = node.extent - inner.height;
+        let range = node.extent - view;
         let offset = (u64::from(track - thumb) * u64::from(node.scroll.min(range)) / u64::from(range.max(1))) as i32;
         let squeezed = node.stretch.unsigned_abs().min(thumb.saturating_sub(SCROLLBAR_WIDTH));
         let offset = if node.stretch > 0 {
@@ -418,8 +428,22 @@ impl Ui {
             offset
         };
         let thumb = thumb - squeezed;
-        let x = inner.x + inner.width as i32 - (SCROLLBAR_WIDTH + SCROLLBAR_MARGIN) as i32;
-        let frame = Rect::new(x, inner.y + SCROLLBAR_MARGIN as i32 + offset, SCROLLBAR_WIDTH, thumb);
+        let across = (SCROLLBAR_WIDTH + SCROLLBAR_MARGIN) as i32;
+        let along = SCROLLBAR_MARGIN as i32 + offset;
+        let frame = match sideways {
+            true => Rect::new(
+                inner.x + along,
+                inner.y + inner.height as i32 - across,
+                thumb,
+                SCROLLBAR_WIDTH,
+            ),
+            false => Rect::new(
+                inner.x + inner.width as i32 - across,
+                inner.y + along,
+                SCROLLBAR_WIDTH,
+                thumb,
+            ),
+        };
         paint_box(target, slider, frame);
     }
 

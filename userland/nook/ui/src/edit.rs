@@ -4,9 +4,17 @@ use hxdraw::Rect;
 use hxkeymap::Key;
 
 use crate::fonts::Text;
+use crate::history::{History, Kind, splice};
 use crate::ui::{NodeId, Response, Ui, frame_edges, shrink};
 
 const TAB_SPACES: &str = "    ";
+const DOUBLE_PRESS_NS: u64 = 400_000_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caret {
@@ -16,37 +24,74 @@ pub struct Caret {
     pub anchor: Option<usize>,
 }
 
-fn byte_of(text: &str, index: usize) -> usize {
-    text.char_indices().nth(index).map_or(text.len(), |(b, _)| b)
+fn floor(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn previous(text: &str, index: usize) -> usize {
+    text[..index].chars().next_back().map_or(0, |c| index - c.len_utf8())
+}
+
+fn next(text: &str, index: usize) -> usize {
+    text[index..]
+        .chars()
+        .next()
+        .map_or(text.len(), |c| index + c.len_utf8())
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn previous_word(text: &str, index: usize) -> usize {
+    let before = text[..index].trim_end_matches(|c: char| !is_word(c));
+    before.trim_end_matches(is_word).len()
+}
+
+fn next_word(text: &str, index: usize) -> usize {
+    let after = text[index..].trim_start_matches(|c: char| !is_word(c));
+    text.len() - after.trim_start_matches(is_word).len()
+}
+
+fn word_around(text: &str, index: usize) -> (usize, usize) {
+    let start = text[..index].trim_end_matches(is_word).len();
+    let end = text.len() - text[index..].trim_start_matches(is_word).len();
+    match start == end {
+        true => (index, next(text, index)),
+        false => (start, end),
+    }
 }
 
 pub fn row_column(text: &str, index: usize) -> (usize, usize) {
-    let before = &text[..byte_of(text, index)];
-    let row = before.matches('\n').count();
+    let before = &text[..floor(text, index)];
+    let row = before.bytes().filter(|&b| b == b'\n').count();
     let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
     (row, column)
 }
 
 fn index_of(text: &str, row: usize, column: usize) -> usize {
-    let mut index = 0;
+    let mut start = 0;
     for (r, line) in text.split('\n').enumerate() {
-        let length = line.chars().count();
         if r == row {
-            return index + column.min(length);
+            return start + line.char_indices().nth(column).map_or(line.len(), |(b, _)| b);
         }
-        index += length + 1;
+        start += line.len() + 1;
     }
-    text.chars().count()
+    text.len()
 }
 
 fn line_count(text: &str) -> usize {
-    text.matches('\n').count() + 1
+    text.bytes().filter(|&b| b == b'\n').count() + 1
 }
 
 impl Caret {
     pub fn clamped(self, text: &str) -> Self {
         Self {
-            index: self.index.min(text.chars().count()),
+            index: floor(text, self.index),
             goal: None,
             follow: true,
             anchor: None,
@@ -59,33 +104,9 @@ impl Caret {
     }
 }
 
-fn remove_range(text: &mut String, start: usize, end: usize) {
-    let (from, to) = (byte_of(text, start), byte_of(text, end));
-    text.replace_range(from..to, "");
-}
-
-fn take_selection(text: &mut String, caret: &mut Caret) -> bool {
-    let Some((start, end)) = caret.selection() else {
-        caret.anchor = None;
-        return false;
-    };
-    remove_range(text, start, end);
-    caret.index = start;
-    caret.anchor = None;
-    true
-}
-
 pub fn selected(text: &str, caret: &Caret) -> Option<String> {
     let (start, end) = caret.selection()?;
-    Some(String::from(&text[byte_of(text, start)..byte_of(text, end)]))
-}
-
-pub fn insert(text: &mut String, caret: &mut Caret, inserted: &str) {
-    take_selection(text, caret);
-    text.insert_str(byte_of(text, caret.index), inserted);
-    caret.index += inserted.chars().count();
-    caret.goal = None;
-    caret.follow = true;
+    Some(String::from(&text[start..end]))
 }
 
 const fn moves(key: Key) -> bool {
@@ -95,88 +116,99 @@ const fn moves(key: Key) -> bool {
     )
 }
 
-fn apply(text: &mut String, caret: &mut Caret, key: Key, page: usize, extend: bool) -> bool {
-    match (moves(key), extend) {
-        (true, true) => caret.anchor = caret.anchor.or(Some(caret.index)),
-        (true, false) => caret.anchor = None,
-        (false, _) => {}
+struct Edited<'a> {
+    text: &'a mut String,
+    caret: &'a mut Caret,
+    history: &'a mut History,
+}
+
+impl Edited<'_> {
+    fn replace(&mut self, start: usize, end: usize, inserted: &str, kind: Kind) -> bool {
+        splice(self.text, self.caret, self.history, start..end, inserted, kind)
     }
-    let removed = match key {
-        Key::Char(_) | Key::Enter | Key::Tab => {
-            take_selection(text, caret);
-            false
-        }
-        Key::Backspace | Key::Delete => take_selection(text, caret),
-        _ => false,
-    };
-    if removed {
-        caret.goal = None;
-        caret.follow = true;
-        return true;
+
+    fn type_in(&mut self, inserted: &str, kind: Kind) -> bool {
+        let (start, end) = self.caret.selection().unwrap_or((self.caret.index, self.caret.index));
+        self.replace(start, end, inserted, kind)
     }
-    let count = text.chars().count();
-    let (row, column) = row_column(text, caret.index);
-    let goal = caret.goal.unwrap_or(column);
-    let mut keep_goal = false;
-    let changed = match key {
-        Key::Char(c) => {
-            text.insert(byte_of(text, caret.index), c);
-            caret.index += 1;
-            true
+
+    fn erase(&mut self, to: usize) -> bool {
+        if let Some((start, end)) = self.caret.selection() {
+            return self.replace(start, end, "", Kind::Other);
         }
-        Key::Enter => {
-            text.insert(byte_of(text, caret.index), '\n');
-            caret.index += 1;
-            true
+        let from = self.caret.index;
+        let kind = if to < from { Kind::Backward } else { Kind::Forward };
+        self.replace(from.min(to), from.max(to), "", kind)
+    }
+
+    fn apply(&mut self, key: Key, page: usize, modifiers: Modifiers) -> bool {
+        match (moves(key), modifiers.shift) {
+            (true, true) => self.caret.anchor = self.caret.anchor.or(Some(self.caret.index)),
+            (true, false) => self.caret.anchor = None,
+            (false, _) => {}
         }
-        Key::Tab => {
-            text.insert_str(byte_of(text, caret.index), TAB_SPACES);
-            caret.index += TAB_SPACES.len();
-            true
+        if moves(key) {
+            self.history.seal();
         }
-        Key::Backspace if caret.index > 0 => {
-            caret.index -= 1;
-            text.remove(byte_of(text, caret.index));
-            true
-        }
-        Key::Delete if caret.index < count => {
-            text.remove(byte_of(text, caret.index));
-            true
-        }
-        Key::Left => {
-            caret.index = caret.index.saturating_sub(1);
-            false
-        }
-        Key::Right => {
-            caret.index = (caret.index + 1).min(count);
-            false
-        }
-        Key::Home => {
-            caret.index = index_of(text, row, 0);
-            false
-        }
-        Key::End => {
-            caret.index = index_of(text, row, usize::MAX);
-            false
-        }
-        Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
-            let target = match key {
-                Key::Up => row.checked_sub(1),
-                Key::Down => Some(row + 1).filter(|&r| r < line_count(text)),
-                Key::PageUp => Some(row.saturating_sub(page)),
-                _ => Some((row + page).min(line_count(text) - 1)),
-            };
-            if let Some(r) = target {
-                caret.index = index_of(text, r, goal);
+        let index = self.caret.index;
+        let (row, column) = row_column(self.text, index);
+        let goal = self.caret.goal.unwrap_or(column);
+        let mut keep_goal = false;
+        let changed = match key {
+            Key::Char(c) => self.type_in(c.encode_utf8(&mut [0; 4]), Kind::Typing),
+            Key::Enter => self.type_in("\n", Kind::Other),
+            Key::Tab => self.type_in(TAB_SPACES, Kind::Other),
+            Key::Backspace if modifiers.ctrl => self.erase(previous_word(self.text, index)),
+            Key::Backspace => self.erase(previous(self.text, index)),
+            Key::Delete if modifiers.ctrl => self.erase(next_word(self.text, index)),
+            Key::Delete => self.erase(next(self.text, index)),
+            Key::Left => {
+                self.caret.index = match modifiers.ctrl {
+                    true => previous_word(self.text, index),
+                    false => previous(self.text, index),
+                };
+                false
             }
-            keep_goal = true;
-            false
-        }
-        _ => false,
-    };
-    caret.goal = keep_goal.then_some(goal);
-    caret.follow = true;
-    changed
+            Key::Right => {
+                self.caret.index = match modifiers.ctrl {
+                    true => next_word(self.text, index),
+                    false => next(self.text, index),
+                };
+                false
+            }
+            Key::Home => {
+                self.caret.index = match modifiers.ctrl {
+                    true => 0,
+                    false => index_of(self.text, row, 0),
+                };
+                false
+            }
+            Key::End => {
+                self.caret.index = match modifiers.ctrl {
+                    true => self.text.len(),
+                    false => index_of(self.text, row, usize::MAX),
+                };
+                false
+            }
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+                let target = match key {
+                    Key::Up => row.checked_sub(1),
+                    Key::Down => Some(row + 1).filter(|&r| r < line_count(self.text)),
+                    Key::PageUp => Some(row.saturating_sub(page)),
+                    _ => Some((row + page).min(line_count(self.text) - 1)),
+                };
+                if let Some(r) = target {
+                    self.caret.index = index_of(self.text, r, goal);
+                }
+                keep_goal = true;
+                false
+            }
+            _ => false,
+        };
+        self.caret.goal = keep_goal.then_some(goal);
+        self.caret.follow = true;
+        changed
+    }
 }
 
 impl Ui {
@@ -187,39 +219,59 @@ impl Ui {
         Some((inner, text.line_step().max(1), text.line_height()))
     }
 
-    pub(crate) fn edit(&mut self, id: NodeId, key: Key, extend: bool) -> Option<Response> {
+    fn edited(&mut self, id: NodeId) -> Option<Edited<'_>> {
+        let node = self.nodes.get_mut(id)?;
+        Some(Edited {
+            text: &mut node.spec.text,
+            caret: &mut node.caret,
+            history: &mut node.history,
+        })
+    }
+
+    pub(crate) fn edit(&mut self, id: NodeId, key: Key, modifiers: Modifiers) -> Option<Response> {
         let page = self
             .editor_metrics(id)
             .map_or(1, |(inner, step, _)| (inner.height / step).max(1) as usize);
-        let node = &mut self.nodes[id];
-        let changed = apply(&mut node.spec.text, &mut node.caret, key, page, extend);
+        let changed = self.edited(id)?.apply(key, page, modifiers);
         self.touch(id);
         changed.then_some(Response::Changed(id))
     }
 
     pub fn caret(&self, id: NodeId) -> (usize, usize) {
-        let node = &self.nodes[id];
-        row_column(&node.spec.text, node.caret.index)
+        self.nodes
+            .get(id)
+            .map_or((0, 0), |node| row_column(&node.spec.text, node.caret.index))
     }
 
     pub fn selected_text(&self, id: NodeId) -> Option<String> {
-        let node = &self.nodes[id];
+        let node = self.nodes.get(id)?;
         selected(&node.spec.text, &node.caret)
     }
 
     pub fn insert_text(&mut self, id: NodeId, inserted: &str) {
-        let node = &mut self.nodes[id];
-        let cleaned: String = match node.spec.single_line {
-            true => inserted.chars().filter(|&c| c != '\n' && c != '\r').collect(),
-            false => inserted.chars().filter(|&c| c != '\r').collect(),
+        let Some(node) = self.nodes.get(id) else {
+            return;
         };
-        insert(&mut node.spec.text, &mut node.caret, &cleaned);
-        self.touch(id);
+        let single = node.spec.single_line;
+        let cleaned: String = inserted
+            .chars()
+            .filter(|&c| c != '\r' && !(single && c == '\n'))
+            .collect();
+        if let Some(mut edited) = self.edited(id) {
+            edited.type_in(&cleaned, Kind::Other);
+            edited.caret.goal = None;
+            edited.caret.follow = true;
+            self.touch(id);
+        }
     }
 
     pub fn delete_selection(&mut self, id: NodeId) -> bool {
-        let node = &mut self.nodes[id];
-        let removed = take_selection(&mut node.spec.text, &mut node.caret);
+        let removed = self.edited(id).is_some_and(|mut edited| {
+            edited
+                .caret
+                .selection()
+                .is_some_and(|(start, end)| edited.replace(start, end, "", Kind::Other))
+        });
         if removed {
             self.touch(id);
         }
@@ -227,9 +279,61 @@ impl Ui {
     }
 
     pub fn select_all(&mut self, id: NodeId) {
-        let node = &mut self.nodes[id];
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
         node.caret.anchor = Some(0);
-        node.caret.index = node.spec.text.chars().count();
+        node.caret.index = node.spec.text.len();
+        self.touch(id);
+    }
+
+    pub fn can_undo(&self, id: NodeId) -> bool {
+        self.nodes.get(id).is_some_and(|node| node.history.can_undo())
+    }
+
+    pub fn can_redo(&self, id: NodeId) -> bool {
+        self.nodes.get(id).is_some_and(|node| node.history.can_redo())
+    }
+
+    pub fn undo(&mut self, id: NodeId) -> bool {
+        let done = self
+            .edited(id)
+            .is_some_and(|edited| edited.history.undo(edited.text, edited.caret));
+        if done {
+            self.touch(id);
+        }
+        done
+    }
+
+    pub fn redo(&mut self, id: NodeId) -> bool {
+        let done = self
+            .edited(id)
+            .is_some_and(|edited| edited.history.redo(edited.text, edited.caret));
+        if done {
+            self.touch(id);
+        }
+        done
+    }
+
+    pub(crate) fn pressed_twice(&mut self, id: NodeId) -> bool {
+        let Some(index) = self.nodes.get(id).map(|node| node.caret.index) else {
+            return false;
+        };
+        let now = self.motion.now;
+        let twice = self.last_press.is_some_and(|(last, at, when)| {
+            last == id && at == index && now > 0 && now.saturating_sub(when) < DOUBLE_PRESS_NS
+        });
+        self.last_press = (!twice).then_some((id, index, now));
+        twice
+    }
+
+    pub(crate) fn select_word(&mut self, id: NodeId) {
+        let Some(node) = self.nodes.get_mut(id).filter(|node| !node.spec.masked) else {
+            return;
+        };
+        let (start, end) = word_around(&node.spec.text, node.caret.index);
+        node.caret.anchor = Some(start);
+        node.caret.index = end;
         self.touch(id);
     }
 

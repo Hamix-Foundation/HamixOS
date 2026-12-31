@@ -58,7 +58,7 @@ pub const RTC_GOLDFISH: u8 = 3;
 
 crate::protocol! {
     name "hxplatform";
-    version (1, 6);
+    version (1, 7);
     errors {
         Absent = 1,
         NotDevice = 2,
@@ -79,5 +79,6 @@ crate::protocol! {
         24 isa_interrupt(line: u8) -> Cap;
         25 io_device(requester: u16) -> Cap;
         26 board() -> Bytes<BOARD_BYTES>;
+        27 acpi_root() -> u64;
     }
 }

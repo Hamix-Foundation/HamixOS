@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -7,20 +8,24 @@ use hxdraw::{Damage, ImageMut, Rect};
 use hxkeymap::Key;
 use hxproto::window::{Event, SCROLL_MOVED, SCROLL_RELEASED};
 
+use crate::controls::{Choices, Span};
 use crate::cursor::Cursor;
-use crate::edit::Caret;
+use crate::dnd::Held;
+use crate::edit::{Caret, Modifiers};
 use crate::fonts::{Fonts, Text};
+use crate::history::History;
 use crate::icons::Icon;
+use crate::list::Rows;
 use crate::motion::Motion;
+use crate::nodes::{Arena, PerNode};
 use crate::paint::reach;
 use crate::roller::Roller;
 use crate::style::{Edges, Style};
 use crate::svg::Layer;
 use crate::theme::{Element, State, Theme};
 
-pub type NodeId = usize;
+pub use crate::nodes::{NodeId, ROOT};
 
-pub const ROOT: NodeId = 0;
 const WHEEL_STEP: i32 = 40;
 const PERMILLE: u32 = 1000;
 const SLIDER_KEY_STEPS: u32 = 20;
@@ -44,6 +49,8 @@ pub enum Role {
     Toggle,
     Radio,
     Slider,
+    Dropdown,
+    Spin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +68,9 @@ pub enum Response {
     Menu(u32),
     Dialog(u32, usize),
     Resized(u32, u32),
+    Picked(NodeId, usize),
+    Opened(NodeId, usize),
+    Dropped(NodeId, NodeId),
     Close,
 }
 
@@ -77,6 +87,15 @@ impl Level {
             max => (self.value.min(max) as u64 * PERMILLE as u64 / max as u64) as u32,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Spacer,
+    Fill,
+    Thumb,
+    Less,
+    More,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -101,6 +120,12 @@ pub struct Spec {
     pub(crate) single_line: bool,
     pub(crate) masked: bool,
     pub(crate) level: Level,
+    pub(crate) part: Option<Part>,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) cell: Option<u32>,
+    pub(crate) draggable: bool,
+    pub(crate) accepts_drops: bool,
 }
 
 impl Spec {
@@ -130,6 +155,11 @@ impl Spec {
 
     pub fn class(mut self, class: &'static str) -> Self {
         self.classes.push(class);
+        self
+    }
+
+    pub(crate) fn part(mut self, part: Part) -> Self {
+        self.part = Some(part);
         self
     }
 
@@ -215,6 +245,31 @@ impl Spec {
         self
     }
 
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn height(mut self, height: u32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn grid(mut self, narrowest_cell: u32) -> Self {
+        self.cell = Some(narrowest_cell.max(1));
+        self
+    }
+
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
+        self
+    }
+
+    pub fn drop_target(mut self) -> Self {
+        self.accepts_drops = true;
+        self
+    }
+
     pub fn single_line(mut self) -> Self {
         self.single_line = true;
         self
@@ -234,6 +289,7 @@ impl Spec {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Node {
     pub(crate) spec: Spec,
     pub(crate) parent: Option<NodeId>,
@@ -243,9 +299,17 @@ pub(crate) struct Node {
     pub(crate) stretch: i32,
     pub(crate) extent: u32,
     pub(crate) caret: Caret,
+    pub(crate) history: History,
+    pub(crate) rows: Option<Box<Rows>>,
+    pub(crate) choices: Option<Box<Choices>>,
+    pub(crate) span: Span,
 }
 
 impl Node {
+    fn is_sideways(&self) -> bool {
+        self.spec.role == Role::Scroll && self.spec.direction == Direction::Row
+    }
+
     pub(crate) const fn offset(&self) -> i32 {
         (self.scroll as i32).saturating_add(self.stretch)
     }
@@ -296,13 +360,14 @@ impl ScrollStep {
 pub struct Ui {
     pub(crate) theme: Theme,
     pub(crate) fonts: Fonts,
-    pub(crate) nodes: Vec<Node>,
-    pub(crate) styles: Vec<Style>,
-    pub(crate) sliders: Vec<Option<Style>>,
-    pub(crate) selections: Vec<Option<Style>>,
+    pub(crate) nodes: Arena<Node>,
+    pub(crate) styles: PerNode<Style>,
+    pub(crate) sliders: PerNode<Option<Style>>,
+    pub(crate) selections: PerNode<Option<Style>>,
     pub(crate) icons: RefCell<BTreeMap<(String, u32), Vec<Layer>>>,
     hovered: Option<NodeId>,
-    pressed: Option<NodeId>,
+    pub(crate) pressed: Option<NodeId>,
+    pub(crate) held: Option<Held>,
     dragging: Option<NodeId>,
     pub(crate) focus: Option<NodeId>,
     focus_visible: bool,
@@ -310,16 +375,17 @@ pub struct Ui {
     led_by_keys: bool,
     pointer_at: Option<(i32, i32)>,
     backdrop: bool,
-    motion: Motion,
+    pub(crate) motion: Motion,
+    pub(crate) last_press: Option<(NodeId, usize, u64)>,
     roll: Option<(NodeId, Roller)>,
     last_pointer: (i32, i32),
     pub(crate) dirty: bool,
     whole: bool,
     touched: Vec<NodeId>,
-    painted: Vec<Option<Painted>>,
+    painted: PerNode<Option<Painted>>,
     painted_focus: Option<NodeId>,
-    wraps: Vec<bool>,
-    resolved: Vec<Option<Resolved>>,
+    wraps: PerNode<bool>,
+    resolved: PerNode<Option<Resolved>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -340,9 +406,9 @@ struct Resolved {
 }
 
 struct Looks {
-    styles: Vec<Style>,
-    sliders: Vec<Option<Style>>,
-    selections: Vec<Option<Style>>,
+    styles: PerNode<Style>,
+    sliders: PerNode<Option<Style>>,
+    selections: PerNode<Option<Style>>,
 }
 
 pub(crate) fn shrink(rect: Rect, edges: Edges) -> Rect {
@@ -364,6 +430,15 @@ pub(crate) fn frame_edges(style: &Style) -> Edges {
     }
 }
 
+fn grid_columns(cell: u32, gap: u32, room: Option<u32>, count: usize) -> (usize, Option<u32>) {
+    let Some(room) = room else {
+        return (count.max(1), None);
+    };
+    let columns = ((room + gap) / (cell + gap)).max(1);
+    let width = room.saturating_sub(gap * (columns - 1)) / columns;
+    (columns as usize, Some(width))
+}
+
 fn node(spec: Spec, parent: Option<NodeId>) -> Node {
     Node {
         spec,
@@ -374,6 +449,10 @@ fn node(spec: Spec, parent: Option<NodeId>) -> Node {
         stretch: 0,
         extent: 0,
         caret: Caret::default(),
+        history: History::default(),
+        rows: None,
+        choices: None,
+        span: Span::default(),
     }
 }
 
@@ -382,13 +461,14 @@ impl Ui {
         Self {
             theme,
             fonts,
-            nodes: alloc::vec![node(root, None)],
-            styles: Vec::new(),
-            sliders: Vec::new(),
-            selections: Vec::new(),
+            nodes: Arena::new(node(root, None)),
+            styles: PerNode::default(),
+            sliders: PerNode::default(),
+            selections: PerNode::default(),
             icons: RefCell::new(BTreeMap::new()),
             hovered: None,
             pressed: None,
+            held: None,
             dragging: None,
             focus: None,
             focus_visible: false,
@@ -397,21 +477,24 @@ impl Ui {
             pointer_at: None,
             backdrop: false,
             motion: Motion::default(),
+            last_press: None,
             roll: None,
             last_pointer: (0, 0),
             dirty: true,
             whole: true,
             touched: Vec::new(),
-            painted: Vec::new(),
+            painted: PerNode::default(),
             painted_focus: None,
-            wraps: Vec::new(),
-            resolved: Vec::new(),
+            wraps: PerNode::default(),
+            resolved: PerNode::default(),
         }
     }
 
     pub fn add(&mut self, parent: NodeId, spec: Spec) -> NodeId {
-        let id = self.nodes.len();
-        self.nodes.push(node(spec, Some(parent)));
+        if !self.nodes.is_live(parent) {
+            return NodeId::NONE;
+        }
+        let id = self.nodes.insert(node(spec, Some(parent)));
         self.nodes[parent].children.push(id);
         self.mark_dirty();
         id
@@ -421,43 +504,59 @@ impl Ui {
         &self.fonts
     }
 
+    pub fn exists(&self, id: NodeId) -> bool {
+        self.nodes.is_live(id)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.live()
+    }
+
     pub fn frame(&self, id: NodeId) -> Rect {
-        self.nodes[id].frame
+        self.nodes.get(id).map_or_else(Rect::default, |node| node.frame)
     }
 
     pub fn style(&self, id: NodeId) -> Option<&Style> {
-        self.styles.get(id)
+        self.styles.get(id).filter(|_| self.nodes.is_live(id))
     }
 
     pub fn is_checked(&self, id: NodeId) -> bool {
-        self.nodes[id].spec.checked
+        self.nodes.get(id).is_some_and(|node| node.spec.checked)
     }
 
     pub fn text(&self, id: NodeId) -> &str {
-        &self.nodes[id].spec.text
+        self.nodes.get(id).map_or("", |node| &node.spec.text)
     }
 
     pub fn set_text(&mut self, id: NodeId, text: &str) {
-        let node = &mut self.nodes[id];
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
         node.spec.text = String::from(text);
+        node.history = History::default();
         node.caret = node.caret.clamped(text);
         self.touch(id);
     }
 
     pub fn set_disabled(&mut self, id: NodeId, disabled: bool) {
-        self.nodes[id].spec.disabled = disabled;
-        self.restate();
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.disabled = disabled;
+            self.restate();
+        }
     }
 
     pub fn set_checked(&mut self, id: NodeId, checked: bool) {
-        self.nodes[id].spec.checked = checked;
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        node.spec.checked = checked;
         let parts: Vec<NodeId> = self
             .order()
             .into_iter()
             .filter(|&p| p != id && self.contains(id, p))
             .collect();
         for part in parts {
-            if self.nodes[part].spec.tag == "spacer" {
+            if self.nodes[part].spec.part == Some(Part::Spacer) {
                 self.nodes[part].spec.hidden = !checked;
             }
         }
@@ -465,7 +564,10 @@ impl Ui {
     }
 
     pub fn set_class(&mut self, id: NodeId, class: &'static str, present: bool) {
-        let classes = &mut self.nodes[id].spec.classes;
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let classes = &mut node.spec.classes;
         let has = classes.contains(&class);
         match (has, present) {
             (false, true) => classes.push(class),
@@ -476,37 +578,68 @@ impl Ui {
     }
 
     pub fn has_class(&self, id: NodeId, class: &str) -> bool {
-        self.nodes[id].spec.classes.contains(&class)
+        self.nodes
+            .get(id)
+            .is_some_and(|node| node.spec.classes.contains(&class))
     }
 
     pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
-        if self.nodes[id].spec.hidden != hidden {
-            self.nodes[id].spec.hidden = hidden;
+        if let Some(node) = self.nodes.get_mut(id).filter(|node| node.spec.hidden != hidden) {
+            node.spec.hidden = hidden;
             self.restate();
         }
     }
 
     pub fn is_hidden(&self, id: NodeId) -> bool {
-        self.nodes[id].spec.hidden
+        self.nodes.get(id).is_some_and(|node| node.spec.hidden)
     }
 
     pub fn remove_children(&mut self, parent: NodeId) {
-        let removed = core::mem::take(&mut self.nodes[parent].children);
-        for child in removed {
-            self.nodes[child].parent = None;
+        if !self.nodes.is_live(parent) {
+            return;
         }
+        self.free_children(parent);
         self.nodes[parent].scroll = 0;
         self.stop_roll(parent);
-        for held in [&mut self.focus, &mut self.hovered, &mut self.pressed] {
-            if held.is_some_and(|n| !Self::attached(&self.nodes, n)) {
+        self.forget_lost();
+        self.mark_dirty();
+    }
+
+    pub(crate) fn free_children(&mut self, parent: NodeId) {
+        let mut below = core::mem::take(&mut self.nodes[parent].children);
+        while let Some(id) = below.pop() {
+            below.append(&mut self.nodes[id].children);
+            self.stop_roll(id);
+            self.motion.forget(id);
+            if let Some(resolved) = self.resolved.get_mut(id) {
+                *resolved = None;
+            }
+            if let Some(painted) = self.painted.get_mut(id) {
+                *painted = None;
+            }
+            self.nodes.remove(id);
+        }
+    }
+
+    pub(crate) fn forget_lost(&mut self) {
+        let nodes = &self.nodes;
+        for held in [
+            &mut self.focus,
+            &mut self.hovered,
+            &mut self.pressed,
+            &mut self.dragging,
+        ] {
+            if held.is_some_and(|n| !nodes.is_live(n)) {
                 *held = None;
             }
         }
-        self.mark_dirty();
     }
 
     pub fn insert(&mut self, parent: NodeId, index: usize, spec: Spec) -> NodeId {
         let id = self.add(parent, spec);
+        if id == NodeId::NONE {
+            return id;
+        }
         let children = &mut self.nodes[parent].children;
         children.pop();
         children.insert(index.min(children.len()), id);
@@ -514,22 +647,26 @@ impl Ui {
     }
 
     pub fn set_icon(&mut self, id: NodeId, icon: &Icon) {
-        self.nodes[id].spec.icon = Some(icon.clone());
-        self.touch(id);
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.icon = Some(icon.clone());
+            self.touch(id);
+        }
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.nodes[id].parent
+        self.nodes.get(id)?.parent
     }
 
     pub fn children(&self, parent: NodeId) -> &[NodeId] {
-        &self.nodes[parent].children
+        self.nodes.get(parent).map_or(&[], |node| &node.children)
     }
 
     pub fn set_scroll(&mut self, id: NodeId, scroll: u32) {
-        self.nodes[id].scroll = scroll;
-        self.stop_roll(id);
-        self.restate();
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.scroll = scroll;
+            self.stop_roll(id);
+            self.restate();
+        }
     }
 
     pub fn restate(&mut self) {
@@ -561,8 +698,10 @@ impl Ui {
     }
 
     pub fn focus(&mut self, id: NodeId) {
-        self.focus = Some(id);
-        self.restate();
+        if self.nodes.is_live(id) {
+            self.focus = Some(id);
+            self.restate();
+        }
     }
 
     pub fn set_animated(&mut self, animated: bool) {
@@ -593,7 +732,10 @@ impl Ui {
         self.set_time(now);
         let scrolled = self.shift_rolled();
         let covered = |ui: &Self, id: NodeId| reach(&ui.styles[id], ui.nodes[id].frame);
-        let before: Vec<Rect> = (0..self.styles.len()).map(|id| covered(self, id)).collect();
+        let mut before = PerNode::filled(self.nodes.slots(), Rect::default());
+        for id in self.nodes.ids().filter(|&id| self.styles.get(id).is_some()) {
+            before[id] = covered(self, id);
+        }
         let mut touched = self.motion.apply(&mut self.styles);
         for (id, frame) in self.motion.gliding(&self.styles) {
             self.nodes[id].frame = frame;
@@ -604,7 +746,7 @@ impl Ui {
         }
         touched
             .into_iter()
-            .filter(|&id| Self::attached(&self.nodes, id))
+            .filter(|&id| self.nodes.is_live(id))
             .fold(scrolled, |all, id| all.union(&before[id]).union(&covered(self, id)))
     }
 
@@ -618,24 +760,17 @@ impl Ui {
         self.dirty
     }
 
-    pub fn contains(&self, ancestor: NodeId, node: NodeId) -> bool {
-        Self::descends(&self.nodes, ancestor, node)
-    }
-
-    fn descends(nodes: &[Node], ancestor: NodeId, mut node: NodeId) -> bool {
-        loop {
+    pub fn contains(&self, ancestor: NodeId, mut node: NodeId) -> bool {
+        while let Some(found) = self.nodes.get(node) {
             if node == ancestor {
                 return true;
             }
-            match nodes[node].parent {
+            match found.parent {
                 Some(p) => node = p,
-                None => return false,
+                None => break,
             }
         }
-    }
-
-    fn attached(nodes: &[Node], node: NodeId) -> bool {
-        Self::descends(nodes, ROOT, node)
+        false
     }
 
     pub fn hovered(&self) -> Option<NodeId> {
@@ -664,15 +799,18 @@ impl Ui {
     }
 
     fn restyle(&mut self) -> Looks {
-        let count = self.nodes.len();
+        let count = self.nodes.slots();
         let unseen = Style {
             hidden: true,
             ..Style::default()
         };
-        let mut styles = alloc::vec![unseen; count];
-        let mut sliders = alloc::vec![None; count];
-        let mut selections = alloc::vec![None; count];
-        let states: Vec<State> = (0..count).map(|id| self.state(id)).collect();
+        let mut styles = PerNode::filled(count, unseen);
+        let mut sliders = PerNode::filled(count, None);
+        let mut selections = PerNode::filled(count, None);
+        let mut states = PerNode::filled(count, State::empty());
+        for id in self.nodes.ids() {
+            states[id] = self.state(id);
+        }
         let mut stack: Vec<(NodeId, usize, bool)> = alloc::vec![(ROOT, 0, true)];
         let mut path: Vec<Element> = Vec::new();
         let mut resolved = core::mem::take(&mut self.resolved);
@@ -704,7 +842,7 @@ impl Ui {
             }
         }
         self.resolved = resolved;
-        self.motion.retarget(&self.styles, &styles);
+        self.motion.retarget(&self.styles, &styles, self.nodes.ids());
         let before = Looks {
             styles: core::mem::replace(&mut self.styles, styles),
             sliders: core::mem::replace(&mut self.sliders, sliders),
@@ -741,9 +879,11 @@ impl Ui {
         }
     }
 
-    fn find_wrapping(&self) -> Vec<bool> {
-        let mut wraps: Vec<bool> = self.nodes.iter().map(|node| node.spec.wrap).collect();
-        for id in (0..self.nodes.len()).rev() {
+    fn find_wrapping(&self) -> PerNode<bool> {
+        let order = self.order();
+        let mut wraps = PerNode::filled(self.nodes.slots(), false);
+        for &id in order.iter().rev() {
+            wraps[id] |= self.nodes[id].spec.wrap;
             if let Some(parent) = self.nodes[id].parent.filter(|_| wraps[id] && !self.styles[id].hidden) {
                 wraps[parent] = true;
             }
@@ -751,25 +891,26 @@ impl Ui {
         wraps
     }
 
-    fn painting(&self) -> Vec<Option<Painted>> {
-        let mut shown: Vec<Option<Painted>> = Vec::with_capacity(self.nodes.len());
-        for (id, node) in self.nodes.iter().enumerate() {
+    fn painting(&self) -> PerNode<Option<Painted>> {
+        let mut shown: PerNode<Option<Painted>> = PerNode::filled(self.nodes.slots(), None);
+        for id in self.order() {
+            let node = &self.nodes[id];
             let is_reached = match node.parent {
                 Some(parent) => shown[parent].is_some(),
                 None => id == ROOT,
             };
-            shown.push((is_reached && !self.styles[id].hidden).then_some(Painted {
+            shown[id] = (is_reached && !self.styles[id].hidden).then_some(Painted {
                 frame: node.frame,
                 scroll: node.scroll,
                 stretch: node.stretch,
                 extent: node.extent,
                 caret: node.caret,
-            }));
+            });
         }
         shown
     }
 
-    fn remember_painting(&mut self, painted: Vec<Option<Painted>>) {
+    fn remember_painting(&mut self, painted: PerNode<Option<Painted>>) {
         self.painted = painted;
         self.painted_focus = self.focus;
         self.touched.clear();
@@ -777,11 +918,12 @@ impl Ui {
         self.whole = false;
     }
 
-    fn differences(&self, before: &Looks, now: &[Option<Painted>]) -> Damage {
+    fn differences(&self, before: &Looks, now: &PerNode<Option<Painted>>) -> Damage {
         let mut damage = Damage::new();
         let refocused =
             |id: NodeId| self.painted_focus != self.focus && [self.painted_focus, self.focus].contains(&Some(id));
-        for (id, now) in now.iter().enumerate() {
+        for id in self.nodes.ids() {
+            let now = &now[id];
             let was = self.painted.get(id).copied().flatten();
             let is_same = was == *now
                 && before.styles.get(id) == self.styles.get(id)
@@ -819,6 +961,18 @@ impl Ui {
         let inner_width = width.map(|w| w.saturating_sub(frame_edges(style).horizontal()));
         if node.spec.role == Role::Editor {
             return (0, Text::of(&self.fonts, style, "").line_height());
+        }
+        if let Some(cell) = node.spec.cell {
+            let visible = self.visible(id);
+            let (columns, width) = grid_columns(cell, style.gap, inner_width, visible.len());
+            let rows = self.grid_heights(&visible, columns, width);
+            let gaps = style.gap * (rows.len() as u32).saturating_sub(1);
+            let across = columns as u32 * width.unwrap_or(cell) + style.gap * (columns as u32 - 1);
+            let down = match node.spec.role {
+                Role::Scroll => 0,
+                _ => rows.iter().sum::<u32>() + gaps,
+            };
+            return (if inner_width.is_some() { 0 } else { across }, down);
         }
         let icon = match &node.spec.icon {
             Some(_) => style.icon_size,
@@ -910,13 +1064,56 @@ impl Ui {
         if style.hidden {
             return (0, 0);
         }
+        let spec = &self.nodes[id].spec;
+        if let (None, Some(height)) = (spec.width, spec.height) {
+            return (0, height);
+        }
         let own_width = width.map(|w| w.saturating_sub(style.margin.horizontal()));
-        let own_width = style.width.or(own_width);
+        let fixed = spec.width.or(style.width);
+        let own_width = fixed.or(own_width);
         let (cw, ch) = self.content_size(id, own_width);
         let edges = frame_edges(style);
-        let w = style.width.unwrap_or((cw + edges.horizontal()).max(style.min_width));
+        let w = fixed.unwrap_or((cw + edges.horizontal()).max(style.min_width));
         let h = style.height.unwrap_or((ch + edges.vertical()).max(style.min_height));
         (w + style.margin.horizontal(), h + style.margin.vertical())
+    }
+
+    fn visible(&self, id: NodeId) -> Vec<NodeId> {
+        self.nodes[id]
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| !self.styles[c].hidden)
+            .collect()
+    }
+
+    fn grid_heights(&self, cells: &[NodeId], columns: usize, width: Option<u32>) -> Vec<u32> {
+        let height = |row: &[NodeId]| row.iter().map(|&c| self.measure(c, width).1).max().unwrap_or(0);
+        cells.chunks(columns).map(height).collect()
+    }
+
+    fn arrange_grid(&mut self, id: NodeId, inner: Rect, cell: u32, gap: u32) {
+        let visible = self.visible(id);
+        let (columns, width) = grid_columns(cell, gap, Some(inner.width), visible.len());
+        let width = width.unwrap_or(cell);
+        let heights = self.grid_heights(&visible, columns, Some(width));
+        let used = heights.iter().sum::<u32>() + gap * (heights.len() as u32).saturating_sub(1);
+        let scrolls = self.nodes[id].spec.role == Role::Scroll;
+        if scrolls {
+            self.nodes[id].extent = used;
+            self.nodes[id].scroll = self.nodes[id].scroll.min(used.saturating_sub(inner.height));
+        }
+        let mut y = match scrolls {
+            true => inner.y - self.nodes[id].offset(),
+            false => inner.y,
+        };
+        for (row, height) in visible.chunks(columns).zip(heights) {
+            for (column, &child) in row.iter().enumerate() {
+                let x = inner.x + (column as u32 * (width + gap)) as i32;
+                self.arrange(child, Rect::new(x, y, width, height));
+            }
+            y += (height + gap) as i32;
+        }
     }
 
     fn squeeze(&self, children: &[NodeId], sizes: &mut [(u32, u32)], direction: Direction, excess: u32) {
@@ -952,6 +1149,10 @@ impl Ui {
         let scrolls = self.nodes[id].spec.role == Role::Scroll;
         if self.nodes[id].spec.role == Role::Editor {
             self.fit_editor(id, inner);
+        }
+        if let Some(cell) = self.nodes[id].spec.cell {
+            self.arrange_grid(id, inner, cell, style.gap);
+            return;
         }
         let mut visible: Vec<NodeId> = self.nodes[id]
             .children
@@ -1026,9 +1227,16 @@ impl Ui {
     }
 
     fn arrange_all(&mut self, area: Rect) -> Looks {
+        let lists = self.lists();
+        let was_over = self.hovered.is_some();
+        for &list in &lists {
+            self.fill_list(list, area.height);
+        }
         let looks = self.restyle();
         self.roll_on();
-        let before: Vec<(NodeId, Rect, Rect)> = (0..self.nodes.len())
+        let before: Vec<(NodeId, Rect, Rect)> = self
+            .nodes
+            .ids()
             .filter(|&id| self.styles[id].transition.glides)
             .filter_map(|id| Some((id, self.nodes[id].frame, self.nodes[self.nodes[id].parent?].frame)))
             .collect();
@@ -1043,6 +1251,18 @@ impl Ui {
         for (id, frame) in self.motion.gliding(&self.styles) {
             self.nodes[id].frame = frame;
         }
+        let mut refilled = false;
+        for &list in &lists {
+            self.measure_rows(list);
+            refilled |= self.fill_list(list, area.height);
+        }
+        if refilled {
+            self.restyle();
+            self.arrange(ROOT, area);
+        }
+        if was_over && self.hovered.is_none() {
+            self.hovered = self.hit(ROOT, self.last_pointer.0, self.last_pointer.1);
+        }
         looks
     }
 
@@ -1056,7 +1276,7 @@ impl Ui {
     }
 
     fn hit(&self, id: NodeId, x: i32, y: i32) -> Option<NodeId> {
-        let node = &self.nodes[id];
+        let node = self.nodes.get(id)?;
         let style = self.styles.get(id)?;
         if style.hidden || !node.frame.contains(x, y) {
             return None;
@@ -1074,7 +1294,7 @@ impl Ui {
 
     pub(crate) fn nearest(&self, mut id: NodeId, want: impl Fn(&Node) -> bool) -> Option<NodeId> {
         loop {
-            let node = &self.nodes[id];
+            let node = self.nodes.get(id)?;
             if want(node) {
                 return Some(id);
             }
@@ -1084,15 +1304,27 @@ impl Ui {
 
     pub fn interactive(&self, id: NodeId) -> Option<NodeId> {
         self.nearest(id, |n| {
-            matches!(n.spec.role, Role::Button | Role::Item | Role::Toggle | Role::Radio) && !n.spec.disabled
+            let role = matches!(
+                n.spec.role,
+                Role::Button | Role::Item | Role::Toggle | Role::Radio | Role::Dropdown
+            );
+            role && !n.spec.disabled
         })
     }
 
     fn focusable(node: &Node) -> bool {
         matches!(
             node.spec.role,
-            Role::Button | Role::Scroll | Role::Editor | Role::Toggle | Role::Radio | Role::Slider
+            Role::Button
+                | Role::Scroll
+                | Role::Editor
+                | Role::Toggle
+                | Role::Radio
+                | Role::Slider
+                | Role::Dropdown
+                | Role::Spin
         ) && !node.spec.disabled
+            && node.spec.part.is_none()
     }
 
     pub fn set_single_highlight(&mut self) {
@@ -1107,8 +1339,10 @@ impl Ui {
     }
 
     pub fn highlight(&mut self, id: NodeId) {
-        self.focus = Some(id);
-        self.lead_by_keys();
+        if self.nodes.is_live(id) {
+            self.focus = Some(id);
+            self.lead_by_keys();
+        }
     }
 
     pub fn clear_highlight(&mut self) {
@@ -1149,6 +1383,9 @@ impl Ui {
 
     pub fn pointer(&mut self, x: i32, y: i32) -> Option<Response> {
         self.hover(x, y);
+        if self.carry(x, y) {
+            return None;
+        }
         let dragged = self.dragging?;
         match self.nodes[dragged].spec.role {
             Role::Editor => {
@@ -1161,6 +1398,9 @@ impl Ui {
     }
 
     pub fn cursor_at(&self, x: i32, y: i32) -> Cursor {
+        if self.is_carrying() {
+            return Cursor::Move;
+        }
         let Some(hit) = self.hit(ROOT, x, y) else {
             return Cursor::Default;
         };
@@ -1185,11 +1425,15 @@ impl Ui {
     }
 
     pub fn set_cursor(&mut self, id: NodeId, cursor: Option<Cursor>) {
-        self.nodes[id].spec.cursor = cursor;
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.cursor = cursor;
+        }
     }
 
     pub fn set_tooltip(&mut self, id: NodeId, tooltip: Option<&str>) {
-        self.nodes[id].spec.tooltip = tooltip.map(String::from);
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.tooltip = tooltip.map(String::from);
+        }
     }
 
     pub const fn focused(&self) -> Option<NodeId> {
@@ -1197,19 +1441,22 @@ impl Ui {
     }
 
     pub fn is_editor(&self, id: NodeId) -> bool {
-        self.nodes[id].spec.role == Role::Editor
+        self.nodes.get(id).is_some_and(|node| node.spec.role == Role::Editor)
     }
 
     pub fn level(&self, id: NodeId) -> u32 {
-        self.nodes[id].spec.level.value
+        self.nodes.get(id).map_or(0, |node| node.spec.level.value)
     }
 
     pub fn set_level(&mut self, id: NodeId, value: u32) {
-        let level = &mut self.nodes[id].spec.level;
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let level = &mut node.spec.level;
         level.value = value.min(level.max);
         let permille = level.permille();
         for child in self.nodes[id].children.clone() {
-            if self.nodes[child].spec.tag == "fill" {
+            if self.nodes[child].spec.part == Some(Part::Fill) {
                 self.nodes[child].spec.fraction = Some(permille);
             }
         }
@@ -1222,7 +1469,7 @@ impl Ui {
         let thumb = self.nodes[id]
             .children
             .iter()
-            .find(|&&c| self.nodes[c].spec.tag == "thumb")
+            .find(|&&c| self.nodes[c].spec.part == Some(Part::Thumb))
             .map_or(0, |&c| self.nodes[c].frame.width);
         let span = i64::from(inner.width.saturating_sub(thumb).max(1));
         let offset = (i64::from(x) - i64::from(inner.x) - i64::from(thumb / 2)).clamp(0, span);
@@ -1273,6 +1520,7 @@ impl Ui {
         self.hover(x, y);
         let under = self.hovered?;
         self.pressed = self.interactive(under);
+        self.take_hold(under, (x, y));
         self.restate();
         let focus_target = self.nearest(under, |n| Self::focusable(n) || n.spec.role == Role::Item);
         let target = focus_target.and_then(|t| self.nearest(t, Self::focusable))?;
@@ -1281,7 +1529,10 @@ impl Ui {
         match self.nodes[target].spec.role {
             Role::Editor => {
                 self.place_caret(target, x, y, extend);
-                self.dragging = Some(target);
+                match !extend && self.pressed_twice(target) {
+                    true => self.select_word(target),
+                    false => self.dragging = Some(target),
+                }
                 None
             }
             Role::Slider => {
@@ -1294,11 +1545,20 @@ impl Ui {
 
     pub fn release(&mut self) -> Option<Response> {
         self.dragging = None;
+        if let Some(dropped) = self.drop_held() {
+            return dropped;
+        }
+        self.held = None;
         let pressed = self.pressed.take()?;
         self.restate();
         let inside = self.hovered.is_some_and(|h| self.contains(pressed, h));
-        match (inside, self.nodes[pressed].spec.role) {
-            (true, Role::Button) => Some(Response::Clicked(pressed)),
+        let node = self.nodes.get(pressed)?;
+        match (inside, node.spec.role) {
+            (true, Role::Button) if matches!(node.spec.part, Some(Part::Less | Part::More)) => {
+                let (spin, more) = (node.parent?, node.spec.part == Some(Part::More));
+                self.spin(spin, more)
+            }
+            (true, Role::Button | Role::Dropdown) => Some(Response::Clicked(pressed)),
             (true, Role::Item) => self.select(pressed),
             (true, Role::Toggle) => Some(self.toggle(pressed)),
             (true, Role::Radio) => Some(self.choose_radio(pressed)),
@@ -1306,13 +1566,17 @@ impl Ui {
         }
     }
 
-    fn view_height(&self, id: NodeId) -> u32 {
+    fn view_length(&self, id: NodeId) -> u32 {
         let edges = self.styles.get(id).map(frame_edges).unwrap_or_default();
-        shrink(self.nodes[id].frame, edges).height
+        let view = shrink(self.nodes[id].frame, edges);
+        match self.nodes[id].is_sideways() {
+            true => view.width,
+            false => view.height,
+        }
     }
 
     fn scroll_range(&self, id: NodeId) -> u32 {
-        self.nodes[id].extent.saturating_sub(self.view_height(id))
+        self.nodes[id].extent.saturating_sub(self.view_length(id))
     }
 
     fn roller(&mut self) -> Option<&mut Roller> {
@@ -1325,7 +1589,7 @@ impl Ui {
             let fresh = Roller::new(
                 self.nodes[target].scroll,
                 self.scroll_range(target),
-                self.view_height(target),
+                self.view_length(target),
             );
             self.roll = Some((target, fresh));
         }
@@ -1340,7 +1604,7 @@ impl Ui {
         }
     }
 
-    fn stop_roll(&mut self, id: NodeId) {
+    pub(crate) fn stop_roll(&mut self, id: NodeId) {
         if self.roll.as_ref().is_some_and(|&(rolling, _)| rolling == id) {
             self.stop_current_roll();
         }
@@ -1383,7 +1647,7 @@ impl Ui {
     fn roll_on(&mut self) -> Option<(NodeId, i32)> {
         let now = self.motion.now;
         let id = self.roll.as_ref().map(|&(id, _)| id)?;
-        let (range, view) = (self.scroll_range(id), self.view_height(id));
+        let (range, view) = (self.scroll_range(id), self.view_length(id));
         let (_, roller) = self.roll.as_mut()?;
         roller.fit(range, view);
         roller.advance(now);
@@ -1404,13 +1668,18 @@ impl Ui {
             return Rect::default();
         };
         if self.nodes[id].spec.role == Role::Scroll {
+            let (across, down) = match self.nodes[id].is_sideways() {
+                true => (moved, 0),
+                false => (0, moved),
+            };
             let mut below = self.nodes[id].children.clone();
             while let Some(child) = below.pop() {
-                self.nodes[child].frame = self.nodes[child].frame.offset(0, moved);
+                self.nodes[child].frame = self.nodes[child].frame.offset(across, down);
                 below.extend(&self.nodes[child].children);
             }
         }
         self.painted = self.painting();
+        self.dirty |= self.needs_rows(id);
         if self.roll.is_none() && self.hovered.is_some() {
             let (x, y) = self.last_pointer;
             self.hover(x, y);
@@ -1419,7 +1688,10 @@ impl Ui {
     }
 
     pub fn select(&mut self, item: NodeId) -> Option<Response> {
-        let parent = self.nodes[item].parent?;
+        let parent = self.nodes.get(item)?.parent?;
+        if self.is_virtual(parent) {
+            return self.pick(parent, item);
+        }
         for sibling in self.nodes[parent].children.clone() {
             self.nodes[sibling].spec.checked = sibling == item;
         }
@@ -1428,10 +1700,11 @@ impl Ui {
         Some(Response::Selected(item))
     }
 
-    fn reveal(&mut self, item: NodeId) {
+    pub fn reveal(&mut self, item: NodeId) {
         let Some(list) = self.nodes[item]
             .parent
             .and_then(|p| self.nearest(p, |n| n.spec.role == Role::Scroll))
+            .filter(|_| self.nodes.is_live(item))
         else {
             return;
         };
@@ -1441,20 +1714,25 @@ impl Ui {
         let inner = shrink(self.nodes[list].frame, frame_edges(style));
         let frame = self.nodes[item].frame;
         let scroll = self.nodes[list].scroll as i64;
-        let top = i64::from(frame.y) - i64::from(inner.y) + scroll;
-        let bottom = top + i64::from(frame.height);
-        let next = match (top < scroll, bottom > scroll + i64::from(inner.height)) {
+        let (start, length, view) = match self.nodes[list].is_sideways() {
+            true => (frame.x - inner.x, frame.width, inner.width),
+            false => (frame.y - inner.y, frame.height, inner.height),
+        };
+        let top = i64::from(start) + scroll;
+        let bottom = top + i64::from(length);
+        let next = match (top < scroll, bottom > scroll + i64::from(view)) {
             (true, _) => top,
-            (false, true) => bottom - i64::from(inner.height),
+            (false, true) => bottom - i64::from(view),
             _ => scroll,
         };
         if next != scroll {
             self.nodes[list].scroll = next.max(0) as u32;
             self.stop_roll(list);
+            self.restate();
         }
     }
 
-    fn order(&self) -> Vec<NodeId> {
+    pub(crate) fn order(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack = alloc::vec![ROOT];
         while let Some(id) = stack.pop() {
@@ -1504,6 +1782,11 @@ impl Ui {
     }
 
     pub fn key(&mut self, key: Key, shift: bool) -> Option<Response> {
+        self.key_with(key, Modifiers { shift, ctrl: false })
+    }
+
+    pub fn key_with(&mut self, key: Key, modifiers: Modifiers) -> Option<Response> {
+        let shift = modifiers.shift;
         match key {
             Key::None => return None,
             Key::Ctrl(c) => return Some(Response::Command(c)),
@@ -1521,8 +1804,14 @@ impl Ui {
                 }
                 Key::Escape if single => Some(Response::Close),
                 Key::Up | Key::Down | Key::PageUp | Key::PageDown if single => None,
-                _ => self.edit(f, key, shift),
+                _ => self.edit(f, key, modifiers),
             };
+        }
+        if key == Key::Escape && self.cancel_drag() {
+            return None;
+        }
+        if let Some(list) = focus.filter(|&f| self.is_list_key(f, key)) {
+            return self.list_key(list, key);
         }
         match key {
             Key::Tab => {
@@ -1535,10 +1824,14 @@ impl Ui {
                     return Some(Response::Key(key));
                 };
                 match (key, role) {
-                    (Key::Enter | Key::Char(' '), Role::Button) => {
+                    (Key::Enter | Key::Char(' '), Role::Button | Role::Dropdown) => {
                         self.focus_visible = true;
                         Some(Response::Clicked(focus))
                     }
+                    (Key::Left | Key::Up, Role::Dropdown) => self.step_choice(focus, false),
+                    (Key::Right | Key::Down, Role::Dropdown) => self.step_choice(focus, true),
+                    (Key::Left | Key::Down, Role::Spin) => self.spin(focus, false),
+                    (Key::Right | Key::Up, Role::Spin) => self.spin(focus, true),
                     (Key::Enter | Key::Char(' '), Role::Toggle) => Some(self.toggle(focus)),
                     (Key::Enter | Key::Char(' '), Role::Radio) => Some(self.choose_radio(focus)),
                     (Key::Left | Key::Down, Role::Slider) => {

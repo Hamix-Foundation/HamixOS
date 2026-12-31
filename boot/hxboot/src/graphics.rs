@@ -1,9 +1,10 @@
 use core::fmt::{self, Write};
 
+use microhx_boot::screen::{self, Size, Wish};
 use microhx_boot::splash::{self, Rgb, Surface};
 use microhx_boot::{Framebuffer, font, pixel};
 
-use crate::efi::{self, ConsoleControl, GraphicsMode, GraphicsModeInfo, GraphicsOutput, Handle};
+use crate::efi::{self, ConsoleControl, Edid, GraphicsMode, GraphicsModeInfo, GraphicsOutput, Handle};
 use crate::splash::{Screen, quiet, screen_of};
 use crate::uefi;
 
@@ -16,6 +17,8 @@ const HIGH_BYTE: u32 = 0xff_0000;
 const TEXT_MODE: u32 = 0;
 const WHITE: Rgb = Rgb(255, 255, 255);
 const MARGIN: usize = 8;
+const MOST_MODES: u32 = 256;
+const MOST_EDID_BYTES: u32 = 4096;
 const SCALE: usize = 2;
 const CELL_WIDTH: usize = font::WIDTH * SCALE;
 const CELL_HEIGHT: usize = font::HEIGHT * SCALE;
@@ -61,19 +64,86 @@ pub fn framebuffer() -> Option<Framebuffer> {
     firmware_framebuffer()
 }
 
-fn firmware_framebuffer() -> Option<Framebuffer> {
+fn chosen_output() -> Option<(Handle, *mut GraphicsOutput)> {
     let mut first = None;
     let mut console = None;
     uefi::for_each_handle(&efi::GRAPHICS_OUTPUT, |handle| {
-        let Some(found) = uefi::protocol(handle, &efi::GRAPHICS_OUTPUT).ok().and_then(describe) else {
+        let Ok(output) = uefi::protocol(handle, &efi::GRAPHICS_OUTPUT) else {
             return;
         };
-        if is_console(handle) {
-            console = console.or(Some(found));
+        if describe(output).is_none() {
+            return;
         }
-        first = first.or(Some(found));
+        if is_console(handle) {
+            console = console.or(Some((handle, output)));
+        }
+        first = first.or(Some((handle, output)));
     });
     console.or(first)
+}
+
+fn firmware_framebuffer() -> Option<Framebuffer> {
+    chosen_output().and_then(|(_, output)| describe(output))
+}
+
+fn size_of(info: &GraphicsModeInfo) -> Size {
+    Size {
+        width: info.horizontal_resolution,
+        height: info.vertical_resolution,
+    }
+}
+
+fn offered(output: *mut GraphicsOutput) -> impl Iterator<Item = (u32, Size)> + Clone {
+    let count = current_mode(output).map_or(0, |mode| mode.max_mode).min(MOST_MODES);
+    (0..count).filter_map(move |number| {
+        let mut bytes = 0;
+        let mut info: *const GraphicsModeInfo = core::ptr::null();
+        let status = unsafe { ((*output).query_mode)(output, number, &mut bytes, &mut info) };
+        if status != efi::SUCCESS || info.is_null() {
+            return None;
+        }
+        let found = unsafe { &*info };
+        let answer = pixel_format(found).map(|_| (number, size_of(found)));
+        uefi::free_pool(info as *mut u8);
+        answer
+    })
+}
+
+fn native_size(handle: Handle) -> Option<Size> {
+    [efi::EDID_ACTIVE, efi::EDID_DISCOVERED].iter().find_map(|guid| {
+        let edid = unsafe { &*uefi::protocol::<Edid>(handle, guid).ok()? };
+        if edid.bytes.is_null() || edid.size > MOST_EDID_BYTES {
+            return None;
+        }
+        screen::native_size(unsafe { core::slice::from_raw_parts(edid.bytes, edid.size as usize) })
+    })
+}
+
+pub fn choose_mode(cmdline: &str) {
+    let Some((handle, output)) = chosen_output() else {
+        return;
+    };
+    let Some(current) = current_mode(output) else {
+        return;
+    };
+    let before = (!current.info.is_null()).then(|| size_of(unsafe { &*current.info }));
+    let wish = Wish {
+        asked: Size::asked_in(cmdline),
+        native: native_size(handle),
+        current: before,
+    };
+    let Some(number) = screen::choose(offered(output), &wish).filter(|&number| number != current.mode) else {
+        return;
+    };
+    let number_before = current.mode;
+    let is_set = unsafe { ((*output).set_mode)(output, number) } == efi::SUCCESS;
+    if !is_set || describe(output).is_none() {
+        let _ = unsafe { ((*output).set_mode)(output, number_before) };
+        return;
+    }
+    if let Some(now) = describe(output) {
+        crate::println!("hxboot: screen {}x{}", now.width, now.height);
+    }
 }
 
 pub fn show_text() {

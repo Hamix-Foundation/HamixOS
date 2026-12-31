@@ -1138,7 +1138,7 @@ PWT; на aarch64 це `MAIR` індекс 2 (Normal Non-cacheable, `0x44`); н�
 
 **IOPort (x86_64).** `SLOT_IO_PORT_CONTROL` видає IoPort-capability на діапазон портів
 (`IoPortControlIssue`). Ядро веде бітмапу виданих портів: перекриття з уже виданим діапазоном чи з портами ядра
-(PIC, PIT, `0x61`, COM1, debug-exit, ACPI `0x604`) дає `RevokeFirst`. Діапазон звільняється, коли видалено
+(PIC, PIT, `0x61`, COM1, debug-exit) дає `RevokeFirst`. Діапазон звільняється, коли видалено
 останню копію capability. Доступ — `IoPortIn8/16/32` і `IoPortOut8/16/32` з перевіркою, що весь доступ лежить у
 діапазоні. На aarch64 і riscv64 слот порожній.
 

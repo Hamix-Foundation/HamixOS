@@ -144,6 +144,18 @@ impl Connection {
         Ok(self.client.set_pointing(pointing)?)
     }
 
+    pub fn brightness(&self) -> Option<u8> {
+        self.client.brightness().ok()
+    }
+
+    pub fn set_brightness(&self, percent: u8) -> Result<(), WindowError> {
+        Ok(self.client.set_brightness(percent)?)
+    }
+
+    pub fn set_rest(&self, idle_seconds: u32) -> Result<(), WindowError> {
+        Ok(self.client.set_rest(idle_seconds)?)
+    }
+
     pub fn desktops(&self) -> Result<Desktops, WindowError> {
         Ok(self.client.desktops()?)
     }

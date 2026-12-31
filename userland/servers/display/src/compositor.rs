@@ -8,14 +8,14 @@ use hxkeymap::Pass;
 
 use hxgpu::{Buffer, Canvas, Pool};
 use hxproto::holder::Holder;
-use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED};
+use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, LOGO, PRESSED, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED};
 use hxproto::window::{
     ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CLOSE_ASKED, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE,
     CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
     LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS,
     MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED,
-    SCROLL_TOUCHED, SWITCH, Server, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED,
-    Toplevel, WHEEL, WINDOWS,
+    SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED,
+    TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
@@ -31,8 +31,9 @@ use crate::layouts::Layouts;
 use crate::outline;
 use crate::overview::{Overview, Pictures, Release};
 use crate::pointing::Pointers;
+use crate::rest::{Rest, Touch};
 use crate::scene::{Act, Scene, arranged};
-use crate::shortcuts::{Mode, Shortcuts, Wish};
+use crate::shortcuts::{Mode, Shortcuts, Wish, is_special};
 use crate::slide::Slide;
 use crate::tiles::{Tile, solid_bounds};
 
@@ -235,6 +236,7 @@ pub struct Display {
     confined: Option<(u32, u8)>,
     raw: (i32, i32),
     layouts: Layouts,
+    rest: Rest,
 }
 
 fn scale(value: i32, extent: u32) -> i32 {
@@ -314,6 +316,7 @@ impl Display {
             confined: None,
             raw: (mode.width as i32 / 2, mode.height as i32 / 2),
             layouts: Layouts::default(),
+            rest: Rest::default(),
         })
     }
 
@@ -705,6 +708,15 @@ impl Display {
     pub fn key(&mut self, key: KeyEvent) {
         if key.action != hxproto::input::RELEASED {
             self.invitation.take_if(|i| i.guest == Guest::Anyone);
+            if self.wake_screen() {
+                return;
+            }
+        }
+        if let Some(manager) = self.manager.filter(|_| is_special(key.code)) {
+            if key.action != hxproto::input::RELEASED {
+                self.send(manager, SPECIAL_KEY, key.code, u32::from(key.action));
+            }
+            return;
         }
         if self.manager.is_some() {
             let mode = match (&self.overview, &self.switcher) {
@@ -738,9 +750,13 @@ impl Display {
         if self.screen.is_none() {
             return;
         }
+        self.wake_screen();
         let Some(event) = self.pointers.adjust(event) else {
             return;
         };
+        if event.buttons != 0 || event.wheel != 0 {
+            self.shortcuts.spoil_tap();
+        }
         let old = self.cursor;
         let (width, height) = (self.size.width, self.size.height);
         let delta = match event.absolute {
@@ -984,6 +1000,11 @@ impl Display {
                         self.wake_animator();
                     }
                     None => self.close_overview(None),
+                }
+            }
+            Wish::Menu => {
+                if let Some(manager) = self.manager {
+                    self.send(manager, SPECIAL_KEY, LOGO, u32::from(PRESSED));
                 }
             }
             Wish::LetGo => {
@@ -1559,6 +1580,28 @@ impl Display {
         Ok(Cap::Slot(cap.0))
     }
 
+    fn wake_screen(&mut self) -> bool {
+        let is_waking = self.rest.touch(hxrt::time::monotonic_ns()) == Touch::Wakes;
+        if is_waking {
+            self.rest_screen(false);
+        }
+        is_waking
+    }
+
+    fn rest_screen(&self, is_resting: bool) {
+        if let Some(screen) = &self.screen
+            && let Err(e) = screen.canvas.rest(is_resting)
+        {
+            println!("hxdisplay: the screen stays as it is: {e:?}");
+        }
+    }
+
+    pub fn rest_when_idle(&mut self) {
+        if self.screen.is_some() && self.rest.is_due(hxrt::time::monotonic_ns()) {
+            self.rest_screen(true);
+        }
+    }
+
     pub fn end_abandoned(&mut self) {
         let gone = |(&badge, session): (&usize, &mut Session)| session.holder.is_gone().then_some(badge);
         let ended: Vec<usize> = self.sessions.iter_mut().filter_map(gone).collect();
@@ -2084,6 +2127,28 @@ impl Server for Windows {
         let mut display = self.0.lock();
         display.require_manager(caller.badge)?;
         display.pointers.set(pointing)
+    }
+
+    fn brightness(&mut self, _: &Caller) -> Result<u8, Error> {
+        let display = self.0.lock();
+        let screen = display.screen.as_ref().ok_or(Error::NoScreen)?;
+        screen.canvas.brightness().map_err(|_| Error::Unsupported)
+    }
+
+    fn set_brightness(&mut self, caller: &Caller, percent: u8) -> Result<(), Error> {
+        let display = self.0.lock();
+        if ![display.manager_session(), display.focus_owner()].contains(&Some(caller.badge)) {
+            return Err(Error::NotPermitted);
+        }
+        let screen = display.screen.as_ref().ok_or(Error::NoScreen)?;
+        screen.canvas.set_brightness(percent).map_err(|_| Error::Unsupported)
+    }
+
+    fn set_rest(&mut self, caller: &Caller, idle_seconds: u32) -> Result<(), Error> {
+        let mut display = self.0.lock();
+        display.require_manager(caller.badge)?;
+        display.rest.set(idle_seconds, hxrt::time::monotonic_ns());
+        Ok(())
     }
 
     fn desktops(&mut self, _: &Caller) -> Result<Desktops, Error> {

@@ -23,6 +23,8 @@ const SELECT_ALL: u32 = 7;
 const ABOUT: u32 = 8;
 const OPEN: u32 = 9;
 const SAVE_AS: u32 = 10;
+const UNDO: u32 = 11;
+const REDO: u32 = 12;
 
 const ASK_SAVE: u32 = 1;
 const ABOUT_DIALOG: u32 = 2;
@@ -65,6 +67,9 @@ fn menus() -> vec::Vec<Menu> {
             .separator()
             .item(MenuItem::action("Quit", QUIT).shortcut('q')),
         Menu::new("Edit")
+            .item(MenuItem::action("Undo", UNDO).shortcut('z'))
+            .item(MenuItem::action("Redo", REDO).shortcut('y'))
+            .separator()
             .item(MenuItem::action("Cut", CUT).shortcut('x').icon(&icons::CUT))
             .item(MenuItem::action("Copy", COPY).shortcut('c').icon(&icons::COPY))
             .item(MenuItem::action("Paste", PASTE).shortcut('v').icon(&icons::PASTE))
@@ -227,6 +232,8 @@ impl<'c> Notepad<'c> {
             OPEN => self.choose(OPEN_DIALOG, FileMode::Open, "Open"),
             SAVE_AS => self.choose(SAVE_AS_DIALOG, FileMode::Save, "Save As"),
             QUIT => return self.ask_to_save(),
+            UNDO => self.edit('z'),
+            REDO => self.edit('y'),
             CUT => self.edit('x'),
             COPY => self.edit('c'),
             PASTE => self.edit('v'),

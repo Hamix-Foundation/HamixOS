@@ -63,6 +63,9 @@ const MODIFIERS_TO_EVDEV: [u16; 8] = [29, 42, 56, 125, 97, 54, 100, 126];
 
 pub fn evdev_code(usage: u16) -> Option<u16> {
     let code = match usage {
+        0x7f => 113,
+        0x80 => 115,
+        0x81 => 114,
         0xe0..=0xe7 => MODIFIERS_TO_EVDEV[usize::from(usage - 0xe0)],
         _ => USAGE_TO_EVDEV.get(usize::from(usage)).copied().unwrap_or(NONE),
     };

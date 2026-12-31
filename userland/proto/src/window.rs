@@ -25,6 +25,7 @@ pub const SCROLL: u8 = 13;
 pub const DESKTOP: u8 = 14;
 pub const SWITCH: u8 = 15;
 pub const CLOSE_ASKED: u8 = 16;
+pub const SPECIAL_KEY: u8 = 17;
 
 pub const SCROLL_MOVED: u16 = 0;
 pub const SCROLL_RELEASED: u16 = 1;
@@ -239,7 +240,7 @@ pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 12);
+    version (1, 13);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -262,6 +263,7 @@ crate::protocol! {
         BadEffects = 19,
         BadPointing = 20,
         BadDesktop = 21,
+        Unsupported = 22,
     }
     messages {
         16 session() -> Cap;
@@ -304,5 +306,8 @@ crate::protocol! {
         53 fill_screen(surface: u32, is_filling: bool) -> ();
         54 candidate(index: u32) -> Option<u32>;
         55 show_desktops() -> ();
+        56 brightness() -> u8;
+        57 set_brightness(percent: u8) -> ();
+        58 set_rest(idle_seconds: u32) -> ();
     }
 }

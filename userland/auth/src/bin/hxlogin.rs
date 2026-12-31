@@ -3,6 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
 use hxauth::accounts::Standing;
+use hxauth::greeter::Ending;
 use hxauth::mode::Mode;
 use hxauth::{accounts, greeter, password, session, setup, tty};
 use hxposix::system::{Severity, ask_init, log_authentication};
@@ -102,8 +103,13 @@ fn enter(u: &user::User, command: &[String]) -> ! {
         }
     }
     let wants_desktop = command.is_empty() && Mode::current() == Mode::Console && greeter::is_person(u);
-    if wants_desktop && greeter::start_desktop(u) {
-        process::exit_now(0);
+    if wants_desktop {
+        match greeter::start_desktop(u) {
+            Ending::Left => process::exit_now(0),
+            Ending::PowerOff => greeter::power_off(),
+            Ending::Restart => greeter::restart(),
+            Ending::Failed => {}
+        }
     }
     log_authentication(Severity::Notice, &format!("LOGIN {}", u.name));
     session::note_login(u);

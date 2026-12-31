@@ -19,10 +19,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxacpi"
+version = "0.1.0"
+dependencies = [
+ "hxaml",
+ "hxproto",
+ "hxrt",
+]
+
+[[package]]
+name = "hxaml"
+version = "0.1.0"
+
+[[package]]
 name = "hxaudio"
 version = "0.1.0"
 dependencies = [
  "hxdriver",
+ "hxhda",
  "hxmath",
  "hxproto",
  "hxrt",
@@ -143,6 +157,10 @@ dependencies = [
  "hxproto",
  "hxrt",
 ]
+
+[[package]]
+name = "hxhda"
+version = "0.1.0"
 
 [[package]]
 name = "hxheap"

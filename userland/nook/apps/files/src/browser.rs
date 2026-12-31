@@ -12,7 +12,7 @@ use nook_ui::app::{
 };
 use nook_ui::desktop;
 use nook_ui::session::{Child, Launch, Session};
-use nook_ui::{Key, NodeId, Response, Spec, icons};
+use nook_ui::{Key, NodeId, Response, Row, Spec, icons};
 
 use crate::model::{Browser, Item, Transfer, describe, free_name, valid_name};
 
@@ -61,11 +61,6 @@ struct Tools {
     new_folder: NodeId,
 }
 
-struct Row {
-    node: NodeId,
-    item: Item,
-}
-
 struct Rename {
     bar: NodeId,
     entry: NodeId,
@@ -82,7 +77,7 @@ pub struct Files<'c> {
     status: NodeId,
     count: NodeId,
     places: Vec<(NodeId, String)>,
-    rows: Vec<Row>,
+    items: Vec<Item>,
     rename: Rename,
     clipboard: Option<(String, Transfer)>,
     deleting: Option<String>,
@@ -182,11 +177,21 @@ impl<'c> Files<'c> {
         let places = places(home_directory().as_deref())
             .into_iter()
             .map(|(label, path)| {
-                let node = ui.add(side, Spec::item(label).icon(place_icon(label)).class("side-item"));
+                let node = ui.add(
+                    side,
+                    Spec::item(label)
+                        .icon(place_icon(label))
+                        .class("side-item")
+                        .drop_target(),
+                );
                 (node, path)
             })
             .collect();
-        let list = ui.add(body, Spec::new("list").scroll().grow(1).class("files"));
+        let list = Spec::new("list")
+            .grow(1)
+            .class("files")
+            .placeholder("This folder is empty");
+        let list = ui.add_virtual_list(body, list);
         let bar = ui.add(content, Spec::new("box").row().class("rename-bar"));
         ui.add(bar, Spec::label("Name").class("field-label"));
         let entry = ui.add(bar, Spec::entry("").single_line().grow(1));
@@ -204,7 +209,7 @@ impl<'c> Files<'c> {
             status,
             count,
             places,
-            rows: Vec::new(),
+            items: Vec::new(),
             rename: Rename {
                 bar,
                 entry,
@@ -228,25 +233,24 @@ impl<'c> Files<'c> {
         let items = self.browser.items();
         let directory = self.browser.directory.clone();
         let ui = self.window.ui();
-        ui.remove_children(self.list);
-        self.rows = items
-            .into_iter()
+        let rows = items
+            .iter()
             .map(|item| {
                 let icon = match item.folder {
                     true => &icons::FOLDER,
                     false if item.name.ends_with(DESKTOP_SUFFIX) => &icons::APPLICATION,
                     false => &icons::DOCUMENT,
                 };
-                let spec = Spec::item(&item.name).icon(icon).class("file");
-                let spec = if item.folder { spec.class("folder") } else { spec };
-                let node = ui.add(self.list, spec);
-                Row { node, item }
+                let row = Row::new(&item.name).icon(icon).class("file").draggable();
+                match item.folder {
+                    true => row.class("folder").accepts_drops(),
+                    false => row,
+                }
             })
             .collect();
-        if self.rows.is_empty() {
-            ui.add(self.list, Spec::label("This folder is empty").class("hint"));
-        }
-        let count = match self.rows.len() {
+        ui.set_rows(self.list, rows);
+        self.items = items;
+        let count = match self.items.len() {
             1 => String::from("1 item"),
             n => format!("{n} items"),
         };
@@ -263,7 +267,7 @@ impl<'c> Files<'c> {
         self.show_path(&directory);
         self.sync_menus();
         self.announce = true;
-        println!("nook-files: showing {directory} ({} items)", self.rows.len());
+        println!("nook-files: showing {directory} ({} items)", self.items.len());
     }
 
     fn show_path(&mut self, directory: &str) {
@@ -315,17 +319,48 @@ impl<'c> Files<'c> {
     }
 
     fn selected(&mut self) -> Option<Item> {
-        let ui = self.window.ui();
-        self.rows.iter().find(|r| ui.is_checked(r.node)).map(|r| r.item.clone())
+        let index = self.window.ui().selected_row(self.list)?;
+        self.items.get(index).cloned()
     }
 
-    fn row_of(&self, node: NodeId) -> Option<&Row> {
-        self.rows.iter().find(|r| r.node == node)
+    fn item_at(&mut self, node: NodeId) -> Option<Item> {
+        let (list, index) = self.window.ui().row_of(node)?;
+        (list == self.list).then(|| self.items.get(index).cloned())?
+    }
+
+    fn drop_item(&mut self, source: NodeId, target: NodeId) {
+        let Some(item) = self.item_at(source) else {
+            return;
+        };
+        let place = self
+            .places
+            .iter()
+            .find(|(node, _)| *node == target)
+            .map(|(_, p)| p.clone());
+        let folder = match place {
+            Some(path) => path,
+            None => match self.item_at(target).filter(|i| i.folder) {
+                Some(folder) => self.browser.path_of(&folder.name),
+                None => return,
+            },
+        };
+        let source = self.browser.path_of(&item.name);
+        if folder == self.browser.directory || folder == source || folder.starts_with(&format!("{source}/")) {
+            return;
+        }
+        let name = free_name(&folder, &item.name);
+        let result = rename_path(&source, &join(&folder, &name));
+        let moved = result.is_ok();
+        if moved {
+            println!("nook-files: moved {} into {folder}", item.name);
+            self.reload();
+        }
+        self.report("move", result);
     }
 
     fn select_named(&mut self, name: &str) {
-        if let Some(node) = self.rows.iter().find(|r| r.item.name == name).map(|r| r.node) {
-            self.window.ui().select(node);
+        if let Some(index) = self.items.iter().position(|item| item.name == name) {
+            self.window.ui().select_row(self.list, Some(index));
             self.show_selection();
         }
     }
@@ -380,10 +415,13 @@ impl<'c> Files<'c> {
         if !core::mem::take(&mut self.announce) {
             return;
         }
-        for row in &self.rows {
-            let at = self.window.on_screen(self.window.frame_of(row.node));
+        for (index, item) in self.items.iter().enumerate() {
+            let Some(node) = self.window.ui().row_node(self.list, index) else {
+                continue;
+            };
+            let at = self.window.on_screen(self.window.frame_of(node));
             let (x, y) = (at.x + at.width as i32 / 3, at.y + at.height as i32 / 2);
-            println!("nook-files: item {} at {x},{y}", row.item.name);
+            println!("nook-files: item {} at {x},{y}", item.name);
         }
         let list = self.window.on_screen(self.window.frame_of(self.list));
         let (x, y) = (list.x + list.width as i32 / 2, list.y + list.height as i32 - 12);
@@ -588,13 +626,11 @@ impl<'c> Files<'c> {
     }
 
     fn context_menu(&mut self, node: Option<NodeId>, x: i32, y: i32) {
-        let item = node.and_then(|n| self.row_of(n)).map(|r| r.item.clone());
+        let item = node.and_then(|n| self.item_at(n));
         match &item {
             Some(item) => self.select_named(&item.name),
             None => {
-                for row in &self.rows {
-                    self.window.ui().set_checked(row.node, false);
-                }
+                self.window.ui().select_row(self.list, None);
                 self.show_selection();
             }
         }
@@ -705,13 +741,14 @@ impl<'c> Files<'c> {
                 }
             }
             Response::Selected(id) if self.selected_place(id) => {}
-            Response::Selected(_) => self.show_selection(),
+            Response::Picked(..) => self.show_selection(),
             Response::Activated(id) if id == self.rename.entry => self.finish_rename(),
-            Response::Activated(id) => {
-                if let Some(item) = self.row_of(id).map(|r| r.item.clone()) {
+            Response::Opened(list, index) if list == self.list => {
+                if let Some(item) = self.items.get(index).cloned() {
                     self.open_item(&item);
                 }
             }
+            Response::Dropped(source, target) => self.drop_item(source, target),
             Response::Secondary(node, x, y) => self.context_menu(node, x, y),
             Response::Key(Key::Delete) => self.ask_delete(),
             Response::Key(Key::Backspace) => return self.command(UP),

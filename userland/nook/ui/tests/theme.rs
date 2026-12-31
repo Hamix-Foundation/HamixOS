@@ -1,7 +1,7 @@
 use hxdraw::{Axis, Color, ImageMut, Rect};
 use nook_ui::css::{self, Combinator};
 use nook_ui::style::Fill;
-use nook_ui::{DEFAULT_THEME, Element, Face, Fonts, Key, Response, Spec, State, Style, Theme, Ui, icons};
+use nook_ui::{DEFAULT_THEME, Element, Face, Fonts, Key, NodeId, ROOT, Response, Spec, State, Style, Theme, Ui, icons};
 
 fn element<'a>(tag: &'a str, classes: &'a [&'a str], state: State) -> Element<'a> {
     Element {
@@ -119,19 +119,23 @@ fn shipped_theme_parses_completely() {
     assert_eq!(button.borders.top.color, Color::rgb(0x3e, 0x41, 0x45));
 }
 
-fn welcome() -> (Ui, usize, usize, usize, usize) {
+fn second(ui: &Ui, list: NodeId) -> NodeId {
+    ui.children(list)[1]
+}
+
+fn welcome() -> (Ui, NodeId, NodeId, NodeId, NodeId) {
     let mut ui = Ui::new(
         Theme::parse(DEFAULT_THEME),
         Fonts::bitmap_only().unwrap(),
         Spec::new("window"),
     );
-    let body = ui.add(0, Spec::new("box").row().grow(1));
+    let body = ui.add(ROOT, Spec::new("box").row().grow(1));
     let list = ui.add(body, Spec::new("list").scroll().grow(1));
     let first = ui.add(list, Spec::item("English").checked(true));
     for _ in 0..20 {
         ui.add(list, Spec::item("Other"));
     }
-    let footer = ui.add(0, Spec::new("box").row().class("footer"));
+    let footer = ui.add(ROOT, Spec::new("box").row().class("footer"));
     ui.add(footer, Spec::new("box").grow(1));
     let install = ui.add(footer, Spec::button("Install").disabled(true));
     let try_it = ui.add(footer, Spec::button("Try").class("primary"));
@@ -161,8 +165,8 @@ fn layout_paint_and_events_follow_the_tree() {
     let mut image = ImageMut::new(&mut pixels, 400, 300, 400).unwrap();
     ui.render(&mut image, Rect::sized(400, 300));
     assert!(ui.frame(first).y < before);
-    assert!(matches!(ui.key(Key::Down, false), Some(Response::Selected(n)) if n == first + 1));
-    assert!(ui.is_checked(first + 1) && !ui.is_checked(first));
+    assert!(matches!(ui.key(Key::Down, false), Some(Response::Selected(n)) if n == second(&ui, list)));
+    assert!(ui.is_checked(second(&ui, list)) && !ui.is_checked(first));
     assert_eq!(ui.key(Key::Tab, false), None);
     assert_eq!(ui.key(Key::Enter, false), Some(Response::Clicked(try_it)));
     assert_eq!(ui.key(Key::Ctrl('s'), false), Some(Response::Command('s')));
@@ -177,7 +181,7 @@ fn noto() -> Fonts {
 #[test]
 fn editor_edits_text_and_follows_the_caret() {
     let mut ui = Ui::new(Theme::parse(DEFAULT_THEME), noto(), Spec::new("window"));
-    let editor = ui.add(0, Spec::editor("ab").grow(1));
+    let editor = ui.add(ROOT, Spec::editor("ab").grow(1));
     ui.focus(editor);
     let mut pixels = vec![0u32; 300 * 120];
     let mut image = ImageMut::new(&mut pixels, 300, 120, 300).unwrap();
@@ -208,8 +212,8 @@ fn editor_edits_text_and_follows_the_caret() {
 #[test]
 fn vector_text_and_icons_render() {
     let mut ui = Ui::new(Theme::parse(DEFAULT_THEME), noto(), Spec::new("window"));
-    let label = ui.add(0, Spec::label("Hamix").icon(&icons::NEW));
-    let logo = ui.add(0, Spec::image(&icons::LOGO));
+    let label = ui.add(ROOT, Spec::label("Hamix").icon(&icons::NEW));
+    let logo = ui.add(ROOT, Spec::image(&icons::LOGO));
     let mut pixels = vec![0u32; 200 * 100];
     let mut image = ImageMut::new(&mut pixels, 200, 100, 200).unwrap();
     ui.render(&mut image, Rect::sized(200, 100));
@@ -457,7 +461,7 @@ fn uppercase_text_is_measured_and_inherited() {
         noto(),
         Spec::new("window"),
     );
-    let row = ui.add(0, Spec::new("box").row());
+    let row = ui.add(ROOT, Spec::new("box").row());
     let plain = ui.add(row, Spec::label("theme"));
     let loud = ui.add(row, Spec::label("theme").class("loud"));
     let mut pixels = vec![0u32; 200 * 40];

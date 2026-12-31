@@ -2,16 +2,22 @@
 
 extern crate alloc;
 
+pub mod access;
 #[cfg(target_os = "hamixos")]
 pub mod app;
 mod arc;
+mod controls;
 pub mod css;
 pub mod cursor;
 pub mod desktop;
+mod dnd;
 mod edit;
 pub mod fonts;
+mod history;
 pub mod icons;
+mod list;
 mod motion;
+mod nodes;
 mod paint;
 mod roller;
 #[cfg(target_os = "hamixos")]
@@ -31,8 +37,10 @@ pub mod widgets;
 pub mod zones;
 
 pub use cursor::Cursor;
+pub use edit::Modifiers;
 pub use fonts::{Face, Fonts};
 pub use hxkeymap::{Key, Layout, LayoutNumber, MAX_GROUPS as MAX_LAYOUTS, Shortcut};
+pub use list::{Column, Row};
 pub use roller::Roller;
 pub use style::Style;
 pub use theme::{Element, State, Theme, ThemeError};
