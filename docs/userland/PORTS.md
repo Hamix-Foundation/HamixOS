@@ -145,7 +145,7 @@ cargo xtask port --arch x86_64 -- hxweb-media # FFmpeg і /usr/libexec/hxweb-med
 | Порт | Версія | Ліцензія | Що зроблено |
 |---|---|---|---|
 | `ffmpeg` | 9.1 | LGPL-2.1-or-later | статичні бібліотеки лише з декодерами H.264, VP8, VP9, AAC, MP3, Opus, Vorbis, FLAC і PCM |
-| `hxweb-media` | з `browser/media` | GPL-3.0-or-later | окремий процес плеєра, `pledge("stdio audio")`, звук через `/dev/dsp` |
+| `hxweb-media` | з `browser/media` (потрібен `cargo xtask nook-browser`) | GPL-3.0-or-later | окремий процес плеєра, `pledge("stdio audio")`, звук через `/dev/dsp` |
 
 Перевірка: крок браузера в `cargo xtask system --desktop` відтворює короткий ролик, якщо порт зібрано.
 

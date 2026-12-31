@@ -2,7 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-const EVERYTHING_DEPENDS_ON: [&str; 4] = ["Cargo.toml", ".cargo/", "microhx/config/", "rust-toolchain"];
+use crate::nook_browser;
+
+const EVERYTHING_DEPENDS_ON: [&str; 5] = [
+    "Cargo.toml",
+    nook_browser::WORKSPACE,
+    ".cargo/",
+    "microhx/config/",
+    "rust-toolchain",
+];
 const TARGET_SPEC_FOLDER: &str = "userland/targets/";
 const STD_FOLDER: &str = "userland/std/";
 const LIBC: &str = "hxlibc";
@@ -121,7 +129,30 @@ fn git(root: &Path, arguments: &[&str]) -> Result<Vec<String>, String> {
 pub fn files(root: &Path) -> Result<Vec<String>, String> {
     let mut files = git(root, &["diff", "--name-only", "@{upstream}"])?;
     files.extend(git(root, &["ls-files", "--others", "--exclude-standard"])?);
+    files.extend(files_of_browser(&root.join(nook_browser::FOLDER)));
     Ok(files)
+}
+
+fn files_of_browser(folder: &Path) -> Vec<String> {
+    if !folder.join(".git").exists() {
+        return Vec::new();
+    }
+    let committed = git(folder, &["diff", "--name-only", "@{upstream}"]).unwrap_or_default();
+    let status = ["status", "--porcelain", "--no-renames", "--untracked-files=all"];
+    let edited = git(folder, &status).unwrap_or_default();
+    let edited = edited.iter().filter_map(|line| line.get(3..)).map(String::from);
+    let named = committed.into_iter().chain(edited);
+    named.map(|file| format!("{}/{file}", nook_browser::FOLDER)).collect()
+}
+
+fn manifests_of_browser(root: &Path) -> Vec<String> {
+    let packages = std::fs::read_dir(root.join(nook_browser::FOLDER)).into_iter().flatten();
+    let folders = packages.flatten().map(|entry| entry.path());
+    let manifests = folders.flat_map(|folder| [folder.join("Cargo.toml"), folder.join("core/Cargo.toml")]);
+    let inside = manifests.filter(|m| m.is_file());
+    inside
+        .filter_map(|m| m.strip_prefix(root).ok()?.to_str().map(String::from))
+        .collect()
 }
 
 pub fn affected(root: &Path, files: &[String], std_members: &[&str]) -> Result<Affected, String> {
@@ -134,7 +165,7 @@ pub fn affected(root: &Path, files: &[String], std_members: &[&str]) -> Result<A
         "*Cargo.toml",
     ];
     let mut packages = BTreeMap::new();
-    for manifest in git(root, &listed)? {
+    for manifest in git(root, &listed)?.into_iter().chain(manifests_of_browser(root)) {
         let folder = Path::new(&manifest)
             .parent()
             .map_or_else(PathBuf::new, Path::to_path_buf);

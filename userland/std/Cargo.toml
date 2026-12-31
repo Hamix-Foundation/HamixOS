@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry", "../../browser/processes"]
+members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,37 +12,7 @@ debug = "line-tables-only"
 incremental = false
 opt-level = 1
 
-[profile.dev.package.hxweb]
-opt-level = 3
-
-[profile.dev.package.hxweb-js]
-opt-level = 3
-
-[profile.dev.package.hxweb-scene]
-opt-level = 3
-
-[profile.dev.package.hximage]
-opt-level = 3
-
-[profile.dev.package.hxinflate]
-opt-level = 3
-
-[profile.dev.package.hxweb-tls]
-opt-level = 3
-
-[profile.dev.package.hxweb-net]
-opt-level = 3
-
-[profile.dev.package.hxdraw]
-opt-level = 3
-
-[profile.dev.package.hxfont]
-opt-level = 3
-
 [profile.dev.package.hxsign]
-opt-level = 3
-
-[profile.dev.package.hxweb-wire]
 opt-level = 3
 
 [profile.release]

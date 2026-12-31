@@ -985,6 +985,7 @@ fn configure(arch: Arch, port: &Foreign, options: &[&str]) -> Result<(), String>
 }
 
 fn helper(arch: Arch, port: &Foreign, manifest: &str, binary: &str, install: &str) -> Result<(), String> {
+    crate::nook_browser::require()?;
     let target_dir = build_dir(arch, port.name).join("target");
     let mut cmd = userland::cargo_with_std("build", arch, &userland::c_abi_libc(arch, false))?;
     cmd.arg("--release")

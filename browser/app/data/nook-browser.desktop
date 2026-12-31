@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Nook Browser
-Comment=Browse the web
-Exec=nook-browser
-Icon=nook-browser
-Terminal=false
-Categories=Network;WebBrowser;
-Keywords=internet;web;search;wikipedia;site;

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::board::Board;
-use crate::{Arch, cargo, root, run_step, stdport};
+use crate::{Arch, cargo, nook_browser, root, run_step, stdport};
 
 pub struct Program {
     pub package: &'static str,
@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 39] = [
+pub const PROGRAMS: [Program; 38] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -192,11 +192,6 @@ pub const PROGRAMS: [Program; 39] = [
         path: "bin/nook-terminal",
     },
     Program {
-        package: "nook-browser",
-        bin: "nook-browser",
-        path: "bin/nook-browser",
-    },
-    Program {
         package: "hxusb",
         bin: "hxusb",
         path: "bin/hxusb",
@@ -261,22 +256,7 @@ const SHARED_LINK_FLAGS: [&str; 14] = [
 ];
 const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
-pub const STD_PROGRAMS: [Program; 11] = [
-    Program {
-        package: "hxweb-processes",
-        bin: "nook-browser-wayland",
-        path: "usr/libexec/nook-browser-wayland",
-    },
-    Program {
-        package: "hxweb-processes",
-        bin: "hxweb-page",
-        path: "usr/libexec/hxweb-page",
-    },
-    Program {
-        package: "hxweb-processes",
-        bin: "hxweb-fetch",
-        path: "usr/libexec/hxweb-fetch",
-    },
+pub const STD_PROGRAMS: [Program; 8] = [
     Program {
         package: "hxstd-test",
         bin: "hxstd-test",
@@ -533,16 +513,13 @@ pub const ASSET_DIRECTORIES: [&str; 10] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 18] = [
+const ASSET_SOURCES: [(&str, &str, &str); 15] = [
     (
         "userland/nook/wallpapers/previews",
         ".jpg",
         "usr/share/nook/wallpapers/previews",
     ),
     ("userland/nook/wallpapers", ".jpg", "usr/share/nook/wallpapers"),
-    ("browser/roots", ".pem", "etc/ssl"),
-    ("browser/app/data", ".desktop", "usr/share/applications"),
-    ("browser/app/data", ".svg", "usr/share/icons/hicolor/scalable/apps"),
     ("userland/nook/icons", ".svg", "usr/share/icons/hicolor/scalable/apps"),
     ("userland/nook/apps/notepad/data", ".desktop", "usr/share/applications"),
     (
@@ -580,7 +557,8 @@ const ASSET_SOURCES: [(&str, &str, &str); 18] = [
 
 pub fn desktop_assets() -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut assets = Vec::new();
-    for (source, suffix, target) in ASSET_SOURCES {
+    let of_browser = nook_browser::ASSET_SOURCES.iter().filter(|_| nook_browser::is_here());
+    for (source, suffix, target) in ASSET_SOURCES.iter().chain(of_browser) {
         let dir = root().join(source);
         let listing = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut files: Vec<PathBuf> = listing
@@ -642,7 +620,7 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 42] = [
+pub const PACKAGES: [&str; 41] = [
     "hxdev",
     "hxslot",
     "hxswap",
@@ -683,7 +661,6 @@ pub const PACKAGES: [&str; 42] = [
     "nook-settings",
     "nook-about",
     "nook-terminal",
-    "nook-browser",
     "hxwayland",
 ];
 
@@ -879,11 +856,22 @@ pub fn cargo_user(subcommand: &str, arch: Arch) -> Command {
 
 pub const PACKAGED_PROGRAMS: [&str; 1] = ["clicker"];
 
-pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<Vec<(String, PathBuf)>, String> {
-    let mut cmd = cargo_user("build", arch);
-    for p in PROGRAMS {
+fn build_programs(mut cmd: Command, programs: &[Program], release: bool) -> Result<(), String> {
+    for p in programs {
         cmd.args(["-p", p.package]);
     }
+    if release {
+        cmd.arg("--release");
+    }
+    let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
+    match status.success() {
+        true => Ok(()),
+        false => Err("building user space failed".into()),
+    }
+}
+
+pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut cmd = cargo_user("build", arch);
     for package in PACKAGED_PROGRAMS {
         cmd.args(["-p", package]);
     }
@@ -892,27 +880,33 @@ pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<
     if !features.is_empty() {
         cmd.arg("--features").arg(features.join(","));
     }
-    if release {
-        cmd.arg("--release");
-    }
-    let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
-    if !status.success() {
-        return Err(format!("building user space for {} failed", arch.name()));
+    build_programs(cmd, &PROGRAMS, release)?;
+    let has_browser = nook_browser::is_here();
+    if has_browser {
+        build_programs(
+            nook_browser::cargo_user("build", arch),
+            &nook_browser::PROGRAMS,
+            release,
+        )?;
     }
     let dir = output_dir(arch, release);
     let stripped = dir.join("initrd");
     std::fs::create_dir_all(&stripped).map_err(|e| format!("{}: {e}", stripped.display()))?;
     let libc = stdport::export_c_abi(&dir.join(LIBC_ARCHIVE), &c_abi_dir(arch, release))?;
     let std_dir = build_std(arch, release, &libc)?;
+    let of_browser = nook_browser::PROGRAMS.iter().filter(|_| has_browser);
     let rust = PROGRAMS
         .iter()
+        .chain(of_browser)
         .map(|p| strip_debug(&dir.join(p.bin), &stripped.join(p.bin)).map(|out| (p.path.to_string(), out)));
     let c = C_PROGRAMS.iter().map(|p| {
         build_c(arch, p, &dir, &libc)
             .and_then(|elf| strip_debug(&elf, &stripped.join(p.bin)).map(|out| (p.path.to_string(), out)))
     });
+    let of_browser = nook_browser::STD_PROGRAMS.iter().filter(|_| has_browser);
     let with_std = STD_PROGRAMS
         .iter()
+        .chain(of_browser)
         .map(|p| strip_debug(&std_dir.join(p.bin), &stripped.join(p.bin)).map(|out| (p.path.to_string(), out)));
     let ports = crate::ports::installed(arch).into_iter().map(Ok);
     rust.chain(c).chain(with_std).chain(ports).collect()
@@ -933,12 +927,12 @@ pub fn c_abi_libc(arch: Arch, release: bool) -> PathBuf {
     c_abi_dir(arch, release).join(LIBC_ARCHIVE)
 }
 
-pub fn check_std_packages(root: &Path) -> Result<(), String> {
+pub fn check_std_packages(root: &Path, workspace: &str) -> Result<(), String> {
     let mut resolve = cargo();
     resolve.args(["metadata", "--offline", "--format-version", "1", "--manifest-path"]);
-    resolve.arg(root.join(STD_WORKSPACE)).stdout(Stdio::null());
-    run_step("packages of std programs", &mut resolve)?;
-    let lock = root.join(STD_WORKSPACE).with_file_name("Cargo.lock");
+    resolve.arg(root.join(workspace)).stdout(Stdio::null());
+    run_step(&format!("packages of {workspace}"), &mut resolve)?;
+    let lock = root.join(workspace).with_file_name("Cargo.lock");
     let lock = std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
     let foreign = lock.split("[[package]]").filter(|p| p.contains("source = "));
     let names: Vec<&str> = foreign.filter_map(|p| p.split('"').nth(1)).collect();
@@ -948,9 +942,9 @@ pub fn check_std_packages(root: &Path) -> Result<(), String> {
     }
 }
 
-pub fn cargo_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Command, String> {
+pub fn cargo_std(subcommand: &str, arch: Arch, libc: &Path, workspace: &str) -> Result<Command, String> {
     let mut cmd = cargo_with_std(subcommand, arch, libc)?;
-    cmd.args(["--manifest-path", STD_WORKSPACE, "--target-dir", STD_TARGET_DIR]);
+    cmd.args(["--manifest-path", workspace, "--target-dir", STD_TARGET_DIR]);
     Ok(cmd)
 }
 
@@ -972,13 +966,10 @@ pub fn cargo_with_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Comma
 }
 
 fn build_std(arch: Arch, release: bool, libc: &Path) -> Result<PathBuf, String> {
-    let mut cmd = cargo_std("build", arch, libc)?;
-    if release {
-        cmd.arg("--release");
-    }
-    let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
-    if !status.success() {
-        return Err(format!("building std programs for {} failed", arch.name()));
+    build_programs(cargo_std("build", arch, libc, STD_WORKSPACE)?, &STD_PROGRAMS, release)?;
+    if nook_browser::is_here() {
+        let command = cargo_std("build", arch, libc, nook_browser::STD_WORKSPACE)?;
+        build_programs(command, &nook_browser::STD_PROGRAMS, release)?;
     }
     Ok(root()
         .join(STD_TARGET_DIR)

@@ -648,7 +648,7 @@ fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, record
     if has(Part::Files) {
         files(machine, width, height)?;
     }
-    if has(Part::Browser) {
+    if has(Part::Browser) && has_browser() {
         browser(machine, opts.arch, (width, height), &dump.with_extension("browser.ppm"))?;
     }
     if has(Part::Terminal) {
@@ -1146,6 +1146,14 @@ fn tray(machine: &mut Machine, width: usize, height: usize) -> Result<(), String
 
 const PAGE_BUDGET: Duration = Duration::from_secs(60);
 
+fn has_browser() -> bool {
+    let is_here = crate::nook_browser::is_here();
+    if !is_here {
+        println!("xtask: Nook Browser is not checked, it is not in browser/");
+    }
+    is_here
+}
+
 fn start_browser(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
     let start = reported(machine, NOOK_START)?;
     click(machine, start, width, height)?;
@@ -1210,7 +1218,7 @@ fn browse(machine: &mut Machine, pages: &[String], dump: &Path) -> Result<(), St
 }
 
 fn page_stays_painted(machine: &mut Machine, dump: &Path) -> Result<(), String> {
-    let (r, g, b) = crate::browser::PAGE_COLOR;
+    let (r, g, b) = crate::test_site::PAGE_COLOR;
     for step in 0..STEADY_STEPS {
         machine.press(["ctrl-l", "esc", "ctrl-r"][step % 3])?;
         for _ in 0..STEADY_FRAMES {
@@ -1253,13 +1261,13 @@ fn appears(machine: &mut Machine, dump: &Path, colour: Colour, least: usize, wha
 }
 
 fn picture_appears(machine: &mut Machine, dump: &Path) -> Result<(), String> {
-    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    let (r, g, b) = crate::test_site::PICTURE_COLOR;
     appears(machine, dump, Colour(r, g, b), 64 * 64, "the picture")
 }
 
 const PLAYER_FILE: &str = "usr/libexec/hxweb-media";
 
-fn film_plays(machine: &mut Machine, arch: Arch, site: &str, visits: &crate::browser::Visits) -> Result<(), String> {
+fn film_plays(machine: &mut Machine, arch: Arch, site: &str, visits: &crate::test_site::Visits) -> Result<(), String> {
     if !crate::ports::installed(arch)
         .iter()
         .any(|(path, _)| path == PLAYER_FILE)
@@ -1280,7 +1288,7 @@ fn film_plays(machine: &mut Machine, arch: Arch, site: &str, visits: &crate::bro
 const ZOOMED_PICTURE: usize = 75 * 75;
 
 fn page_fills_the_screen(machine: &mut Machine, dump: &Path, wanted: bool) -> Result<(), String> {
-    let (r, g, b) = crate::browser::PAGE_COLOR;
+    let (r, g, b) = crate::test_site::PAGE_COLOR;
     let started = Instant::now();
     while started.elapsed() < STEP_BUDGET {
         let image = dump_screen(machine, dump, None)?;
@@ -1298,7 +1306,7 @@ fn window_tools(machine: &mut Machine, dump: &Path) -> Result<(), String> {
     for _ in 0..2 {
         machine.press("ctrl-equal")?;
     }
-    let (r, g, b) = crate::browser::PICTURE_COLOR;
+    let (r, g, b) = crate::test_site::PICTURE_COLOR;
     appears(machine, dump, Colour(r, g, b), ZOOMED_PICTURE, "the larger picture")?;
     machine.press("ctrl-f")?;
     type_text(machine, "ham")?;
@@ -1324,7 +1332,7 @@ fn window_tools(machine: &mut Machine, dump: &Path) -> Result<(), String> {
 }
 
 fn browser(machine: &mut Machine, arch: Arch, (width, height): (usize, usize), dump: &Path) -> Result<(), String> {
-    let (port, visits) = crate::browser::start()?;
+    let (port, visits) = crate::test_site::start()?;
     let site = format!("http://10.0.2.2:{port}/");
     start_browser(machine, width, height)?;
     open_page(machine, &site)?;
@@ -1490,7 +1498,9 @@ fn terminal(machine: &mut Machine, width: usize, height: usize, ports: Ports, du
     wayland_client(machine)?;
     resize_outline(machine, width, height, dump)?;
     packaged_apps(machine, ports.light)?;
-    wayland_browser(machine, dump)?;
+    if has_browser() {
+        wayland_browser(machine, dump)?;
+    }
     if ports.light {
         havoc(machine)?;
         type_text(machine, "fastfetch\n")?;
@@ -1933,6 +1943,9 @@ pub fn test_volume(arch: Arch) -> PathBuf {
 }
 
 pub fn system(opts: &Options, scratch: PathBuf) -> Result<(), String> {
+    if !opts.pages.is_empty() || opts.parts.contains(&Part::Browser) {
+        crate::nook_browser::require()?;
+    }
     let image = test_volume(opts.arch);
     crate::volume::for_test(&image)?;
     session(opts, scratch)?;

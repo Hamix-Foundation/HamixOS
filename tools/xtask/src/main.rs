@@ -1,6 +1,5 @@
 mod abi;
 mod board;
-mod browser;
 mod builder;
 mod changed;
 mod clean;
@@ -13,6 +12,7 @@ mod iso;
 #[path = "../../../microhx/kernel/config.rs"]
 mod kconfig;
 mod logo;
+mod nook_browser;
 mod pantry;
 mod pe;
 mod ports;
@@ -27,6 +27,7 @@ mod software;
 mod stdport;
 mod symbols;
 mod system;
+mod test_site;
 mod userland;
 mod volume;
 
@@ -36,7 +37,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {
@@ -1259,135 +1260,6 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn media_libraries_exist() -> bool {
-    let names = [
-        "libavformat",
-        "libavcodec",
-        "libswscale",
-        "libswresample",
-        "libva",
-        "libpulse",
-    ];
-    let found = Command::new("pkg-config").arg("--exists").args(names).status();
-    found.is_ok_and(|status| status.success())
-}
-
-fn build_helper(folder: &str, name: &str) -> Option<PathBuf> {
-    let target = root().join("target").join(folder);
-    let mut build = cargo();
-    build
-        .args(["build", "--release", "--manifest-path"])
-        .arg(root().join("browser").join(folder).join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target);
-    run_step(name, &mut build).ok()?;
-    Some(target.join("release").join(name))
-}
-
-const PROFILED_SOURCES: [&str; 6] = [
-    "browser/engine/src",
-    "browser/js/src",
-    "browser/scene/src",
-    "browser/wire/src",
-    "browser/linux/src",
-    "browser/wayland/src",
-];
-
-fn compile_browser(folder: &str, flags: Option<String>) -> Result<PathBuf, String> {
-    let target = root().join("target").join(folder);
-    let mut build = cargo();
-    build
-        .args([
-            "build",
-            "--release",
-            "-p",
-            "nook-browser-linux",
-            "--bin",
-            "nook-browser",
-        ])
-        .env("CARGO_TARGET_DIR", &target);
-    if let Some(flags) = flags {
-        let given = std::env::var("RUSTFLAGS").unwrap_or_default();
-        build.env("RUSTFLAGS", format!("{given} {flags}").trim());
-    }
-    run_step("nook-browser-linux", &mut build)?;
-    Ok(target.join("release").join("nook-browser"))
-}
-
-fn newest(folder: &Path) -> Option<SystemTime> {
-    let entries = std::fs::read_dir(folder).ok()?;
-    let ages = entries.flatten().filter_map(|entry| match entry.path() {
-        path if path.is_dir() => newest(&path),
-        path => path.metadata().and_then(|m| m.modified()).ok(),
-    });
-    ages.max()
-}
-
-fn is_current(profile: &Path) -> bool {
-    let Ok(made) = profile.metadata().and_then(|m| m.modified()) else {
-        return false;
-    };
-    PROFILED_SOURCES
-        .iter()
-        .all(|folder| newest(&root().join(folder)).is_none_or(|changed| changed <= made))
-}
-
-fn train_browser(profile: &Path) -> Result<(), String> {
-    let samples = root().join("target/pgo/samples");
-    if samples.exists() {
-        std::fs::remove_dir_all(&samples).map_err(|e| format!("{}: {e}", samples.display()))?;
-    }
-    println!("browser: measuring a training page, so that the compiler knows the busy code");
-    let flags = format!("-Cprofile-generate={}", samples.display());
-    let program = compile_browser("pgo/measured", Some(flags))?;
-    run_step("training", Command::new(program).arg("--train"))?;
-    let mut merge = Command::new("llvm-profdata");
-    merge.arg("merge").arg("-o").arg(profile).arg(&samples);
-    run_step("llvm-profdata", &mut merge)
-}
-
-fn build_browser() -> Result<PathBuf, String> {
-    let profile = root().join("target/pgo/browser.profdata");
-    let has_tool = Command::new("llvm-profdata")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if has_tool
-        && !is_current(&profile)
-        && let Err(problem) = train_browser(&profile)
-    {
-        println!("browser: no profile, building without one ({problem})");
-    }
-    println!("browser: building the browser, after a change this takes a few minutes");
-    if has_tool && profile.exists() {
-        let flags = format!("-Cprofile-use={}", profile.display());
-        return compile_browser("pgo/used", Some(flags));
-    }
-    println!("browser: without llvm-profdata (package llvm) the browser is about a quarter slower");
-    compile_browser("", None)
-}
-
-fn open_browser(pages: &[String]) -> Result<(), String> {
-    let player = media_libraries_exist()
-        .then(|| build_helper("media", "hxweb-media"))
-        .flatten();
-    if player.is_none() {
-        println!("browser: sound and video are off (they need the FFmpeg, libva and PulseAudio libraries and clang)");
-    }
-    let painter = build_helper("gpu", "hxweb-gpu");
-    if painter.is_none() {
-        println!("browser: the GPU painter is off, WebGL is drawn on the processor");
-    }
-    let program = build_browser()?;
-    println!("browser: opening the window");
-    let mut command = Command::new(program);
-    for (variable, path) in [("HXWEB_MEDIA", player), ("HXWEB_GPU", painter)] {
-        if let Some(path) = path {
-            command.env(variable, path);
-        }
-    }
-    run_step("browser", command.args(pages))
-}
-
 fn run(opts: &Options) -> Result<(), String> {
     let images = build(opts, true)?;
     let status = qemu_command(opts, &images)?
@@ -1616,12 +1488,8 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 38] = [
-    "hxweb-fuzz",
+const HOST_LINTED: [&str; 24] = [
     "xtask",
-    "nook-browser-linux",
-    "nook-browser-wayland",
-    "nook-browser-core",
     "microhx-model",
     "hxcrypt",
     "hxsign",
@@ -1643,24 +1511,11 @@ const HOST_LINTED: [&str; 38] = [
     "nook-ui-framework",
     "hxregex",
     "hxwayland-wire",
-    "hxweb-tls",
-    "hxweb-tls-library",
     "hxinflate",
-    "hxweb-brotli",
-    "hxweb-gl",
     "hximage",
-    "hxweb-scene",
-    "hxweb-wire",
-    "hxweb-net",
-    "hxweb",
-    "hxweb-js",
-    "hxweb-jit",
 ];
 
-const HOST_TESTED: [&str; 35] = [
-    "nook-browser-wayland",
-    "hxweb-jit",
-    "hxweb-fuzz",
+const HOST_TESTED: [&str; 23] = [
     "xtask",
     "hxheap",
     "hxmem",
@@ -1682,20 +1537,11 @@ const HOST_TESTED: [&str; 35] = [
     "nook-ui-framework",
     "hxregex",
     "hxwayland-wire",
-    "hxweb-tls",
-    "hxweb-tls-library",
     "hxinflate",
-    "hxweb-brotli",
-    "hxweb-gl",
     "hximage",
-    "hxweb-scene",
-    "hxweb-wire",
-    "hxweb-net",
-    "hxweb",
-    "hxweb-js",
 ];
 
-const STD_MEMBERS: [&str; 9] = [
+const STD_MEMBERS: [&str; 8] = [
     "hxlibc-link",
     "hxposix",
     "hxsh",
@@ -1703,7 +1549,6 @@ const STD_MEMBERS: [&str; 9] = [
     "hxauth",
     "hxtop",
     "pantry",
-    "hxweb-processes",
     "hxstd-test",
 ];
 const WLAN: &str = "hxwlan";
@@ -1728,10 +1573,19 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
         "rustfmt (std programs)",
         cargo().args(["fmt", "--all", "--check", "--manifest-path", userland::STD_WORKSPACE]),
     )?;
+    if nook_browser::is_here() {
+        for manifest in nook_browser::WORKSPACES {
+            run_step(
+                &format!("rustfmt ({manifest})"),
+                cargo().args(["fmt", "--all", "--check", "--manifest-path", manifest]),
+            )?;
+        }
+        userland::check_std_packages(&root(), nook_browser::STD_WORKSPACE)?;
+    }
     abi::check(false)?;
     proto::check(false)?;
     symbols::check(false)?;
-    userland::check_std_packages(&root())?;
+    userland::check_std_packages(&root(), userland::STD_WORKSPACE)?;
     let mut clippy = cargo();
     clippy.arg("clippy");
     let rest = ["--tests", "--", "-D", "warnings"];
@@ -1739,6 +1593,9 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
     let mut tests = cargo();
     tests.args(["test", "-q", "--release"]);
     host_step("host tests", tests, &affected.pick(&HOST_TESTED), &[])?;
+    if nook_browser::is_here() {
+        nook_browser::check_host(affected)?;
+    }
     for &arch in arches {
         let kernel = affected.pick(&TARGET_PACKAGES);
         if !kernel.is_empty() {
@@ -1760,12 +1617,20 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
         }
         let std_programs = affected.pick(&STD_MEMBERS);
         if !std_programs.is_empty() {
-            let mut cmd = userland::cargo_std("clippy", arch, &userland::c_abi_libc(arch, false))?;
+            let mut cmd = userland::cargo_std(
+                "clippy",
+                arch,
+                &userland::c_abi_libc(arch, false),
+                userland::STD_WORKSPACE,
+            )?;
             for p in std_programs {
                 cmd.args(["-p", p]);
             }
             cmd.args(["--", "-D", "warnings"]);
             run_step(&format!("clippy std programs ({})", arch.name()), &mut cmd)?;
+        }
+        if nook_browser::is_here() {
+            nook_browser::check_target(arch, affected)?;
         }
         if !affected.pick(&["hxboot"]).is_empty() {
             check_loader(arch)?;
@@ -1776,7 +1641,8 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
 
 fn check_changed(asked: Option<Arch>, profile: &Profile) -> Result<(), String> {
     let files = changed::files(&root())?;
-    let affected = changed::affected(&root(), &files, &STD_MEMBERS)?;
+    let std_members = [&STD_MEMBERS[..], nook_browser::STD_PACKAGES].concat();
+    let affected = changed::affected(&root(), &files, &std_members)?;
     let is_specific = files.iter().any(|f| f.contains("aarch64") || f.contains("riscv64"));
     let arches = match asked {
         Some(arch) => vec![arch],
@@ -1850,6 +1716,7 @@ fn usage() -> ExitCode {
          proto    compare the hxproto protocols with userland/proto/proto.snapshot (same rules as abi)\n  \
          symbols  compare functions declared by hxlibc headers with userland/libc/functions.snapshot\n  \
          system   boot the system through hxboot, type shell commands with sendkey and check the log and the screen\n  \
+         nook-browser  put Nook Browser into browser/, so that it is built with the system (nook-browser [git address])\n  \
          nook-browser-linux  open Nook Browser in a Wayland window of this computer (nook-browser-linux [address])\n  \
          builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
          (asks questions; cargo xtask builder --help lists the options)\n  \
@@ -1918,7 +1785,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return usage() };
     let own_args: Vec<String> = match command.as_str() {
-        "builder" | "nook-browser-linux" => args.by_ref().collect(),
+        "builder" | "nook-browser" | "nook-browser-linux" => args.by_ref().collect(),
         _ => Vec::new(),
     };
     let mut config_arg = String::from("default");
@@ -2264,7 +2131,8 @@ fn main() -> ExitCode {
             Some(name) => ports::build(opts.arch, name),
             None => Err(format!("ports: {}", ports::PORTS.map(|p| p.name).join(", "))),
         },
-        "nook-browser-linux" => open_browser(&own_args),
+        "nook-browser-linux" => nook_browser::open(&own_args),
+        "nook-browser" => nook_browser::fetch(own_args.first().map(String::as_str)),
         "check" if only_changed => check_changed((!all).then_some(opts.arch), &opts.profile),
         "check" => check(&arches, &opts.profile, &Affected::Everything),
         "test" => {

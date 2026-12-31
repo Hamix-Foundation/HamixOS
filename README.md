@@ -56,7 +56,7 @@ desktop. The base has no GNU code and no third-party crates.
 | **hxlibc, hxsh, hxutils** | a C library written in Rust, a POSIX shell and the standard utilities |
 | **hxfs** | a copy-on-write file system |
 | **Nook** | a desktop without GTK or Qt: CSS themes, virtual desktops, window snapping, inertial scrolling |
-| **Nook Browser** | a web browser with its own engine and JavaScript ([more](browser/README.md)) |
+| **Nook Browser** | a web browser with its own engine and JavaScript; it lives in a repository of its own, `cargo xtask nook-browser` adds it to the system |
 | **hxwayland** | a Wayland server for everything else: SDL2, Mesa, Doom |
 | **hxboot** | a boot loader for UEFI and legacy BIOS |
 

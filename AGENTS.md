@@ -14,13 +14,13 @@ HamixOS — Unix-подібна ОС на Rust поверх власного cap
 | `userland/proto` | протоколи серверів і їх зліпок `proto.snapshot` |
 | `userland/libc`, `userland/std`, `userland/sh`, `userland/utils` | `hxlibc`, порт `std`, оболонка, утиліти |
 | `userland/nook` | робочий стіл Nook: `ui` (тулкіт `nook_ui`), `shell`, `apps`, `themes`, `icons`, `wallpapers` |
-| `browser/` | Nook Browser: `app`, рушій і його частини `hxweb*`, вікно для Linux |
+| `browser/` | Nook Browser, **окремий репозиторій**: git цього проєкту теки не бачить, її може й не бути |
 | `ports/`, `packages/`, `userland/pantry` | порти чужих програм, власні пакунки, менеджер пакунків |
 | `tools/xtask` | збірка, запуск, перевірки, образи |
 
 Прочитай потрібний розділ, перш ніж міняти код: план — [`docs/ROADMAP.md`](docs/ROADMAP.md), ядро —
 [`docs/microhx/ARCHITECTURE.md`](docs/microhx/ARCHITECTURE.md), сервери й програми — `docs/userland/*.md`, стіл —
-[`docs/userland/NOOK.md`](docs/userland/NOOK.md), браузер — [`browser/docs/BROWSER.md`](browser/docs/BROWSER.md),
+[`docs/userland/NOOK.md`](docs/userland/NOOK.md), браузер — `browser/docs/BROWSER.md`,
 драйвери — [`docs/DRIVERS.md`](docs/DRIVERS.md), безпека — [`docs/SECURITY.md`](docs/SECURITY.md).
 
 Рішення власника (змінювати лише з його згоди):
@@ -42,6 +42,8 @@ HamixOS — Unix-подібна ОС на Rust поверх власного cap
 3. **Мови.** `docs/` і `CHANGELOG.md` — українською, `README.md`, інтерфейс і журнали — англійською.
 4. **Імена:** ядро — MicroHX (`microhx-*`), компоненти системи — `hx` + назва, стіл і його програми — `nook*`,
    браузер — `nook-browser*` і `hxweb*`. Потрібне лише браузеру лежить у `browser/`, спільне — ні.
+   Система збирається й перевіряється без `browser/`: ніщо поза нею не посилається на її файли, а все, що xtask знає про
+   браузер, — у `tools/xtask/src/nook_browser.rs`. Зміни браузера комітять у його репозиторії.
 5. **Старий репозиторій `/home/user/Projects/HamixOS`** — лише довідка; код звідти переписувати, а не переносити.
 6. **Архітектури.** Працюємо на **x86_64** і **aarch64** (разом із платою Orange Pi Zero 2W). **riscv64 призупинено**:
    код лишається, але його не збирають і не перевіряють, у звіті так і пишуть. Нова функція має працювати на обох
