@@ -132,6 +132,12 @@ pub fn password_matches(password: &str, hash: &str) -> bool {
     unsafe { ffi::crypt_checkpass(password.as_ptr(), hash.as_ptr()) == 0 }
 }
 
+pub fn refuse_password(password: &str) {
+    if let Ok(password) = c_string(password) {
+        unsafe { ffi::crypt_checkpass(password.as_ptr(), std::ptr::null()) };
+    }
+}
+
 pub fn new_password_hash(password: &str) -> Result<String> {
     let password = c_string(password)?;
     let mut out = [0u8; HASH_BYTES];

@@ -6,8 +6,10 @@ use hxauth::database::{self, Account, Database, Fault, Group, LOCK_MARK, NEVER, 
 use hxauth::home;
 use hxposix::sessions::{self, Journal, Session};
 use hxposix::system::{Severity, log_authentication};
-use hxposix::{process, user};
+use hxposix::{confine, process, user};
 
+const JOURNAL_PROMISES: &str = "stdio rpath";
+const CHANGE_PROMISES: &str = "stdio rpath wpath cpath fattr chown flock getpw unix";
 const DEFAULT_SHELL: &str = "/bin/sh";
 const USAGE: &str = "usage: pw useradd|usermod name [-u uid] [-g group] [-G groups] [-c comment] [-d home] [-m]
                              [-s shell] [-e expire] [-p change] [-l new-name]
@@ -409,7 +411,15 @@ fn last(wanted: &[String]) {
 
 fn main() {
     let args: Vec<String> = process::arguments();
-    match args.first().map_or("pw", |a| hxauth::program_name(a)) {
+    let program = args.first().map_or("pw", |a| hxauth::program_name(a));
+    let promises = match program {
+        "who" | "last" | "lastlogin" => JOURNAL_PROMISES,
+        _ => CHANGE_PROMISES,
+    };
+    if let Err(e) = confine::pledge(promises) {
+        hxauth::fail(program, &format!("cannot give up privileges: {}", e.describe()));
+    }
+    match program {
         "who" => who(),
         "last" => last(&args[1..]),
         "lastlogin" => last_logins(),

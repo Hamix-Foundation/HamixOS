@@ -75,7 +75,18 @@ pub fn may_log_in(u: &User) -> bool {
 }
 
 pub fn authenticate(u: &User, password: &str) -> bool {
-    !locked(u) && user::password_matches(password, &u.password)
+    if locked(u) {
+        user::refuse_password(password);
+        return false;
+    }
+    user::password_matches(password, &u.password)
+}
+
+pub fn authenticated(found: Option<User>, password: &str) -> Option<User> {
+    if found.is_none() {
+        user::refuse_password(password);
+    }
+    found.filter(|u| authenticate(u, password))
 }
 
 pub fn needs_password(u: &User) -> bool {

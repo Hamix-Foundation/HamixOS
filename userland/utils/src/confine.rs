@@ -66,6 +66,10 @@ fn promises(tool: &str) -> Option<&'static str> {
         (SIGNALERS, "stdio rpath getpw proc"),
         (DATA_WRITERS, "stdio rpath wpath cpath dpath fattr chown getpw tty"),
         (LAUNCHERS, "stdio rpath tty proc exec"),
+        (&["env"], "stdio rpath exec"),
+        (&["nice"], "stdio rpath proc exec"),
+        (&["nohup"], "stdio rpath wpath cpath tty exec"),
+        (&["swapinfo"], "stdio"),
         (EDITORS, "stdio rpath wpath cpath fattr getpw tty proc exec"),
         (NETWORK_READERS, "stdio rpath inet"),
         (&["ping"], "stdio rpath inet dns"),
@@ -82,9 +86,19 @@ fn promises(tool: &str) -> Option<&'static str> {
         .map(|(_, promises)| promises)
 }
 
-pub fn restrict(tool: &str) -> hxposix::Result<()> {
+fn only_asks(tool: &str, args: &[String]) -> Option<&'static str> {
+    match (tool, args) {
+        ("hostname", []) => Some("stdio"),
+        ("halt" | "poweroff" | "reboot", []) => Some("stdio unix"),
+        _ => None,
+    }
+}
+
+pub fn restrict(tool: &str, args: &[String]) -> hxposix::Result<()> {
     if NETWORK_TALKERS.contains(&tool) {
         hxposix::confine::see_only_network_files()?;
     }
-    promises(tool).map_or(Ok(()), hxposix::confine::pledge)
+    promises(tool)
+        .or_else(|| only_asks(tool, args))
+        .map_or(Ok(()), hxposix::confine::pledge)
 }

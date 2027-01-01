@@ -113,7 +113,7 @@ fn last_person() -> Option<User> {
 }
 
 fn check(name: &str, password: &str) -> Result<User, &'static str> {
-    let found = user::by_name(name).filter(|u| is_person(u) && accounts::authenticate(u, password));
+    let found = accounts::authenticated(user::by_name(name).filter(is_person), password);
     let Some(u) = found else {
         log_authentication(Severity::Warning, "LOGIN FAILURE");
         std::thread::sleep(FAILURE_DELAY);

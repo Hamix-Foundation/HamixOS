@@ -186,7 +186,7 @@ fn main() {
         eprintln!("hxutils: {name}: no such tool");
         std::process::exit(127);
     };
-    if confine::restrict(name).is_err() {
+    if confine::restrict(name, rest).is_err() {
         eprintln!("hxutils: {name}: cannot give up privileges");
         std::process::exit(126);
     }

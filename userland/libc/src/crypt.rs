@@ -94,7 +94,11 @@ pub unsafe extern "C" fn crypt(key: *const c_char, setting: *const c_char) -> *m
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crypt_checkpass(pass: *const c_char, goodhash: *const c_char) -> c_int {
-    let (Some(pass), Some(good)) = (bytes(pass), bytes(goodhash)) else {
+    let Some(pass) = bytes(pass) else {
+        return errno::status(Err(Errno(EACCES)));
+    };
+    let Some(good) = bytes(goodhash) else {
+        let _ = core::hint::black_box(hxcrypt::hash(pass, COST_DEFAULT, salt()));
         return errno::status(Err(Errno(EACCES)));
     };
     let matched = match good.is_empty() {

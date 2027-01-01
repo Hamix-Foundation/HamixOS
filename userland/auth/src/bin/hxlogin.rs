@@ -77,7 +77,7 @@ fn attempt(name: &str) -> Option<user::User> {
         true => tty::ask_secret("Password:")?,
         false => String::new(),
     };
-    let accepted = found.filter(|u| accounts::authenticate(u, &password));
+    let accepted = accounts::authenticated(found, &password);
     if accepted.is_none() {
         log_authentication(Severity::Warning, "LOGIN FAILURE");
     }
