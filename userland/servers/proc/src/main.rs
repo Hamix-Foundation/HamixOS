@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod blocks;
 mod command;
+mod energy;
 mod image;
 mod images;
 mod load;
@@ -29,6 +30,7 @@ use hxrt::{println, thread};
 use hxspawn::{NameGrant, Parent};
 
 use blocks::Blocks;
+use energy::Meter;
 use load::Load;
 use service::{Gate, HostName, Processes, Shared};
 use table::{Life, Table, exit_of, pid_of};
@@ -186,6 +188,10 @@ fn main() -> i32 {
         println!("hxproc: no memory for the host name");
         return 1;
     };
+    let Ok(energy) = Meter::new() else {
+        println!("hxproc: out of memory");
+        return 1;
+    };
     let shared = Arc::new(Shared {
         table,
         parent: Parent {
@@ -198,6 +204,7 @@ fn main() -> i32 {
         child_quota,
         host_name,
         load: Load::new(),
+        energy,
     });
     let measured = shared.clone();
     if let Err(e) = thread::spawn(move || measured.load.keep()) {

@@ -8,5 +8,8 @@ publish = false
 [lib]
 bench = false
 
+[dev-dependencies]
+hxfuzz = { path = "../fuzz" }
+
 [lints]
 workspace = true

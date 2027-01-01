@@ -1,7 +1,7 @@
 use crate::class::{CLASSES, magazine_limit};
 use crate::random::Shuffle;
 
-pub const MAGAZINE: usize = 20;
+pub const MAGAZINE: usize = 64;
 
 pub struct Cache {
     shuffle: Shuffle,
@@ -56,4 +56,4 @@ impl Cache {
     }
 }
 
-const _: () = assert!(size_of::<Cache>() <= crate::PAGE_SIZE);
+const _: () = assert!(size_of::<Cache>() <= 4 * crate::PAGE_SIZE);

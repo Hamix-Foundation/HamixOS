@@ -39,4 +39,6 @@ int settimeofday(const struct timeval *now, const struct timezone *zone);
 
 __END_DECLS
 
+#include <sys/select.h>
+
 #endif

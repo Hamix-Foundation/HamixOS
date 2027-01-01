@@ -45,6 +45,13 @@
 #define _POSIX_THREADS 200809L
 #define _POSIX_TIMERS 200809L
 #define _POSIX_MONOTONIC_CLOCK 200809L
+#define _POSIX_IPV6 200809L
+#define _POSIX_RAW_SOCKETS 200809L
+#define _POSIX_REALTIME_SIGNALS 200809L
+#define _POSIX_THREAD_PRIORITY_SCHEDULING 200809L
+#define _XOPEN_VERSION 700
+#define _XOPEN_UNIX 1
+#define _XOPEN_ENH_I18N 1
 
 __BEGIN_DECLS
 
@@ -77,6 +84,8 @@ pid_t setpgrp(void);
 int dup(int fd);
 int dup2(int from, int to);
 int dup3(int from, int to, int flags);
+int faccessat(int dirfd, const char *path, int mode, int flags);
+int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags);
 int pipe(int fds[2]);
 int pipe2(int fds[2], int flags);
 int chroot(const char *path);
@@ -88,6 +97,7 @@ int unlink(const char *path);
 int link(const char *from, const char *to);
 int fsync(int fd);
 void sync(void);
+void swab(const void *__restrict from, void *__restrict to, ssize_t count);
 int ftruncate(int fd, off_t length);
 int truncate(const char *path, off_t length);
 int getpagesize(void);
@@ -290,6 +300,36 @@ int getdtablesize(void);
 #define _PC_NO_TRUNC 8
 #define _PC_VDISABLE 9
 #define _PC_FILESIZEBITS 12
+#define _PC_ALLOC_SIZE_MIN 10
+#define _PC_REC_INCR_XFER_SIZE 14
+#define _PC_REC_MAX_XFER_SIZE 15
+#define _PC_REC_MIN_XFER_SIZE 16
+#define _PC_REC_XFER_ALIGN 17
+#define _PC_SYMLINK_MAX 18
+#define _PC_2_SYMLINKS 19
+#define _PC_ASYNC_IO 53
+#define _PC_PRIO_IO 54
+#define _PC_SYNC_IO 55
+#define _PC_TIMESTAMP_RESOLUTION 64
+#define _SC_SS_REPL_MAX 123
+#define _SC_THREAD_ROBUST_PRIO_INHERIT 124
+#define _SC_THREAD_ROBUST_PRIO_PROTECT 125
+#define _SC_TRACE_EVENT_NAME_MAX 126
+#define _SC_TRACE_NAME_MAX 127
+#define _SC_TRACE_SYS_MAX 128
+#define _SC_TRACE_USER_EVENT_MAX 129
+#define _SC_XOPEN_UUCP 130
+#define _CS_POSIX_V7_ILP32_OFF32_CFLAGS 7
+#define _CS_POSIX_V7_ILP32_OFF32_LDFLAGS 8
+#define _CS_POSIX_V7_ILP32_OFF32_LIBS 9
+#define _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS 10
+#define _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS 11
+#define _CS_POSIX_V7_ILP32_OFFBIG_LIBS 12
+#define _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS 13
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS 14
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LIBS 15
+#define _CS_POSIX_V7_THREADS_CFLAGS 16
+#define _CS_POSIX_V7_THREADS_LDFLAGS 17
 unsigned int sleep(unsigned int seconds);
 unsigned int alarm(unsigned int seconds);
 int pause(void);

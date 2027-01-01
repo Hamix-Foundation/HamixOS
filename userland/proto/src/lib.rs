@@ -14,6 +14,7 @@ pub mod fs;
 #[cfg(target_os = "hamixos")]
 pub mod genuine;
 pub mod gpu;
+pub mod gpu_info;
 #[cfg(target_os = "hamixos")]
 pub mod holder;
 pub mod init;
@@ -60,6 +61,7 @@ pub const PROTOCOLS: &[&Protocol] = &[
     &device::PROTOCOL,
     &power::PROTOCOL,
     &battery::PROTOCOL,
+    &gpu_info::PROTOCOL,
     &console::PROTOCOL,
     &gpu::PROTOCOL,
     &input::PROTOCOL,

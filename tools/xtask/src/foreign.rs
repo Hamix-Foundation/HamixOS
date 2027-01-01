@@ -531,9 +531,17 @@ fn download(archive: &Archive) -> Result<PathBuf, String> {
     }
 }
 
-fn unpack(archive: &Archive) -> Result<PathBuf, String> {
+fn marker(archive: &Archive) -> PathBuf {
+    tree(archive).join(".hamixos-unpacked")
+}
+
+pub fn is_unpacked(archive: &Archive) -> bool {
+    std::fs::read_to_string(marker(archive)).is_ok_and(|sha256| sha256 == archive.sha256)
+}
+
+pub fn unpack(archive: &Archive) -> Result<PathBuf, String> {
     let dir = tree(archive);
-    let marker = dir.join(".hamixos-unpacked");
+    let marker = marker(archive);
     if marker.exists() {
         return Ok(dir);
     }

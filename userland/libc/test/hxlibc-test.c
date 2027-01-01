@@ -1,6 +1,16 @@
+#include <byteswap.h>
+#include <error.h>
+#include <malloc.h>
+#include <net/if_arp.h>
+#include <netinet/if_ether.h>
+#include <netinet/ip6.h>
+#include <pty.h>
+#include <sys/statfs.h>
+#include <sys/sysmacros.h>
 #ifdef __x86_64__
 #include <cpuid.h>
 #endif
+#include <crypt.h>
 #include <monetary.h>
 #include <mqueue.h>
 #include <wordexp.h>
@@ -3289,9 +3299,11 @@ static void thread_endings(void)
 	pthread_cancel(thread);
 	cancel_ready = 2;
 	check(pthread_join(thread, &result) == 0 && result == PTHREAD_CANCELED, "disabled cancel waits for enable");
-	check(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL) == ENOTSUP &&
-	          pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL) == 0,
-	      "only deferred cancellation");
+	int type = -1;
+	check(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &type) == 0 && type == PTHREAD_CANCEL_DEFERRED &&
+	          pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, &type) == 0 && type == PTHREAD_CANCEL_ASYNCHRONOUS &&
+	          pthread_setcanceltype(1, NULL) == EINVAL,
+	      "cancellation types");
 	size_t size = 64 * 1024;
 	char *stack = malloc(size);
 	check(pthread_attr_init(&attr) == 0 && pthread_attr_setstack(&attr, stack, size) == 0, "pthread_attr_setstack");
@@ -4730,6 +4742,240 @@ static void timed_terminal(void)
 	check(read(slave, buf, sizeof(buf)) == 5, "VMIN bytes end the read");
 	close(slave);
 	close(master);
+}
+
+static char signal_stack[SIGSTKSZ];
+static volatile sig_atomic_t handled_on_signal_stack;
+
+static void note_signal_stack(int number)
+{
+	char here;
+	stack_t current;
+
+	(void)number;
+	handled_on_signal_stack = &here >= signal_stack && &here < signal_stack + sizeof signal_stack &&
+	    sigaltstack(NULL, &current) == 0 && current.ss_flags == SS_ONSTACK;
+}
+
+static int status_of(pid_t pid);
+
+static atomic_int spinning_thread_hits;
+static atomic_int spinning_thread_stops;
+static pthread_t spinning_thread_handled;
+
+static void note_spinning_thread(int signal)
+{
+	(void)signal;
+	spinning_thread_handled = pthread_self();
+	atomic_fetch_add(&spinning_thread_hits, 1);
+}
+
+static void *spin_until_stopped(void *ready)
+{
+	double kept = 1.5;
+
+	atomic_store((atomic_int *)ready, 1);
+	while (!atomic_load(&spinning_thread_stops))
+		kept = kept * 1.0 + 0.0;
+	return kept == 1.5 ? ready : NULL;
+}
+
+static void note_cancelled(void *cleaned)
+{
+	atomic_store((atomic_int *)cleaned, 1);
+}
+
+static void *spin_until_cancelled(void *argument)
+{
+	atomic_int *flags = argument;
+	volatile unsigned long turns = 0;
+
+	pthread_cleanup_push(note_cancelled, &flags[1]);
+	pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
+	atomic_store(&flags[0], 1);
+	for (;;)
+		turns++;
+	pthread_cleanup_pop(0);
+	return NULL;
+}
+
+static int wait_for_count(atomic_int *count, int wanted)
+{
+	for (int tries = 0; tries < 2000 && atomic_load(count) < wanted; tries++)
+		usleep(1000);
+	return atomic_load(count) >= wanted;
+}
+
+static void threads_are_interrupted(void)
+{
+	struct sigaction action = { .sa_handler = note_spinning_thread };
+	struct sigaction before;
+	atomic_int ready = 0;
+	atomic_int flags[2] = { 0, 0 };
+	pthread_t thread;
+	void *result = NULL;
+
+	check(sigaction(SIGUSR2, &action, &before) == 0, "handler for a computing thread");
+	check(pthread_create(&thread, NULL, spin_until_stopped, &ready) == 0 && wait_for_count(&ready, 1),
+	      "computing thread starts");
+	for (int round = 1; round <= 50; round++)
+		if (pthread_kill(thread, SIGUSR2) != 0 || !wait_for_count(&spinning_thread_hits, round))
+			break;
+	check(atomic_load(&spinning_thread_hits) == 50 && pthread_equal(spinning_thread_handled, thread),
+	      "pthread_kill interrupts a computing thread");
+	atomic_store(&spinning_thread_stops, 1);
+	check(pthread_join(thread, &result) == 0 && result == &ready, "interrupted thread keeps its registers");
+	check(sigaction(SIGUSR2, &before, NULL) == 0, "restore SIGUSR2");
+
+	check(pthread_create(&thread, NULL, spin_until_cancelled, flags) == 0 && wait_for_count(&flags[0], 1),
+	      "asynchronously cancellable thread starts");
+	check(pthread_cancel(thread) == 0 && pthread_join(thread, &result) == 0 && result == PTHREAD_CANCELED &&
+	          atomic_load(&flags[1]),
+	      "asynchronous cancellation stops a computing thread");
+}
+
+static void daemon_without_descriptors(void)
+{
+	pid_t child = fork();
+
+	if (child == 0) {
+		int failed;
+
+		while (dup(0) >= 0)
+			;
+		errno = 0;
+		failed = daemon(1, 0) == -1 && errno == EMFILE;
+		_exit(failed ? 0 : 1);
+	}
+	check(child > 0 && status_of(child) == 0, "daemon reports that /dev/null cannot be opened");
+}
+
+static void glibc_and_bsd_agree(void)
+{
+	char text[64];
+	struct tm tm = { .tm_hour = 7 };
+	int skipped = 1;
+
+	const char *volatile signed_flags = "%+x|% u|%+o|%+d|% i";
+
+	snprintf(text, sizeof text, signed_flags, 10u, 11u, 8u, 3, 4);
+	check(strcmp(text, "a|11|10|+3| 4") == 0, "sign flags apply only to signed conversions");
+	check(sscanf("63", "%*d %d", &skipped) == EOF && skipped == 1, "input failure after a suppressed conversion");
+	check(strftime(text, sizeof text, "%k|%l|%P", &tm) == 8 && strcmp(text, " 7| 7|am") == 0, "strftime %k %l %P");
+
+	struct tm parsed = { 0 };
+	const char *clock_text = "3112";
+	check(strptime(clock_text, "%H%M", &parsed) == clock_text + 3 && parsed.tm_hour == 3 && parsed.tm_min == 11,
+	      "strptime stops a field before it leaves its range");
+	check(strptime("2026 203", "%Y %j", &parsed) != NULL && parsed.tm_mon == 6 && parsed.tm_mday == 22,
+	      "strptime takes the month and day from the day of the year");
+
+	char *words[] = { "p", "-c", "-b", "--x", "file" };
+	optind = 0;
+	opterr = 0;
+	check(getopt(5, words, "-ab:c::") == 'c' && optarg == NULL && getopt(5, words, "-ab:c::") == 'b' &&
+	          strcmp(optarg, "--x") == 0 && getopt(5, words, "-ab:c::") == 1 && strcmp(optarg, "file") == 0 &&
+	          getopt(5, words, "-ab:c::") == -1,
+	      "getopt optional arguments are attached and a leading dash returns operands");
+
+	iconv_t unknown = iconv_open("no-such-charset", "UTF-8");
+	char *none = NULL;
+	size_t left = 0;
+	errno = 0;
+	check(unknown == (iconv_t)-1 && iconv(unknown, &none, &left, &none, &left) == (size_t)-1 && errno == EBADF,
+	      "iconv refuses a failed descriptor");
+	iconv_t wide = iconv_open("UCS-4BE", "UTF-8");
+	check(wide != (iconv_t)-1 && iconv_close(wide) == 0, "iconv knows UCS-4BE");
+
+	FILE *ended = tmpfile();
+	check(ended && fgetc(ended) == EOF && fseek(ended, -5, SEEK_SET) == -1 && feof(ended) && fclose(ended) == 0,
+	      "a failed fseek keeps end of file");
+}
+
+static void conformance(void)
+{
+	stack_t stack = { .ss_sp = signal_stack, .ss_size = sizeof signal_stack };
+	struct sigaction action = { .sa_handler = note_signal_stack, .sa_flags = SA_ONSTACK };
+	struct sigaction before;
+	struct tm tm = { 0 };
+	char path[] = "/tmp/hxlibc-append-XXXXXX";
+	char text[64];
+	char *end;
+	wchar_t wide[4];
+	long pushed = 0;
+	FILE *file;
+	int fd;
+
+	check(sigaltstack(&stack, NULL) == 0 && sigaction(SIGUSR1, &action, &before) == 0 && raise(SIGUSR1) == 0 &&
+	          handled_on_signal_stack,
+	      "a raised signal runs on the alternate stack");
+	sigaction(SIGUSR1, &before, NULL);
+	stack.ss_flags = SS_DISABLE;
+	sigaltstack(&stack, NULL);
+
+	check(fnmatch("[[:alpha:]]?[[:digit:]]", "a.7", 0) == 0 && fnmatch("[![:space:]]", " ", 0) == FNM_NOMATCH,
+	      "fnmatch character classes");
+	check(strptime("683078400", "%s", &tm) != NULL && tm.tm_year == 91 && strptime("-06", "%z", &tm) != NULL &&
+	          tm.tm_gmtoff == -6 * 3600,
+	      "strptime seconds and short zones");
+	tm.tm_year = 10009 - 1900;
+	tm.tm_mon = 0;
+	tm.tm_mday = 5;
+	check(strftime(text, sizeof text, "%Y %C %+4Y", &tm) != 0 && strcmp(text, "+10009 100 +10009") == 0,
+	      "strftime long years");
+	check(strtol("123", &end, 37) == 0 && errno == EINVAL && strcmp(end, "123") == 0, "strtol with a bad base");
+	check(sscanf("10e", "%lf", &(double){ 0 }) == 0 && sscanf("abc", "%5c", text) <= 0,
+	      "scanf matching failures");
+	check(swprintf(wide, 4, L"%d", 123456) < 0 && wcscmp(wide, L"123") == 0 &&
+	          swprintf(wide, 4, L"%.1s", "\xc3\x80!") == 1 && wide[0] == 0xc0,
+	      "swprintf counts characters and truncates");
+
+	file = fopen("/dev/null", "r");
+	if (file != NULL) {
+		while (pushed < 1000000 && ungetc('x', file) != EOF)
+			pushed++;
+		fclose(file);
+	}
+	check(pushed > 0 && pushed < 1000000, "ungetc has a limit");
+	size_t huge = (size_t)64 << 30;
+	char *reserved = mmap(NULL, huge, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	check(reserved != MAP_FAILED && mprotect(reserved + huge / 2, 8192, PROT_READ | PROT_WRITE) == 0,
+	      "a huge reservation with a usable part");
+	if (reserved != MAP_FAILED) {
+		reserved[huge / 2 + 8191] = 7;
+		check(mprotect(reserved, huge, PROT_NONE) == 0 && mprotect(reserved + huge / 2 + 4096, 4096, PROT_READ) == 0 &&
+		          reserved[huge / 2 + 8191] == 7,
+		      "a protected part keeps its contents");
+		check(munmap(reserved + 4096, huge - 8192) == 0 && mprotect(reserved, 4096, PROT_READ) == 0 &&
+		          mprotect(reserved + 4096, 4096, PROT_READ) == -1 && munmap(reserved, huge) == 0,
+		      "unmapping the middle of a reservation");
+	}
+
+	fd = mkstemp(path);
+	check(fd >= 0 && write(fd, "abcd", 4) == 4 && close(fd) == 0, "a file to append to");
+	file = fdopen(open(path, O_WRONLY), "a");
+	check(file != NULL, "a stream that appends to a descriptor");
+	check(file != NULL && fwrite("efg", 1, 3, file) == 3, "a write to it");
+	check(file != NULL && ftello(file) == 7, "ftello of an append stream");
+	if (file != NULL)
+		fclose(file);
+	unlink(path);
+}
+
+static void dynamic_program(void)
+{
+	char *arguments[] = { "dynamic-by-name", "one", "two words", NULL };
+	int status = 0;
+	pid_t child;
+
+	setenv("HX_DYNAMIC", "1", 1);
+	check(posix_spawn(&child, "/usr/lib/hxlibc-test/dynamic", NULL, NULL, arguments, environ) == 0 &&
+	          waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 40,
+	      "a dynamically linked program");
+	check(posix_spawn(&child, "/usr/lib/hxlibc-test/lost", NULL, NULL, arguments, environ) == 0 &&
+	          waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 127,
+	      "a dynamically linked program without its library");
+	unsetenv("HX_DYNAMIC");
 }
 
 static void word_expansion(void)
@@ -7976,6 +8222,53 @@ static void unvis_bytes(const char *text, char *out)
 	*out = '\0';
 }
 
+static void adopted_helpers(void)
+{
+	char state[64], other[64], swapped[4];
+	struct random_data first = { 0 }, second = { 0 };
+	struct drand48_data tone;
+	struct rlimit limit, same;
+	int32_t one = 0, two = 1;
+	unsigned before = error_message_count;
+	double part;
+	long number;
+	void *page;
+	int fd;
+
+	check(initstate_r(7, state, sizeof state, &first) == 0 && initstate_r(7, other, sizeof other, &second) == 0,
+	      "initstate_r");
+	check(random_r(&first, &one) == 0 && random_r(&second, &two) == 0 && one == two, "random_r repeats a seed");
+	check(srandom_r(8, &second) == 0 && random_r(&first, &one) == 0 && random_r(&second, &two) == 0 && one != two,
+	      "srandom_r changes the sequence");
+	srand48(42);
+	srand48_r(42, &tone);
+	check(drand48_r(&tone, &part) == 0 && part == drand48(), "drand48_r follows drand48");
+	check(lrand48_r(&tone, &number) == 0 && number == lrand48(), "lrand48_r follows lrand48");
+	check(mrand48_r(&tone, &number) == 0 && number == mrand48(), "mrand48_r follows mrand48");
+	swab("abcd", swapped, 4);
+	check(memcmp(swapped, "badc", 4) == 0, "swab");
+	check(prlimit(0, RLIMIT_NOFILE, NULL, &limit) == 0 && getrlimit(RLIMIT_NOFILE, &same) == 0 &&
+	      limit.rlim_cur == same.rlim_cur, "prlimit reads its own limits");
+	check(prlimit(1, RLIMIT_NOFILE, NULL, &limit) == -1 && errno == EPERM, "prlimit of another process");
+	page = pvalloc(1);
+	check(page && (uintptr_t)page % getpagesize() == 0 && malloc_usable_size(page) >= (size_t)getpagesize(),
+	      "pvalloc");
+	free(page);
+	fd = open("/tmp/adopted", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	check(fallocate(fd, 0, 0, 100) == 0 && lseek(fd, 0, SEEK_END) == 100, "fallocate");
+	check(fallocate(fd, 1, 0, 100) == -1 && errno == EOPNOTSUPP, "fallocate refuses a mode");
+	close(fd);
+	unlink("/tmp/adopted");
+	error(0, ENOENT, "a message for the test %d", 5);
+	error_one_per_line = 1;
+	error_at_line(0, 0, "file.c", 9, "a line for the test");
+	error_at_line(0, 0, "file.c", 9, "a repeated line");
+	error_one_per_line = 0;
+	check(error_message_count == before + 2, "error counts its messages");
+	check(strcmp(program_invocation_short_name, getprogname()) == 0, "program_invocation_short_name");
+	check(bswap_32(0x01020304) == 0x04030201, "bswap_32");
+}
+
 static void familiar_helpers(void)
 {
 	StringList *list = sl_init();
@@ -8531,6 +8824,7 @@ static void fair_shares(void)
 static void added_functions(void)
 {
 	process_lines();
+	adopted_helpers();
 	familiar_helpers();
 	pledges();
 	network_interfaces();
@@ -10035,6 +10329,11 @@ int main(int argc, char **argv)
 	regular_expressions();
 	long_options();
 	globbing();
+	conformance();
+	glibc_and_bsd_agree();
+	threads_are_interrupted();
+	daemon_without_descriptors();
+	dynamic_program();
 	hexadecimal_floats();
 	printf("hxlibc-test: waiting for signals\n");
 	waiting_for_signals();

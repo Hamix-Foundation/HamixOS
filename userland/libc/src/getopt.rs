@@ -23,12 +23,24 @@ unsafe fn byte(s: *const c_char, i: usize) -> u8 {
     unsafe { s.cast::<u8>().add(i).read() }
 }
 
-unsafe fn spec(options: *const c_char, c: u8) -> Option<bool> {
+enum Takes {
+    Nothing,
+    Argument,
+    AttachedArgument,
+}
+
+unsafe fn spec(options: *const c_char, c: u8) -> Option<Takes> {
     let mut i = usize::from(unsafe { byte(options, 0) } == b':');
     loop {
         match unsafe { byte(options, i) } {
             0 => return None,
-            o if o == c && o != b':' => return Some(unsafe { byte(options, i + 1) } == b':'),
+            o if o == c && o != b':' => {
+                return Some(match unsafe { byte(options, i + 1) } == b':' {
+                    false => Takes::Nothing,
+                    _ if unsafe { byte(options, i + 2) } == b':' => Takes::AttachedArgument,
+                    _ => Takes::Argument,
+                });
+            }
             _ => i += 1,
         }
     }
@@ -54,7 +66,14 @@ pub unsafe extern "C" fn getopt(argc: c_int, argv: *const *mut c_char, options: 
             return -1;
         }
         let arg = *argv.add(optind as usize);
+        let returns_operands = byte(options, 0) == b'-';
+        let options = short_options(options);
         if NEXT == 0 {
+            if returns_operands && !arg.is_null() && !is_option(arg) {
+                optarg = arg;
+                optind += 1;
+                return NON_OPTION;
+            }
             if arg.is_null() || byte(arg, 0) != b'-' || byte(arg, 1) == 0 {
                 return -1;
             }
@@ -83,16 +102,20 @@ pub unsafe extern "C" fn getopt(argc: c_int, argv: *const *mut c_char, options: 
                 }
                 UNKNOWN
             }
-            Some(false) => {
+            Some(Takes::Nothing) => {
                 advance(at_end);
                 c_int::from(c)
             }
-            Some(true) if !at_end => {
+            Some(Takes::Argument | Takes::AttachedArgument) if !at_end => {
                 optarg = arg.add(NEXT);
                 advance(true);
                 c_int::from(c)
             }
-            Some(true) => {
+            Some(Takes::AttachedArgument) => {
+                advance(true);
+                c_int::from(c)
+            }
+            Some(Takes::Argument) => {
                 advance(true);
                 if optind < argc {
                     optarg = *argv.add(optind as usize);

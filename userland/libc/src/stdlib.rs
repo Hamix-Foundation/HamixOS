@@ -170,6 +170,14 @@ unsafe fn parse(text: *const c_char, base: c_int) -> Result<Parsed, Errno> {
     })
 }
 
+unsafe fn rejected(text: *const c_char, end: *mut *mut c_char, e: Errno) -> i64 {
+    if !end.is_null() {
+        unsafe { *end = text.cast_mut() };
+    }
+    errno::set(e);
+    0
+}
+
 unsafe fn finish(text: *const c_char, end: *mut *mut c_char, parsed: &Parsed) {
     if !end.is_null() {
         unsafe { *end = text.add(parsed.end).cast_mut() };
@@ -180,10 +188,7 @@ unsafe fn finish(text: *const c_char, end: *mut *mut c_char, parsed: &Parsed) {
 pub unsafe extern "C" fn strtoll(text: *const c_char, end: *mut *mut c_char, base: c_int) -> i64 {
     let parsed = match unsafe { parse(text, base) } {
         Ok(p) => p,
-        Err(e) => {
-            errno::set(e);
-            return 0;
-        }
+        Err(e) => return unsafe { rejected(text, end, e) },
     };
     unsafe { finish(text, end, &parsed) };
     let limit = if parsed.negative {
@@ -205,10 +210,7 @@ pub unsafe extern "C" fn strtoll(text: *const c_char, end: *mut *mut c_char, bas
 pub unsafe extern "C" fn strtoull(text: *const c_char, end: *mut *mut c_char, base: c_int) -> u64 {
     let parsed = match unsafe { parse(text, base) } {
         Ok(p) => p,
-        Err(e) => {
-            errno::set(e);
-            return 0;
-        }
+        Err(e) => return unsafe { rejected(text, end, e) } as u64,
     };
     unsafe { finish(text, end, &parsed) };
     if parsed.overflow {

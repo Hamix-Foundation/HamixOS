@@ -98,6 +98,10 @@ impl Mmio {
         Ok(mmio)
     }
 
+    pub fn start(&self) -> usize {
+        self.base
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

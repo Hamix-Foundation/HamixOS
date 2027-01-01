@@ -10,6 +10,7 @@ use hxproto::vfs::{self, IO_BYTES, READY_READ, READY_WRITE};
 use hxproto::window::Event;
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::Notification;
+use hxrt::println;
 use hxrt::space;
 use nook_ui::Cursor;
 use wayland_wire::{Args, HEADER_BYTES, WireError, Writer, header};
@@ -753,7 +754,10 @@ impl<'c> Client<'c> {
         let size = args.int()?;
         let file = self.take_descriptor(object, "create_pool needs a descriptor")?;
         let size = usize::try_from(size).map_err(|_| invalid(object, "negative pool size"))?;
-        let mapping = Mapping::map(file, size, &self.mapped).map_err(|_| invalid(object, "cannot map the pool"))?;
+        let mapping = Mapping::map(file, size, &self.mapped).map_err(|e| {
+            println!("hxwayland: cannot map a pool of {size} bytes: {e:?}");
+            invalid(object, "cannot map the pool")
+        })?;
         self.create(id, Interface::Pool)?;
         self.pools.insert(id, Rc::new(mapping));
         Ok(())

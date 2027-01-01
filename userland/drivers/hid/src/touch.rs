@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use hxproto::input::{PointerEvent, SCROLL_UNIT, TOUCH_BEGAN, TOUCH_ENDED, TOUCH_TAP, TOUCHPAD};
+use hxproto::input::{PointerEvent, SCROLL_UNIT, TOUCH_BEGAN, TOUCH_ENDED, TOUCH_SWIPE, TOUCH_TAP, TOUCHPAD};
 
 pub const MAX_CONTACTS: usize = 5;
 
@@ -8,6 +8,8 @@ const PAD_PIXELS: i64 = 1300;
 const FINE: i64 = 256;
 const TAP_MS: u64 = 180;
 const TAP_TRAVEL: i64 = 14 * FINE;
+const SWIPE_FINGERS: usize = 3;
+const SWIPE_START: i64 = 14 * FINE;
 const SETTLE_MS: u64 = 70;
 const SLOWEST_PERCENT: i64 = 55;
 const FASTEST_PERCENT: i64 = 260;
@@ -42,12 +44,14 @@ pub struct Gesture {
     pub has_begun: bool,
     pub has_ended: bool,
     pub is_tap: bool,
+    pub is_swipe: bool,
 }
 
 impl From<&Gesture> for PointerEvent {
     fn from(gesture: &Gesture) -> Self {
         let flags = [
             (gesture.is_tap, TOUCH_TAP),
+            (gesture.is_swipe, TOUCH_SWIPE),
             (gesture.has_begun, TOUCH_BEGAN),
             (gesture.has_ended, TOUCH_ENDED),
         ];
@@ -87,7 +91,14 @@ struct Touch {
     began: u64,
     travel: i64,
     most: usize,
+    swiped: (i64, i64),
     was_pressed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Glide {
+    Scroll,
+    Swipe,
 }
 
 pub struct Touchpad {
@@ -96,7 +107,7 @@ pub struct Touchpad {
     touch: Option<Touch>,
     seen: u64,
     changed: u64,
-    is_scrolling: bool,
+    glide: Option<Glide>,
     held: u8,
     motion: Rest,
     scroll: Rest,
@@ -118,7 +129,7 @@ impl Touchpad {
             touch: None,
             seen: 0,
             changed: 0,
-            is_scrolling: false,
+            glide: None,
             held: 0,
             motion: Rest::default(),
             scroll: Rest::default(),
@@ -171,6 +182,30 @@ impl Touchpad {
         self.scroll.take((x * fine, y * fine), 100 * FINE)
     }
 
+    fn wanted(&self, count: usize, buttons: u8) -> Option<Glide> {
+        let touch = self.touch.as_ref().filter(|_| buttons == 0 && count >= 2)?;
+        let (across, along) = (touch.swiped.0.abs(), touch.swiped.1.abs());
+        if self.glide == Some(Glide::Swipe) {
+            return self.glide;
+        }
+        if touch.most < SWIPE_FINGERS {
+            return Some(Glide::Scroll);
+        }
+        (count >= SWIPE_FINGERS && along >= SWIPE_START && along > across).then_some(Glide::Swipe)
+    }
+
+    fn glide(&mut self, wanted: Option<Glide>, moved: (i64, i64), is_steady: bool, gesture: &mut Gesture) {
+        gesture.is_swipe = wanted.or(self.glide) == Some(Glide::Swipe);
+        if wanted != self.glide {
+            (gesture.has_begun, gesture.has_ended) = (wanted.is_some(), wanted.is_none());
+            self.glide = wanted;
+            self.scroll = Rest::default();
+        } else if wanted.is_some() && is_steady {
+            let moved = if gesture.is_swipe { (0, moved.1) } else { moved };
+            (gesture.scroll_x, gesture.scroll_y) = self.slide(moved);
+        }
+    }
+
     pub fn update(&mut self, contacts: &Contacts, now: u64) -> Vec<Gesture> {
         let fingers = &contacts.fingers;
         let count = fingers.len();
@@ -197,6 +232,7 @@ impl Touchpad {
                 began: now,
                 travel: 0,
                 most: 0,
+                swiped: (0, 0),
                 was_pressed: false,
             })
         });
@@ -204,27 +240,25 @@ impl Touchpad {
             touch.travel += moved.0.abs() + moved.1.abs();
             touch.most = touch.most.max(count);
             touch.was_pressed |= buttons != 0;
+            if count >= SWIPE_FINGERS && is_steady {
+                touch.swiped = (touch.swiped.0 + moved.0, touch.swiped.1 + moved.1);
+            }
             touch.most == 1
         });
-        let scrolls = count == 2 && buttons == 0;
-        if scrolls != self.is_scrolling {
-            (gesture.has_begun, gesture.has_ended) = (scrolls, !scrolls);
-            self.is_scrolling = scrolls;
-            self.scroll = Rest::default();
-        } else if scrolls && is_steady {
-            (gesture.scroll_x, gesture.scroll_y) = self.slide(moved);
-        }
+        let wanted = self.wanted(count, buttons);
+        self.glide(wanted, moved, is_steady, &mut gesture);
         let points = (count == 1 && (was_single || is_settled)) || (count > 0 && buttons != 0);
         if points && is_steady {
             (gesture.x, gesture.y) = self.point(moved, step);
         }
         self.before.clone_from(fingers);
         let mut gestures = Vec::new();
-        let has_news = gesture
-            != Gesture {
-                buttons,
-                ..Gesture::default()
-            };
+        let still = Gesture {
+            buttons,
+            is_swipe: gesture.is_swipe,
+            ..Gesture::default()
+        };
+        let has_news = gesture != still;
         if has_news || buttons != held_before {
             gestures.push(gesture);
         }

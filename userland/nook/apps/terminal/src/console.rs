@@ -2,15 +2,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
+use hxdraw::{Radii, Rect, Shape};
 use hxproto::vfs;
 use hxproto::window::{BUTTONS, Event, MOTION, SCROLL, WHEEL};
 use hxrt::println;
 use nook_ui::app::{AppWindow, Frame, Menu, MenuItem};
-use nook_ui::fonts::Text;
-use nook_ui::terminal::{MouseAction, MouseButton, MouseEvent, MouseTracking, Terminal, key_bytes};
+use nook_ui::terminal::{Grain, MouseAction, MouseButton, MouseEvent, MouseTracking, Position, Terminal, key_bytes};
 use nook_ui::{Cursor, Key, NodeId, Roller, ScrollStep, Spec, Ui, icons};
 
-use crate::painter::{Metrics, Painter, Shown, background_of, inner, metrics};
+use crate::looks::{DEFAULT_FONT, FontShelf, Looks};
+use crate::painter::{Metrics, Painter, Shown, inner, metrics};
 
 const WIDTH: u32 = 740;
 const HEIGHT: u32 = 470;
@@ -23,6 +24,16 @@ pub const NEW_WINDOW: u32 = 1;
 pub const CLOSE: u32 = 2;
 pub const PASTE: u32 = 3;
 pub const ABOUT: u32 = 4;
+pub const COPY: u32 = 5;
+pub const SELECT_ALL: u32 = 6;
+pub const SETTINGS: u32 = 7;
+const BAR_WIDTH: u32 = 6;
+const BAR_REACH: i32 = 14;
+const LEAST_BAR: u32 = 24;
+const BAR_ALPHA: u32 = 110;
+const QUICK_NS: u64 = 400_000_000;
+const BRACKET_OPEN: &str = "\x1b[200~";
+const BRACKET_CLOSE: &str = "\x1b[201~";
 const ABOUT_DIALOG: u32 = 1;
 
 pub struct Console<'c> {
@@ -40,6 +51,39 @@ pub struct Console<'c> {
     pub roller: Option<Roller>,
     pub stretch: i32,
     pub rest: i32,
+    pub looks: Looks,
+    pub shelf: Option<FontShelf>,
+    pub hold: Hold,
+    pub bar_shown: (bool, usize, usize),
+    pub clicks: Clicks,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hold {
+    #[default]
+    Nothing,
+    Text,
+    Bar,
+}
+
+#[derive(Default)]
+pub struct Clicks {
+    at: Position,
+    since: u64,
+    count: u8,
+}
+
+impl Clicks {
+    fn count(&mut self, at: Position, now: u64) -> Grain {
+        let is_again = self.at == at && now.saturating_sub(self.since) < QUICK_NS;
+        self.count = if is_again { self.count % 3 + 1 } else { 1 };
+        (self.at, self.since) = (at, now);
+        match self.count {
+            1 => Grain::Character,
+            2 => Grain::Word,
+            _ => Grain::Line,
+        }
+    }
 }
 
 const LEFT: u32 = 1;
@@ -64,7 +108,16 @@ fn menus() -> Vec<Menu> {
             .item(MenuItem::action("New Window", NEW_WINDOW).icon(&icons::COMMAND_LINE))
             .separator()
             .item(MenuItem::action("Close", CLOSE).icon(&icons::CLOSE)),
-        Menu::new("Edit").item(MenuItem::action("Paste", PASTE).icon(&icons::PASTE)),
+        Menu::new("Edit")
+            .item(MenuItem::action("Copy", COPY).icon(&icons::COPY).hint("Ctrl+Shift+C"))
+            .item(
+                MenuItem::action("Paste", PASTE)
+                    .icon(&icons::PASTE)
+                    .hint("Ctrl+Shift+V")
+            )
+            .item(MenuItem::action("Select All", SELECT_ALL))
+            .separator()
+            .item(MenuItem::action("Settings", SETTINGS).icon(&icons::SETTINGS)),
         Menu::new("Help").item(MenuItem::action("About Terminal", ABOUT).icon(&icons::ABOUT)),
     ]
 }
@@ -93,16 +146,24 @@ pub fn open_window(connection: &Connection) -> Result<(AppWindow<'_>, NodeId, No
     Ok((window, view, name))
 }
 
-pub fn grid(window: &mut AppWindow, view: NodeId) -> (Metrics, usize, usize) {
+pub fn grid(window: &mut AppWindow, view: NodeId, looks: &Looks) -> (Metrics, usize, usize) {
     let ui = window.ui();
-    let Some(style) = ui.style(view) else {
+    let Some(style) = ui.style(view).map(|style| looks.dress(style)) else {
         return (Metrics { width: 8, height: 16 }, FALLBACK_GRID.0, FALLBACK_GRID.1);
     };
-    let m = metrics(ui.fonts(), style);
-    let area = inner(ui.frame(view), style);
+    let m = metrics(ui.fonts(), &style);
+    let area = inner(ui.frame(view), &style);
     let rows = (area.height / m.height).max(1) as usize;
     let columns = (area.width / m.width).max(1) as usize;
     (m, rows, columns)
+}
+
+pub fn wear(window: &mut AppWindow, view: NodeId, looks: &Looks, shelf: &mut Option<FontShelf>) {
+    let ui = window.ui();
+    ui.set_ground(view, looks.background);
+    if looks.font != DEFAULT_FONT || shelf.is_some() {
+        ui.set_mono(shelf.get_or_insert_with(FontShelf::fill).face(&looks.font));
+    }
 }
 
 impl Console<'_> {
@@ -220,14 +281,147 @@ impl Console<'_> {
         true
     }
 
+    fn nearest_cell(&mut self, x: i32, y: i32) -> Option<Position> {
+        let ui = self.window.ui();
+        let area = inner(ui.frame(self.view), ui.style(self.view)?);
+        let (rows, columns) = self.term.size();
+        let (width, height) = (self.metrics.width as i32, self.metrics.height as i32);
+        Some(Position {
+            row: ((y - area.y).max(0) / height).min(rows as i32 - 1) as usize,
+            column: ((x - area.x).max(0) / width).min(columns as i32) as usize,
+        })
+    }
+
+    fn boundary(&mut self, x: i32, y: i32) -> Option<Position> {
+        self.nearest_cell(x + self.metrics.width as i32 / 2, y)
+    }
+
+    fn follow_bar(&mut self, y: i32) {
+        let frame = self.window.frame_of(self.view);
+        let history = self.term.history() as i64;
+        let along = i64::from(y - frame.y).clamp(0, i64::from(frame.height));
+        let wanted = history - history * along / i64::from(frame.height.max(1));
+        self.term.scroll_view(wanted as i32 - self.term.view() as i32);
+    }
+
+    fn bar(&self) -> Option<Rect> {
+        let (history, view) = (self.term.history() as u64, self.term.view() as u64);
+        if self.hold != Hold::Bar && view == 0 || history == 0 {
+            return None;
+        }
+        let frame = self.window.frame_of(self.view);
+        let rows = self.term.size().0 as u64;
+        let length = (u64::from(frame.height) * rows / (history + rows)) as u32;
+        let length = length.max(LEAST_BAR).min(frame.height);
+        let above = u64::from(frame.height - length) * (history - view) / history;
+        let x = frame.x + frame.width as i32 - BAR_WIDTH as i32 - 1;
+        Some(Rect::new(x, frame.y + above as i32, BAR_WIDTH, length))
+    }
+
+    fn select(&mut self, event: &Event) {
+        let was = self.buttons;
+        let is_down = |buttons: u32, button: u32| buttons & button != 0;
+        if event.kind == MOTION {
+            match self.hold {
+                Hold::Nothing => {}
+                Hold::Bar => self.follow_bar(event.y),
+                Hold::Text => {
+                    let frame = self.window.frame_of(self.view);
+                    if event.y < frame.y {
+                        self.term.scroll_view(1);
+                    } else if i64::from(event.y) >= frame.bottom() {
+                        self.term.scroll_view(-1);
+                    }
+                    let at = match self.clicks.count {
+                        1 => self.boundary(event.x, event.y),
+                        _ => self.nearest_cell(event.x, event.y),
+                    };
+                    if let Some(at) = at {
+                        self.term.extend_selection(at);
+                    }
+                }
+            }
+            return;
+        }
+        if !is_down(event.value, LEFT) {
+            self.hold = Hold::Nothing;
+        }
+        if is_down(was, LEFT) || !is_down(event.value, LEFT) || self.cell_at(event.x, event.y).is_none() {
+            return;
+        }
+        let frame = self.window.frame_of(self.view);
+        if self.term.history() > 0 && i64::from(event.x + BAR_REACH) >= frame.right() {
+            self.hold = Hold::Bar;
+            self.follow_bar(event.y);
+            return;
+        }
+        let Some(cell) = self.nearest_cell(event.x, event.y) else {
+            return;
+        };
+        self.hold = Hold::Text;
+        if self.window.modifiers().shift() && self.term.selected_text().is_some() {
+            if let Some(at) = self.boundary(event.x, event.y) {
+                self.term.extend_selection(at);
+            }
+            return;
+        }
+        let grain = self.clicks.count(cell, hxrt::time::monotonic_ns());
+        let at = match grain {
+            Grain::Character => self.boundary(event.x, event.y).unwrap_or(cell),
+            _ => cell,
+        };
+        self.term.begin_selection(at, grain);
+    }
+
+    pub fn copy(&mut self) {
+        let Some(text) = self.term.selected_text() else {
+            return;
+        };
+        match self.window.connection().set_clipboard(text.as_bytes()) {
+            Ok(()) => println!("nook-terminal: copied {} bytes", text.len()),
+            Err(e) => println!("nook-terminal: cannot copy: {e:?}"),
+        }
+    }
+
+    pub fn offer(&mut self, x: i32, y: i32) {
+        let can_copy = self.term.selected_text().is_some();
+        let items = [
+            MenuItem::action("Copy", COPY).icon(&icons::COPY).enabled(can_copy),
+            MenuItem::action("Paste", PASTE).icon(&icons::PASTE),
+            MenuItem::action("Select All", SELECT_ALL),
+            MenuItem::Separator,
+            MenuItem::action("New Window", NEW_WINDOW).icon(&icons::COMMAND_LINE),
+            MenuItem::action("Settings", SETTINGS).icon(&icons::SETTINGS),
+        ];
+        if let Err(e) = self.window.context_menu(x, y, &items) {
+            println!("nook-terminal: cannot show the menu: {e:?}");
+        }
+    }
+
+    pub fn change_looks(&mut self, looks: Looks) -> Result<(), WindowError> {
+        self.looks = looks;
+        wear(&mut self.window, self.view, &self.looks, &mut self.shelf);
+        self.resize()
+    }
+
     pub fn mouse(&mut self, event: &Event) -> bool {
+        if !self.window.is_main(event) {
+            return false;
+        }
         if !matches!(event.kind, MOTION | BUTTONS | WHEEL | SCROLL) {
             return false;
         }
         let tracking = self.term.mouse_tracking() != MouseTracking::Off && !self.window.modifiers().shift();
         let over = self.cell_at(event.x, event.y);
-        self.window
-            .set_cursor_override((tracking && over.is_some()).then_some(Cursor::Default));
+        let cursor = if tracking { Cursor::Default } else { Cursor::Text };
+        self.window.set_cursor_override(over.map(|_| cursor));
+        if !tracking && matches!(event.kind, MOTION | BUTTONS) {
+            self.select(event);
+            let is_middle = event.kind == BUTTONS && event.value & !self.buttons & MIDDLE != 0;
+            if is_middle && over.is_some() {
+                self.paste();
+            }
+        }
         let Some(cell) = over else {
             if event.kind == BUTTONS {
                 self.buttons = event.value;
@@ -280,9 +474,15 @@ impl Console<'_> {
         if self.window.ui().is_dirty() {
             self.shown = Shown::default();
         }
+        let place = (self.hold == Hold::Bar, self.term.view(), self.term.history());
+        if self.bar_shown != place && (self.bar().is_some() || self.bar_shown.1 > 0 || self.bar_shown.0) {
+            self.shown = Shown::default();
+        }
+        self.bar_shown = place;
         let Some(rows) = self.shown.changed_rows(&self.term, self.focused) else {
             return Ok(());
         };
+        let bar = self.bar();
         let Self {
             window,
             view,
@@ -290,6 +490,7 @@ impl Console<'_> {
             metrics,
             focused,
             stretch,
+            looks,
             ..
         } = self;
         let (view, metrics, focused, stretch) = (*view, *metrics, *focused, *stretch);
@@ -299,22 +500,17 @@ impl Console<'_> {
         let pixels = pixels.start.max(0) as u32..pixels.end.max(0) as u32;
         window
             .redraw_rows(pixels, |image, ui: &Ui| {
-                let Some(style) = ui.style(view) else {
+                let Some(style) = ui.style(view).map(|style| looks.dress(style)) else {
                     return;
                 };
-                let mut bold_style = style.clone();
-                bold_style.bold = true;
-                let area = inner(ui.frame(view), style);
-                let painter = Painter {
-                    regular: Text::of(ui.fonts(), style, ""),
-                    bold: Text::of(ui.fonts(), &bold_style, ""),
-                    foreground: style.color,
-                    background: background_of(style),
-                    metrics,
-                    origin: (area.x, area.y - stretch),
-                };
+                let area = inner(ui.frame(view), &style);
+                let painter = Painter::new(ui.fonts(), &style, metrics, (area.x, area.y - stretch));
                 let clip = image.set_clip(ui.frame(view).intersect(&image.clip()));
                 painter.paint(term, image, focused, rows.clone());
+                if let Some(bar) = bar {
+                    let shape = Shape::new(bar, Radii::all(BAR_WIDTH / 2));
+                    image.fill_shape(shape, None, |_, _| style.color.fade(BAR_ALPHA));
+                }
                 image.set_clip(clip);
             })
             .map(drop)
@@ -329,6 +525,8 @@ impl Console<'_> {
     pub fn key(&mut self, key: Key) {
         let modifiers = self.window.modifiers();
         match key {
+            Key::Ctrl('c' | 'C') if modifiers.shift() => self.copy(),
+            Key::Ctrl('v' | 'V') if modifiers.shift() => self.paste(),
             Key::PageUp if modifiers.shift() => self.term.scroll_view(self.term.size().0 as i32 / 2),
             Key::PageDown if modifiers.shift() => self.term.scroll_view(-(self.term.size().0 as i32) / 2),
             _ => {
@@ -368,7 +566,7 @@ impl Console<'_> {
 impl Console<'_> {
     pub fn resize(&mut self) -> Result<(), WindowError> {
         self.window.redraw()?;
-        let (metrics, rows, columns) = grid(&mut self.window, self.view);
+        let (metrics, rows, columns) = grid(&mut self.window, self.view, &self.looks);
         self.metrics = metrics;
         if (rows, columns) != self.term.size() {
             self.term.resize(rows, columns);
@@ -390,7 +588,13 @@ impl Console<'_> {
 
     pub fn paste(&mut self) {
         if let Some(text) = self.window.paste_text() {
-            self.send(text.replace('\n', "\r").as_bytes());
+            let text = text.replace("\r\n", "\r").replace('\n', "\r");
+            let text = match self.term.bracketed_paste() {
+                true => alloc::format!("{BRACKET_OPEN}{}{BRACKET_CLOSE}", text.replace('\x1b', "")),
+                false => text,
+            };
+            self.term.scroll_view(-(self.term.view() as i32));
+            self.send(text.as_bytes());
         }
     }
 }

@@ -63,7 +63,16 @@ impl Regex {
     }
 
     pub fn find(&self, text: &[u8], options: Options) -> Result<Option<Vec<Option<Match>>>, Error> {
-        run::find(&self.program, self.groups, text, options)
+        run::find(&self.program, self.groups, self.groups, text, options)
+    }
+
+    pub fn find_groups(
+        &self,
+        text: &[u8],
+        wanted: usize,
+        options: Options,
+    ) -> Result<Option<Vec<Option<Match>>>, Error> {
+        run::find(&self.program, self.groups, wanted, text, options)
     }
 
     pub fn is_match(&self, text: &[u8]) -> Result<bool, Error> {

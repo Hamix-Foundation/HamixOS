@@ -194,6 +194,11 @@ impl Registry {
         Ok(index)
     }
 
+    fn open_program(&mut self, path: &CStr, fresh: &mut Vec<usize>) -> Result<usize, (LoadError, Vec<u8>)> {
+        let object = Object::load(path).map_err(|e| (e, path.to_bytes().to_vec()))?;
+        self.adopt(object, fresh)
+    }
+
     fn group(&self, root: usize) -> Vec<usize> {
         let mut order = alloc::vec![root];
         let mut at = 0;
@@ -345,6 +350,53 @@ fn open(name: &[u8], mode: c_int) -> Result<*mut c_void, (LoadError, Vec<u8>)> {
         start();
     }
     Ok(handle_of(root))
+}
+
+struct Reserve {
+    start: *mut u8,
+    bytes: usize,
+}
+
+fn load_program(path: &CStr, reserve: Reserve) -> Result<usize, (LoadError, Vec<u8>)> {
+    let shown = || path.to_bytes().to_vec();
+    let lock = registry().ok_or_else(|| (LoadError::Memory, shown()))?;
+    let (entry, starting) = {
+        let mut registry = lock.lock();
+        let mut fresh = Vec::new();
+        let root = registry.open_program(path, &mut fresh)?;
+        let thread_data = registry.loaded[root].object.thread_template.take();
+        registry.link(&fresh)?;
+        if let Some(template) = thread_data {
+            unsafe { hxrt::tls::adopt_program_data(template.static_data(), reserve.start, reserve.bytes) }
+                .map_err(|_| (LoadError::Format(elf::Problem::ThreadStorage), shown()))?;
+        }
+        let entry = registry.loaded[root]
+            .object
+            .entry
+            .ok_or_else(|| (LoadError::Format(elf::Problem::NoEntry), shown()))?;
+        for index in registry.group(root) {
+            registry.loaded[index].global = true;
+        }
+        registry.finalizers_armed = crate::stdlib::atexit(run_finalizers) == 0;
+        let order = registry.start_order(root);
+        (entry, initializers(&registry, &order))
+    };
+    for start in starting {
+        start();
+    }
+    Ok(entry)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __ld_hamix_load(path: *const c_char, reserve: *mut u8, bytes: usize) -> *const c_void {
+    let path = unsafe { CStr::from_ptr(path) };
+    match load_program(path, Reserve { start: reserve, bytes }) {
+        Ok(entry) => entry as *const c_void,
+        Err((e, at)) => {
+            let (what, detail) = describe(&e);
+            fail(&[&at, b": ", what, detail], ptr::null())
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

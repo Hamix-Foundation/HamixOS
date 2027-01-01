@@ -1,3 +1,4 @@
+use crate::energy::Meter;
 use crate::load::Load;
 use crate::{CLOCK, FOR_INIT, FROM_ROOT, INIT_PID};
 use alloc::sync::Arc;
@@ -50,6 +51,7 @@ pub struct Shared {
     pub child_quota: usize,
     pub host_name: Mutex<HostName>,
     pub load: Load,
+    pub energy: Meter,
 }
 
 pub struct Processes {
@@ -239,7 +241,7 @@ impl Processes {
             membership: identity.membership,
             credentials,
             pledge,
-            command: Command::new(&job.path, &job.argv),
+            command: job.command(),
             files,
             given: Vec::new(),
         };
@@ -261,7 +263,18 @@ impl Processes {
             }
             let line = match script_line(&image) {
                 Ok(Some(line)) => line,
-                Ok(None) => return Ok((image, script)),
+                Ok(None) => match hxspawn::needs_interpreter(&image) {
+                    Ok(false) => return Ok((image, script)),
+                    Ok(true) => {
+                        image.close();
+                        script = Some(current.linked()?);
+                        continue;
+                    }
+                    Err(_) => {
+                        image.close();
+                        return Err(Error::BadImage);
+                    }
+                },
                 Err(e) => {
                     image.close();
                     return Err(e);
@@ -520,6 +533,7 @@ pub struct Job {
     pub argv: Vec<Vec<u8>>,
     pub environment: Vec<Vec<u8>>,
     pub inheritance: Inheritance,
+    pub shown: Option<Arc<Command>>,
 }
 
 impl Job {
@@ -530,7 +544,32 @@ impl Job {
             argv: Vec::from([path.to_vec()]),
             environment: Vec::new(),
             inheritance: Inheritance::DEFAULT,
+            shown: None,
         }
+    }
+
+    fn linked(&self) -> Result<Self, Error> {
+        let name = self.argv.first().unwrap_or(&self.path).clone();
+        let argv = [
+            hxspawn::INTERPRETER.to_vec(),
+            b"--argv0".to_vec(),
+            name,
+            self.path.clone(),
+        ];
+        Ok(Self {
+            program: None,
+            path: hxspawn::INTERPRETER.to_vec(),
+            argv: argv.into_iter().chain(self.argv.iter().skip(1).cloned()).collect(),
+            environment: self.environment.clone(),
+            inheritance: self.inheritance,
+            shown: Some(self.command()),
+        })
+    }
+
+    fn command(&self) -> Arc<Command> {
+        self.shown
+            .clone()
+            .unwrap_or_else(|| Command::new(&self.path, &self.argv))
     }
 
     fn interpreted(&self, line: &[u8]) -> Result<Self, Error> {
@@ -552,6 +591,7 @@ impl Job {
             argv: argv.collect(),
             environment: self.environment.clone(),
             inheritance: self.inheritance,
+            shown: None,
         })
     }
 }
@@ -1266,6 +1306,10 @@ impl Server for Processes {
             busy_us: cpu.uptime_us as u64 - idle,
             idle_us: idle,
         }))
+    }
+
+    fn energy(&mut self, _: &Caller) -> Result<Option<u64>, Error> {
+        Ok(self.shared.energy.microjoules())
     }
 
     fn getppid(&mut self, caller: &Caller) -> Result<u64, Error> {

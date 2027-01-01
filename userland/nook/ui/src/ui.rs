@@ -4,15 +4,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use hxdraw::{Damage, ImageMut, Rect};
+use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::Key;
 use hxproto::window::{Event, SCROLL_MOVED, SCROLL_RELEASED};
 
+use crate::colors::{Picker, Tint};
 use crate::controls::{Choices, Span};
 use crate::cursor::Cursor;
 use crate::dnd::Held;
 use crate::edit::{Caret, Modifiers};
-use crate::fonts::{Fonts, Text};
+use crate::fonts::{Face, Fonts, Text};
 use crate::history::History;
 use crate::icons::Icon;
 use crate::list::Rows;
@@ -20,7 +21,7 @@ use crate::motion::Motion;
 use crate::nodes::{Arena, PerNode};
 use crate::paint::reach;
 use crate::roller::Roller;
-use crate::style::{Edges, Style};
+use crate::style::{Edges, Fill, Style};
 use crate::svg::Layer;
 use crate::theme::{Element, State, Theme};
 
@@ -51,6 +52,7 @@ pub enum Role {
     Slider,
     Dropdown,
     Spin,
+    Field,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +128,8 @@ pub struct Spec {
     pub(crate) cell: Option<u32>,
     pub(crate) draggable: bool,
     pub(crate) accepts_drops: bool,
+    pub(crate) tint: Option<Tint>,
+    pub(crate) ground: Option<Color>,
 }
 
 impl Spec {
@@ -280,6 +284,11 @@ impl Spec {
         self
     }
 
+    pub(crate) fn tint(mut self, tint: Tint) -> Self {
+        self.tint = Some(tint);
+        self
+    }
+
     pub fn level(mut self, value: u32, max: u32) -> Self {
         self.level = Level {
             value: value.min(max),
@@ -303,6 +312,7 @@ pub(crate) struct Node {
     pub(crate) rows: Option<Box<Rows>>,
     pub(crate) choices: Option<Box<Choices>>,
     pub(crate) span: Span,
+    pub(crate) picker: Option<Box<Picker>>,
 }
 
 impl Node {
@@ -453,6 +463,7 @@ fn node(spec: Spec, parent: Option<NodeId>) -> Node {
         rows: None,
         choices: None,
         span: Span::default(),
+        picker: None,
     }
 }
 
@@ -683,6 +694,22 @@ impl Ui {
         self.whole = true;
     }
 
+    pub fn set_ground(&mut self, id: NodeId, ground: Option<Color>) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.ground = ground;
+            self.restate();
+        }
+    }
+
+    pub fn theme_fill(&self, id: NodeId) -> Option<Fill> {
+        Some(self.resolved.get(id)?.as_ref()?.style.fill)
+    }
+
+    pub fn set_mono(&mut self, face: Option<Face>) {
+        self.fonts.set_mono(face);
+        self.mark_dirty();
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.resolved.clear();
@@ -834,6 +861,9 @@ impl Ui {
             });
             styles[id] = look.style.clone();
             styles[id].hidden |= spec.hidden;
+            if let Some(ground) = spec.ground {
+                styles[id].fill = Fill::Solid(ground);
+            }
             sliders[id].clone_from(&look.slider);
             selections[id].clone_from(&look.selection);
             resolved[id] = Some(look);
@@ -1323,6 +1353,7 @@ impl Ui {
                 | Role::Slider
                 | Role::Dropdown
                 | Role::Spin
+                | Role::Field
         ) && !node.spec.disabled
             && node.spec.part.is_none()
     }
@@ -1382,6 +1413,11 @@ impl Ui {
     }
 
     pub fn pointer(&mut self, x: i32, y: i32) -> Option<Response> {
+        let response = self.drag_to(x, y)?;
+        Some(self.follow_color(response))
+    }
+
+    fn drag_to(&mut self, x: i32, y: i32) -> Option<Response> {
         self.hover(x, y);
         if self.carry(x, y) {
             return None;
@@ -1393,6 +1429,7 @@ impl Ui {
                 None
             }
             Role::Slider => self.slide_to(dragged, x),
+            Role::Field => self.place_tone(dragged, x, y),
             _ => None,
         }
     }
@@ -1517,6 +1554,11 @@ impl Ui {
     }
 
     pub fn press_with(&mut self, x: i32, y: i32, extend: bool) -> Option<Response> {
+        let response = self.press_at(x, y, extend)?;
+        Some(self.follow_color(response))
+    }
+
+    fn press_at(&mut self, x: i32, y: i32, extend: bool) -> Option<Response> {
         self.hover(x, y);
         let under = self.hovered?;
         self.pressed = self.interactive(under);
@@ -1539,11 +1581,20 @@ impl Ui {
                 self.dragging = Some(target);
                 self.slide_to(target, x)
             }
+            Role::Field => {
+                self.dragging = Some(target);
+                self.place_tone(target, x, y)
+            }
             _ => None,
         }
     }
 
     pub fn release(&mut self) -> Option<Response> {
+        let response = self.let_go()?;
+        Some(self.follow_color(response))
+    }
+
+    fn let_go(&mut self) -> Option<Response> {
         self.dragging = None;
         if let Some(dropped) = self.drop_held() {
             return dropped;
@@ -1786,6 +1837,11 @@ impl Ui {
     }
 
     pub fn key_with(&mut self, key: Key, modifiers: Modifiers) -> Option<Response> {
+        let response = self.answer_key(key, modifiers)?;
+        Some(self.follow_color(response))
+    }
+
+    fn answer_key(&mut self, key: Key, modifiers: Modifiers) -> Option<Response> {
         let shift = modifiers.shift;
         match key {
             Key::None => return None,
@@ -1842,6 +1898,7 @@ impl Ui {
                         let level = self.nodes[focus].spec.level;
                         self.step_level(focus, level.value.saturating_add((level.max / SLIDER_KEY_STEPS).max(1)))
                     }
+                    (_, Role::Field) => self.nudge_tone(focus, key),
                     (Key::Home, Role::Slider) => self.step_level(focus, 0),
                     (Key::End, Role::Slider) => self.step_level(focus, u32::MAX),
                     (Key::Up, Role::Scroll) => self.step_selection(focus, Some(false)),

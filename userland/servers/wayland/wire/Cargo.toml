@@ -9,5 +9,8 @@ publish = false
 name = "wayland_wire"
 bench = false
 
+[dev-dependencies]
+hxfuzz = { path = "../../../fuzz" }
+
 [lints]
 workspace = true

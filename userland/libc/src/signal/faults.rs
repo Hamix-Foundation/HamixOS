@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use hxproto::proc::signal::{SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGSYS, SIGTRAP, of_fault};
 use hxrt::fault::{Fault, Kind};
@@ -36,6 +36,7 @@ struct Watched {
     paged: Option<CPtr>,
     mask: &'static AtomicU64,
     alternate: &'static Region,
+    deferral: &'static AtomicUsize,
 }
 
 static THREADS: Spin<Vec<Watched>> = Spin::new(Vec::new());
@@ -109,6 +110,7 @@ pub(super) fn watch(mask: &'static AtomicU64, alternate: &'static Region, endpoi
         paged: None,
         mask,
         alternate,
+        deferral: hxrt::signal::calling_thread_state(),
     };
     THREADS.with(|threads| {
         if CATCHING.load(Ordering::Acquire) {
@@ -132,6 +134,29 @@ pub(super) fn hand_over(number: u8) -> bool {
     })
 }
 
+pub(super) struct Target {
+    pub thread: PthreadT,
+    pub tcb: CPtr,
+    pub mask: &'static AtomicU64,
+    pub alternate: &'static Region,
+    pub deferral: &'static AtomicUsize,
+}
+
+pub(super) fn for_each_thread(mut visit: impl FnMut(Target)) {
+    let main = main_tcb();
+    THREADS.with(|threads| {
+        for watched in threads.iter().filter(|t| t.tcb != main && t.thread != 0) {
+            visit(Target {
+                thread: watched.thread,
+                tcb: watched.tcb,
+                mask: watched.mask,
+                alternate: watched.alternate,
+                deferral: watched.deferral,
+            });
+        }
+    });
+}
+
 pub(crate) fn unwatch() {
     let tcb = thread::current_tcb();
     THREADS.with(|threads| {
@@ -153,6 +178,7 @@ pub(super) fn catch_all(endpoint: CPtr, mask: &'static AtomicU64, alternate: &'s
                 paged: None,
                 mask,
                 alternate,
+                deferral: hxrt::signal::calling_thread_state(),
             });
         }
         threads.iter_mut().try_for_each(|t| t.arm(endpoint))

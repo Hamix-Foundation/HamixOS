@@ -60,6 +60,8 @@ enum Backing {
     Custom(custom::Handlers),
 }
 
+const MOST_PUSHED_BACK: usize = BUFSIZ + 8;
+
 pub struct File {
     stream: Mutex<Stream>,
     holder: lock::Holder,
@@ -105,6 +107,11 @@ impl Stream {
             Backing::Custom(handlers) => handlers.seek(offset, whence),
             Backing::Descriptor => lseek(self.fd, offset, whence),
         }
+    }
+
+    fn appends(&self) -> bool {
+        matches!(self.backing, Backing::Descriptor)
+            && unsafe { crate::fcntl::fcntl(self.fd, crate::fcntl::F_GETFL) } & O_APPEND != 0
     }
 
     fn drop_input(&mut self) {
@@ -157,6 +164,12 @@ impl Stream {
         }
     }
 
+    fn buffered_byte(&mut self) -> Option<u8> {
+        let byte = *self.input.get(self.taken)?;
+        self.taken += 1;
+        Some(byte)
+    }
+
     fn next_byte(&mut self) -> Option<u8> {
         if self.taken == self.input.len() && !self.refill().ok()? {
             return None;
@@ -186,7 +199,7 @@ fn create_stream(fd: c_int, buffering: Buffering, backing: Backing) -> Result<*m
         line: Vec::new(),
     };
     let file = Box::into_raw(Box::new(File {
-        stream: Mutex::new(stream).map_err(|_| Errno(ENOMEM))?,
+        stream: Mutex::waking_on_demand(stream),
         holder: lock::Holder::new(),
     }));
     match state::lock() {
@@ -272,10 +285,17 @@ pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut File {
-    let checked = crate::path::c_bytes(mode)
-        .and_then(mode_flags)
-        .and_then(|_| state::lock()?.fd(fd))
-        .and_then(|_| create(fd, Buffering::Full));
+    let checked = crate::path::c_bytes(mode).and_then(mode_flags).and_then(|flags| {
+        let status = unsafe { crate::fcntl::fcntl(fd, crate::fcntl::F_GETFL) };
+        if status < 0 {
+            return Err(Errno(errno::get()));
+        }
+        let added = flags & O_APPEND & !status;
+        if added != 0 && unsafe { crate::fcntl::fcntl(fd, crate::fcntl::F_SETFL, status | added) } < 0 {
+            return Err(Errno(errno::get()));
+        }
+        create(fd, Buffering::Full)
+    });
     checked.unwrap_or_else(null_with)
 }
 
@@ -354,6 +374,9 @@ pub unsafe extern "C" fn fwrite(data: *const c_void, size: usize, count: usize, 
 }
 
 fn flush_stdout_for(f: *mut File) {
+    if with(f, |s| s.taken < s.input.len()).unwrap_or(false) {
+        return;
+    }
     let out = stdout();
     if !out.is_null() && out != f {
         let _ = with(out, |s| {
@@ -389,6 +412,9 @@ pub unsafe extern "C" fn fread(data: *mut c_void, size: usize, count: usize, f: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fgetc(f: *mut File) -> c_int {
+    if let Ok(Some(byte)) = with(f, Stream::buffered_byte) {
+        return c_int::from(byte);
+    }
     flush_stdout_for(f);
     with(f, |s| s.next_byte().map_or(EOF, c_int::from)).unwrap_or(EOF)
 }
@@ -412,8 +438,10 @@ pub unsafe extern "C" fn ungetc(c: c_int, f: *mut File) -> c_int {
         if s.taken > 0 {
             s.taken -= 1;
             s.input[s.taken] = c as u8;
-        } else {
+        } else if s.input.len() < MOST_PUSHED_BACK && s.input.try_reserve(1).is_ok() {
             s.input.insert(0, c as u8);
+        } else {
+            return EOF;
         }
         s.eof = false;
         c & 0xff
@@ -583,10 +611,12 @@ pub unsafe extern "C" fn fseeko(f: *mut File, offset: i64, whence: c_int) -> c_i
     let sought = with(f, |s| {
         s.flush()?;
         s.drop_input();
-        s.eof = false;
         match s.seek(offset, whence) {
             -1 => Err(Errno(errno::get())),
-            _ => Ok(0),
+            _ => {
+                s.eof = false;
+                Ok(0)
+            }
         }
     });
     errno::status(sought.and_then(|r| r))
@@ -600,7 +630,11 @@ pub unsafe extern "C" fn fseek(f: *mut File, offset: core::ffi::c_long, whence: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ftello(f: *mut File) -> i64 {
     let told = with(f, |s| {
-        let base = s.seek(0, crate::unistd::SEEK_CURRENT);
+        let whence = match !s.output.is_empty() && s.appends() {
+            true => crate::unistd::SEEK_FINISH,
+            false => crate::unistd::SEEK_CURRENT,
+        };
+        let base = s.seek(0, whence);
         match base {
             -1 => -1,
             b => b + s.output.len() as i64 - (s.input.len() - s.taken) as i64,
@@ -622,9 +656,17 @@ pub unsafe extern "C" fn rewind(f: *mut File) {
     }
 }
 
+const USUAL_FORMATTED_BYTES: usize = 128;
+
 pub(crate) unsafe fn formatted(fmt: *const c_char, args: &mut VaList) -> Result<Vec<u8>, Errno> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(USUAL_FORMATTED_BYTES);
     unsafe { format::format(&mut out, fmt, args) }?;
+    Ok(out)
+}
+
+pub(crate) unsafe fn formatted_wide(fmt: *const c_char, args: &mut VaList) -> Result<Vec<u8>, Errno> {
+    let mut out = Vec::with_capacity(USUAL_FORMATTED_BYTES);
+    unsafe { format::format_counting(&mut out, fmt, args, true) }?;
     Ok(out)
 }
 

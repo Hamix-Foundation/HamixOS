@@ -18,6 +18,7 @@ struct Spec {
     zero: bool,
     width: usize,
     precision: Option<usize>,
+    counts_characters: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,19 +86,52 @@ fn emit(out: &mut Vec<u8>, spec: &Spec, prefix: &[u8], body: &[u8], zero_pad: bo
     }
 }
 
-fn digits(mut value: u64, base: u64, upper: bool) -> Vec<u8> {
-    let table: &[u8; 16] = if upper {
-        b"0123456789ABCDEF"
-    } else {
-        b"0123456789abcdef"
-    };
-    let mut out = Vec::new();
-    while value != 0 {
-        out.push(table[(value % base) as usize]);
-        value /= base;
+const LONGEST_INTEGER: usize = 22;
+
+struct Digits {
+    buffer: [u8; LONGEST_INTEGER],
+    start: usize,
+}
+
+impl Digits {
+    fn new(mut value: u64, conversion: u8) -> Self {
+        let table: &[u8; 16] = if conversion == b'X' {
+            b"0123456789ABCDEF"
+        } else {
+            b"0123456789abcdef"
+        };
+        let mut buffer = [0; LONGEST_INTEGER];
+        let mut start = LONGEST_INTEGER;
+        let mut push = |digit: u64| {
+            start -= 1;
+            buffer[start] = table[digit as usize];
+        };
+        match conversion {
+            b'o' => {
+                while value != 0 {
+                    push(value & 7);
+                    value >>= 3;
+                }
+            }
+            b'x' | b'X' | b'p' => {
+                while value != 0 {
+                    push(value & 15);
+                    value >>= 4;
+                }
+            }
+            _ => {
+                while value != 0 {
+                    push(value % 10);
+                    value /= 10;
+                }
+            }
+        }
+        Self { buffer, start }
     }
-    out.reverse();
-    out
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buffer[self.start..]
+    }
 }
 
 fn sign(spec: &Spec, negative: bool) -> &'static [u8] {
@@ -110,29 +144,39 @@ fn sign(spec: &Spec, negative: bool) -> &'static [u8] {
 }
 
 fn integer(out: &mut Vec<u8>, spec: &Spec, negative: bool, magnitude: u64, conversion: u8) {
-    let (base, upper) = match conversion {
-        b'o' => (8, false),
-        b'x' | b'p' => (16, false),
-        b'X' => (16, true),
-        _ => (10, false),
+    let digits = Digits::new(magnitude, conversion);
+    let body = digits.as_bytes();
+    let mut zeros = spec.precision.unwrap_or(1).saturating_sub(body.len());
+    if conversion == b'o' && spec.alternate && zeros == 0 && body.first() != Some(&b'0') {
+        zeros = 1;
+    }
+    let radix: &[u8] = match conversion {
+        b'p' => b"0x",
+        b'x' if spec.alternate && magnitude != 0 => b"0x",
+        b'X' if spec.alternate && magnitude != 0 => b"0X",
+        _ => b"",
     };
-    let mut body = digits(magnitude, base, upper);
-    let minimum = spec.precision.unwrap_or(1);
-    if body.len() < minimum {
-        let mut padded = Vec::with_capacity(minimum);
-        pad(&mut padded, b'0', minimum - body.len());
-        padded.extend_from_slice(&body);
-        body = padded;
+    let sign = match conversion {
+        b'd' | b'i' => sign(spec, negative),
+        _ => b"",
+    };
+    let fill = spec
+        .width
+        .saturating_sub((sign.len() + radix.len() + body.len()).saturating_add(zeros));
+    let zero_fill = spec.zero && spec.precision.is_none() && !spec.left;
+    if !spec.left && !zero_fill {
+        pad(out, b' ', fill);
     }
-    if conversion == b'o' && spec.alternate && body.first() != Some(&b'0') {
-        body.insert(0, b'0');
+    out.extend_from_slice(sign);
+    out.extend_from_slice(radix);
+    if zero_fill {
+        pad(out, b'0', fill);
     }
-    let mut prefix: Vec<u8> = sign(spec, negative).to_vec();
-    if conversion == b'p' || (spec.alternate && magnitude != 0 && matches!(conversion, b'x' | b'X')) {
-        prefix.extend_from_slice(if conversion == b'X' { b"0X" } else { b"0x" });
+    pad(out, b'0', zeros);
+    out.extend_from_slice(body);
+    if spec.left {
+        pad(out, b' ', fill);
     }
-    let zero = spec.zero && spec.precision.is_none();
-    emit(out, spec, &prefix, &body, zero);
 }
 
 fn exponent_form(text: &str, upper: bool) -> String {
@@ -509,10 +553,38 @@ unsafe fn spec(p: &mut Parser, args: &mut VaList) -> Spec {
     s
 }
 
+fn characters(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count()
+}
+
+fn emit_text(out: &mut Vec<u8>, spec: &Spec, text: &[u8]) {
+    let continuations = match spec.counts_characters {
+        true => text.len() - characters(text),
+        false => 0,
+    };
+    let spec = Spec {
+        width: spec.width.saturating_add(continuations),
+        ..*spec
+    };
+    emit(out, &spec, b"", text, false);
+}
+
+unsafe fn first_characters<'a>(text: *const c_char, limit: usize) -> &'a [u8] {
+    let bytes = unsafe { CStr::from_ptr(text) }.to_bytes();
+    let end = bytes
+        .iter()
+        .enumerate()
+        .filter(|&(_, &b)| b & 0xc0 != 0x80)
+        .nth(limit)
+        .map_or(bytes.len(), |(at, _)| at);
+    &bytes[..end]
+}
+
 unsafe fn string(out: &mut Vec<u8>, spec: &Spec, text: *const c_char) {
     let bytes: &[u8] = match text.is_null() {
         true => b"(null)",
         false => match spec.precision {
+            Some(limit) if spec.counts_characters => unsafe { first_characters(text, limit) },
             Some(limit) => {
                 let n = unsafe { crate::string::strnlen(text, limit) };
                 unsafe { core::slice::from_raw_parts(text.cast::<u8>(), n) }
@@ -520,7 +592,7 @@ unsafe fn string(out: &mut Vec<u8>, spec: &Spec, text: *const c_char) {
             None => unsafe { CStr::from_ptr(text) }.to_bytes(),
         },
     };
-    emit(out, spec, b"", bytes, false);
+    emit_text(out, spec, bytes);
 }
 
 fn encoded(c: WChar) -> Result<([u8; 4], usize), Errno> {
@@ -544,17 +616,30 @@ unsafe fn wide_string(out: &mut Vec<u8>, spec: &Spec, text: *const WChar) -> Res
             break;
         }
         let (buf, len) = encoded(c)?;
-        if bytes.len() + len > limit {
+        let used = match spec.counts_characters {
+            true => characters(&bytes) + 1,
+            false => bytes.len() + len,
+        };
+        if used > limit {
             break;
         }
         bytes.extend_from_slice(&buf[..len]);
         at = unsafe { at.add(1) };
     }
-    emit(out, spec, b"", &bytes, false);
+    emit_text(out, spec, &bytes);
     Ok(())
 }
 
 pub unsafe fn format(out: &mut Vec<u8>, fmt: *const c_char, args: &mut VaList) -> Result<(), Errno> {
+    unsafe { format_counting(out, fmt, args, false) }
+}
+
+pub unsafe fn format_counting(
+    out: &mut Vec<u8>,
+    fmt: *const c_char,
+    args: &mut VaList,
+    counts_characters: bool,
+) -> Result<(), Errno> {
     if fmt.is_null() {
         return Err(Errno(EINVAL));
     }
@@ -564,10 +649,16 @@ pub unsafe fn format(out: &mut Vec<u8>, fmt: *const c_char, args: &mut VaList) -
     };
     while let Some(b) = p.bump() {
         if b != b'%' {
-            out.push(b);
+            let rest = &p.fmt[p.at..];
+            let plain = rest.iter().position(|&next| next == b'%').unwrap_or(rest.len());
+            out.extend_from_slice(&p.fmt[p.at - 1..p.at + plain]);
+            p.at += plain;
             continue;
         }
-        let s = unsafe { spec(&mut p, args) };
+        let s = Spec {
+            counts_characters,
+            ..unsafe { spec(&mut p, args) }
+        };
         let len = length(&mut p);
         let conversion = p.bump().ok_or(Errno(EINVAL))?;
         match conversion {
@@ -582,7 +673,7 @@ pub unsafe fn format(out: &mut Vec<u8>, fmt: *const c_char, args: &mut VaList) -
             }
             b'c' if len == Length::Long => {
                 let (buf, n) = encoded(unsafe { args.next_arg::<c_uint>() })?;
-                emit(out, &s, b"", &buf[..n], false);
+                emit_text(out, &s, &buf[..n]);
             }
             b'c' => {
                 let c = unsafe { args.next_arg::<c_int>() } as u8;

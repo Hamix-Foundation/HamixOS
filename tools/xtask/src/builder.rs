@@ -292,7 +292,7 @@ fn build_options(plan: &Plan, base: &Options) -> Options {
 
 fn live(plan: &Plan, base: &Options) -> Result<PathBuf, String> {
     let mut opts = build_options(plan, base);
-    opts.cmdline = format!("{} iommu=off", plan.software.cmdline());
+    opts.cmdline = plan.software.cmdline();
     let kernel = crate::build_kernel(&opts)?;
     let archive = system_archive(&opts)?;
     let records = cpio::records(&archive)?;

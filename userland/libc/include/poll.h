@@ -15,6 +15,8 @@ __BEGIN_DECLS
 #define POLLNVAL 0x20
 #define POLLRDNORM 0x40
 #define POLLWRNORM POLLOUT
+#define POLLRDBAND 0x80
+#define POLLWRBAND 0x100
 
 typedef unsigned int nfds_t;
 

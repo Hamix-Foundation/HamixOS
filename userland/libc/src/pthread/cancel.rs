@@ -17,6 +17,8 @@ const PTHREAD_CANCELED: usize = 1;
 
 pub struct Cancellation {
     requested: AtomicBool,
+    asynchronous: AtomicBool,
+    interrupted: AtomicBool,
     waker: Spin<CPtr>,
     directed: AtomicU64,
 }
@@ -25,6 +27,8 @@ impl Cancellation {
     pub const fn new() -> Self {
         Self {
             requested: AtomicBool::new(false),
+            asynchronous: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
             waker: Spin::new(0),
             directed: AtomicU64::new(0),
         }
@@ -43,6 +47,21 @@ impl Cancellation {
     fn request(&self) {
         self.requested.store(true, Ordering::Release);
         self.wake();
+        if self.asynchronous.load(Ordering::Acquire) {
+            crate::signal::wake_signal_thread();
+        }
+    }
+
+    pub fn wants_interrupting(&self) -> bool {
+        self.is_requested() && self.asynchronous.load(Ordering::Acquire) && !self.interrupted.load(Ordering::Acquire)
+    }
+
+    pub fn interrupted(&self) {
+        self.interrupted.store(true, Ordering::Release);
+    }
+
+    pub fn take_directed(&self, signal: u64) -> bool {
+        self.directed.fetch_and(!signal, Ordering::AcqRel) & signal != 0
     }
 
     pub fn directed_signals(&self) -> u64 {
@@ -161,6 +180,9 @@ pub extern "C" fn pthread_cancel(thread: PthreadT) -> c_int {
         return ESRCH;
     }
     cancellation_of(thread).request();
+    if thread == current() && cancellation_of(thread).asynchronous.load(Ordering::Acquire) {
+        testcancel();
+    }
     0
 }
 
@@ -177,6 +199,9 @@ pub unsafe extern "C" fn pthread_setcancelstate(state: c_int, old: *mut c_int) -
         _ => return EINVAL,
     };
     let was = DISABLED.replace(disabled);
+    if !disabled && cancellation_of(current()).asynchronous.load(Ordering::Acquire) {
+        testcancel();
+    }
     if let Some(old) = unsafe { old.as_mut() } {
         *old = if was {
             PTHREAD_CANCEL_DISABLE
@@ -189,15 +214,26 @@ pub unsafe extern "C" fn pthread_setcancelstate(state: c_int, old: *mut c_int) -
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_setcanceltype(kind: c_int, old: *mut c_int) -> c_int {
-    let result = match kind {
-        PTHREAD_CANCEL_DEFERRED => 0,
-        PTHREAD_CANCEL_ASYNCHRONOUS => ENOTSUP,
-        _ => EINVAL,
+    let asynchronous = match kind {
+        PTHREAD_CANCEL_DEFERRED => false,
+        PTHREAD_CANCEL_ASYNCHRONOUS => true,
+        _ => return EINVAL,
     };
-    if result == 0
-        && let Some(old) = unsafe { old.as_mut() }
-    {
-        *old = PTHREAD_CANCEL_DEFERRED;
+    if asynchronous && crate::signal::bound_notification().is_err() {
+        return ENOTSUP;
     }
-    result
+    let was = cancellation_of(current())
+        .asynchronous
+        .swap(asynchronous, Ordering::AcqRel);
+    if let Some(old) = unsafe { old.as_mut() } {
+        *old = if was {
+            PTHREAD_CANCEL_ASYNCHRONOUS
+        } else {
+            PTHREAD_CANCEL_DEFERRED
+        };
+    }
+    if asynchronous {
+        testcancel();
+    }
+    0
 }

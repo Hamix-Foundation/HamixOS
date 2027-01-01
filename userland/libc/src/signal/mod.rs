@@ -492,6 +492,7 @@ fn serve(endpoint: CPtr, service: CPtr) {
         deliver_async(service, &mut stopped);
         if stopped.is_none() {
             deliver_elsewhere();
+            interrupt_threads();
         }
     }
 }
@@ -602,15 +603,16 @@ fn deliver_async(service: CPtr, stopped: &mut Option<Held>) {
             }
             _ => {}
         }
-        if !begin_interrupt() {
+        let deferral = hxrt::signal::main_state();
+        if !begin_interrupt(deferral) {
             return;
         }
         if deliverable() & bit(number) == 0 {
-            end_interrupt();
+            end_interrupt(deferral);
             continue;
         }
         let delivered = redirect_main(number);
-        end_interrupt();
+        end_interrupt(deferral);
         if delivered.is_ok() {
             let _ = tcb_resume(main_tcb());
         }
@@ -656,6 +658,11 @@ fn accept_own() {
 }
 
 fn claim(number: u8, mask: &AtomicU64) -> (Action, u64) {
+    consume(number);
+    claim_action(number, mask)
+}
+
+fn claim_action(number: u8, mask: &AtomicU64) -> (Action, u64) {
     let action = ACTIONS.with(|t| {
         let action = t[usize::from(number)];
         if action.flags & SA_RESETHAND != 0 {
@@ -664,37 +671,120 @@ fn claim(number: u8, mask: &AtomicU64) -> (Action, u64) {
         action
     });
     let blocked = action.mask | if action.flags & SA_NODEFER != 0 { 0 } else { bit(number) };
-    consume(number);
     let saved = mask.fetch_or(blocked & !UNBLOCKABLE, Ordering::AcqRel);
     (action, saved)
 }
 
+struct Claimed {
+    number: u8,
+    action: Action,
+    saved_mask: u64,
+    siginfo: SigInfo,
+}
+
 fn redirect_main(number: u8) -> Result<(), Error> {
-    let main = main_tcb();
-    let saved = tcb_redirect(main, SP_BELOW, trampoline::entry(), FRAME_SPACE, 0)?;
-    let placed = match altstack::of_main().handler_stack(saved.regs[STACK_REGISTER], ACTIONS.get(number).flags) {
-        Some(alternate) => tcb_write_registers(main, false, &[trampoline::entry(), alternate]).map(|()| alternate),
-        None => tcb_read_registers(main, 2).map(|regs| regs.mr[STACK_REGISTER]),
+    let flags = ACTIONS.get(number).flags;
+    redirect(main_tcb(), altstack::of_main(), flags, || {
+        let siginfo = info_if_wanted(number, flags);
+        let (action, saved_mask) = claim(number, &MASK);
+        Some(Claimed {
+            number,
+            action,
+            saved_mask,
+            siginfo,
+        })
+    })
+}
+
+fn redirect(
+    tcb: CPtr,
+    alternate: &altstack::Region,
+    flags: c_int,
+    claimed: impl FnOnce() -> Option<Claimed>,
+) -> Result<(), Error> {
+    let saved = tcb_redirect(tcb, SP_BELOW, trampoline::entry(), FRAME_SPACE, 0)?;
+    let placed = match alternate.handler_stack(saved.regs[STACK_REGISTER], flags) {
+        Some(alternate) => tcb_write_registers(tcb, false, &[trampoline::entry(), alternate]).map(|()| alternate),
+        None => tcb_read_registers(tcb, 2).map(|regs| regs.mr[STACK_REGISTER]),
     };
-    let sp = match placed {
-        Ok(sp) => sp,
+    let claimed = placed.and_then(|sp| Ok((sp, claimed().ok_or(Error::IllegalOperation)?)));
+    let (sp, claimed) = match claimed {
+        Ok(ready) => ready,
         Err(e) => {
-            let _ = tcb_write_registers(main, true, saved.regs());
+            let _ = tcb_write_registers(tcb, true, saved.regs());
             return Err(e);
         }
     };
-    let siginfo = info_if_wanted(number, ACTIONS.get(number).flags);
-    let (action, saved_mask) = claim(number, &MASK);
     let placement = Placement {
-        tcb: main,
+        tcb,
         sp,
-        number,
-        action,
-        saved_mask,
-        siginfo,
+        number: claimed.number,
+        action: claimed.action,
+        saved_mask: claimed.saved_mask,
+        siginfo: claimed.siginfo,
     };
     place_frame(placement, &saved);
     Ok(())
+}
+
+extern "C" fn act_on_cancellation(_: c_int) {
+    crate::pthread::testcancel();
+}
+
+fn interrupt_threads() {
+    faults::for_each_thread(|target| {
+        let cancel = crate::pthread::wants_interrupting(target.thread);
+        let directed = crate::pthread::directed_to(target.thread) & !target.mask.load(Ordering::Acquire);
+        if !cancel && directed == 0 {
+            return;
+        }
+        if !begin_interrupt(target.deferral) {
+            return;
+        }
+        let delivered = match (cancel, lowest(directed)) {
+            (true, _) => redirect(target.tcb, target.alternate, 0, || {
+                crate::pthread::interrupted(target.thread);
+                Some(Claimed {
+                    number: 0,
+                    action: Action {
+                        handler: act_on_cancellation as *const () as usize,
+                        ..DEFAULT_ACTION
+                    },
+                    saved_mask: target.mask.load(Ordering::Acquire),
+                    siginfo: SigInfo::empty(),
+                })
+            }),
+            (false, Some(number)) => {
+                let flags = ACTIONS.get(number).flags;
+                redirect(target.tcb, target.alternate, flags, || {
+                    let action = ACTIONS.get(number);
+                    let handled = !matches!(action.handler, SIG_DFL | SIG_IGN);
+                    if !crate::pthread::take_directed(target.thread, bit(number)) || !handled {
+                        return None;
+                    }
+                    let siginfo = info_if_wanted(number, flags);
+                    let (action, saved_mask) = claim_action(number, target.mask);
+                    Some(Claimed {
+                        number,
+                        action,
+                        saved_mask,
+                        siginfo,
+                    })
+                })
+            }
+            (false, None) => Err(Error::IllegalOperation),
+        };
+        end_interrupt(target.deferral);
+        if delivered.is_ok() {
+            let _ = tcb_resume(target.tcb);
+        }
+    });
+}
+
+pub(crate) fn wake_signal_thread() {
+    if let Ok(signals) = bound_notification() {
+        signals.signal();
+    }
 }
 
 struct Placement {
@@ -741,6 +831,7 @@ fn invoke(handler: usize, flags: c_int, info: &mut SigInfo, context: *mut c_void
 fn finished(saved_mask: u64) {
     if !on_main_thread() {
         own_mask().store(saved_mask, Ordering::Release);
+        crate::pthread::deliver_directed();
         return;
     }
     {
@@ -824,7 +915,9 @@ fn dispatch_now(number: u8) {
             let (action, saved_mask) = claim(number, own_mask());
             DELIVERIES.fetch_add(1, Ordering::AcqRel);
             RESTART.set(action.flags & SA_RESTART != 0);
-            invoke(action.handler, action.flags, &mut info, core::ptr::null_mut());
+            altstack::run_on_handler_stack(action.flags, || {
+                invoke(action.handler, action.flags, &mut info, core::ptr::null_mut());
+            });
             crate::interrupt::signal_caught();
             finished(saved_mask);
         }
@@ -833,6 +926,7 @@ fn dispatch_now(number: u8) {
 
 fn deliver_pending() {
     if !on_main_thread() {
+        crate::pthread::deliver_directed();
         return;
     }
     while let Some(number) = lowest(deliverable() & !stopping_by_default()) {
@@ -1174,8 +1268,9 @@ pub(crate) fn is_caught(number: u8) -> bool {
 
 pub(crate) fn deliver_directed(pending: &AtomicU64) {
     while let Some(number) = lowest(pending.load(Ordering::Acquire) & !calling_thread_mask()) {
-        pending.fetch_and(!bit(number), Ordering::AcqRel);
-        dispatch_now(number);
+        if pending.fetch_and(!bit(number), Ordering::AcqRel) & bit(number) != 0 {
+            dispatch_now(number);
+        }
     }
 }
 

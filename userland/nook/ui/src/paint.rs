@@ -1,5 +1,6 @@
 use hxdraw::{Axis, Color, ImageMut, Radii, Rect, Shape};
 
+use crate::colors::paint_tint;
 use crate::edit::row_column;
 use crate::fonts::Text;
 use crate::icons::{self, Icon};
@@ -461,6 +462,10 @@ impl Ui {
         let inner = shrink(frame, style.borders.widths());
         let content = shrink(frame, frame_edges(style));
         let outside = target.set_clip(frame.intersect(&target.clip()));
+        if let Some(tint) = node.spec.tint {
+            let widest = style.borders.top.width.max(style.borders.left.width);
+            paint_tint(target, tint, inner, style.radii.shrink(widest), node.spec.level.value);
+        }
         match node.spec.role {
             Role::Editor => self.paint_editor(target, id, content),
             _ if !node.spec.text.is_empty() || node.spec.icon.is_some() => self.paint_content(target, id, content),

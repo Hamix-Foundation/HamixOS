@@ -15,6 +15,7 @@ use crate::spin::Spin;
 
 mod cancel;
 mod extras;
+pub(crate) use extras::join_until;
 
 use cancel::Cancellation;
 pub use cancel::testcancel;
@@ -814,6 +815,22 @@ pub(crate) fn direct_to(thread: PthreadT, signals: u64) {
     cancellation_of(thread).direct(signals);
 }
 
+pub(crate) fn directed_to(thread: PthreadT) -> u64 {
+    cancellation_of(thread).directed_signals()
+}
+
+pub(crate) fn take_directed(thread: PthreadT, signal: u64) -> bool {
+    cancellation_of(thread).take_directed(signal)
+}
+
+pub(crate) fn wants_interrupting(thread: PthreadT) -> bool {
+    cancellation_of(thread).wants_interrupting()
+}
+
+pub(crate) fn interrupted(thread: PthreadT) {
+    cancellation_of(thread).interrupted();
+}
+
 pub(crate) fn directed_signals() -> u64 {
     cancellation_of(current()).directed_signals()
 }
@@ -823,6 +840,7 @@ fn direct(thread: PthreadT, number: c_int) -> c_int {
         Err(crate::errno::Errno(e)) => e,
         Ok(n) if crate::signal::is_caught(n) => {
             direct_to(thread, crate::signal::bit(n));
+            crate::signal::wake_signal_thread();
             crate::event::wake_signal_watchers();
             0
         }

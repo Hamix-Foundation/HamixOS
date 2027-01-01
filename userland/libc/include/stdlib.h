@@ -102,6 +102,23 @@ long random(void);
 void srandom(unsigned seed);
 char *initstate(unsigned seed, char *state, size_t size);
 char *setstate(char *state);
+
+struct random_data {
+	uint32_t *words;
+};
+
+struct drand48_data {
+	unsigned short x[3];
+};
+
+int random_r(struct random_data *data, int32_t *out);
+int srandom_r(unsigned seed, struct random_data *data);
+int initstate_r(unsigned seed, char *state, size_t size, struct random_data *data);
+int setstate_r(char *state, struct random_data *data);
+int srand48_r(long seed, struct drand48_data *state);
+int drand48_r(struct drand48_data *state, double *out);
+int lrand48_r(struct drand48_data *state, long *out);
+int mrand48_r(struct drand48_data *state, long *out);
 double drand48(void);
 double erand48(unsigned short x[3]);
 long lrand48(void);
@@ -134,6 +151,7 @@ void *recallocarray(void *p, size_t old_count, size_t count, size_t size);
 void freezero(void *p, size_t size);
 void *memalign(size_t align, size_t size);
 void *valloc(size_t size);
+void *pvalloc(size_t size);
 char *mkdtemps(char *path, int suffix);
 int radixsort(const unsigned char **base, int count, const unsigned char *weights, unsigned end);
 int sradixsort(const unsigned char **base, int count, const unsigned char *weights, unsigned end);

@@ -12,6 +12,7 @@ mod image;
 mod iso;
 #[path = "../../../microhx/kernel/config.rs"]
 mod kconfig;
+mod linux;
 mod logo;
 mod nook_browser;
 mod pantry;
@@ -455,6 +456,7 @@ impl ArmCpu {
 
 #[derive(Clone)]
 struct Options {
+    needs_messages: bool,
     arch: Arch,
     board: Board,
     profile: Profile,
@@ -916,7 +918,7 @@ fn prepare_esp(opts: &Options, kernel: &Path, initrd: Option<&Path>, loader: &Pa
     }
     if matches!(opts.boot, Boot::Iso(_)) && root_task(&opts.cmdline).is_none() {
         cfg.push_str(&format!(
-            "entry {name} (IOMMU protection)\nkernel /boot/microhx {} iommu=on\n{module}",
+            "entry {name} (without IOMMU protection)\nkernel /boot/microhx {} iommu=off\n{module}",
             opts.cmdline
         ));
     }
@@ -1154,7 +1156,7 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
         Arch::Aarch64 => {
             let mut c = Command::new("qemu-system-aarch64");
             let smmu = if opts.iommu == Iommu::Smmu { ",iommu=smmuv3" } else { "" };
-            let interrupts = opts.cpu.interrupts(opts.system);
+            let interrupts = opts.cpu.interrupts(opts.system || opts.needs_messages);
             c.args([
                 "-machine",
                 &format!("virt,virtualization=on{firmware_acpi}{smmu}{interrupts}"),
@@ -1527,7 +1529,7 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 26] = [
+const HOST_LINTED: [&str; 29] = [
     "xtask",
     "microhx-model",
     "hxcrypt",
@@ -1550,13 +1552,16 @@ const HOST_LINTED: [&str; 26] = [
     "hxfont",
     "hxkeymap",
     "nook-ui-framework",
+    "hxpci-names",
+    "nook-pictures-view",
     "hxregex",
     "hxwayland-wire",
     "hxinflate",
     "hximage",
+    "hxfuzz",
 ];
 
-const HOST_TESTED: [&str; 25] = [
+const HOST_TESTED: [&str; 27] = [
     "xtask",
     "hxheap",
     "hxmem",
@@ -1578,6 +1583,8 @@ const HOST_TESTED: [&str; 25] = [
     "hxfont",
     "hxkeymap",
     "nook-ui-framework",
+    "hxpci-names",
+    "nook-pictures-view",
     "hxregex",
     "hxwayland-wire",
     "hxinflate",
@@ -1769,6 +1776,7 @@ fn usage() -> ExitCode {
          boot-screen   boot hxboot without hxcon and read the kernel log back from the screen\n  \
          font     convert Terminus BDF files (-- <terminus-font-4.49 directory>) into the hxcon PSF2 fonts\n  \
          logo     regenerate microhx/boot/src/logo.rs from logo.svg (--update), or check it is current\n  \
+         linux    fetch the files of Linux that hxlkpi builds into target/ports/src/linux and check their licences\n  \
          port     fetch, patch and cross-build a third-party port with its dependencies (-- <name>, e.g. havoc);
            \
          the result goes to /usr/local in later images
@@ -1852,6 +1860,7 @@ fn main() -> ExitCode {
         chainload: false,
         menu_timeout: 3,
         iommu: Iommu::Auto,
+        needs_messages: false,
         disk: DiskBus::Virtio,
         sound: SoundCard::Virtio,
         net: NetCard::Virtio,
@@ -2091,7 +2100,7 @@ fn main() -> ExitCode {
                     medium: Medium::Disc,
                 }),
                 profile: opts.profile.clone(),
-                cmdline: format!("{} iommu=off {}", userland::SYSTEM_CMDLINE, opts.cmdline)
+                cmdline: format!("{} {}", userland::SYSTEM_CMDLINE, opts.cmdline)
                     .trim()
                     .to_string(),
                 menu_timeout: ISO_MENU_SECONDS,
@@ -2175,6 +2184,7 @@ fn main() -> ExitCode {
             pantry::build(&opts, release::version(), &out).map(drop)
         }
         "publish" => publish::command(&arches, &opts, publishing),
+        "linux" => linux::import(),
         "port" => match opts.extra.first() {
             Some(name) if foreign::known(name) => foreign::build(opts.arch, name),
             Some(name) => ports::build(opts.arch, name),
@@ -2235,16 +2245,19 @@ fn main() -> ExitCode {
                         );
                         continue;
                     }
+                    let needs_firmware = suite.drives_pci && arch == Arch::Aarch64;
                     let o = Options {
                         arch,
                         smp,
+                        boot: if needs_firmware { Boot::Hxboot } else { opts.boot },
+                        needs_messages: needs_firmware,
                         menu_timeout: 1,
                         iommu: opts.iommu.resolve(arch, smp, true, opts.cpu),
                         profile: opts.profile.clone(),
                         cmdline: format!("{} {}", opts.cmdline, suite.cmdline).trim().to_string(),
                         commands: opts.commands.clone(),
                         pages: opts.pages.clone(),
-                        extra: opts.extra.clone(),
+                        extra: suite.with_devices(&opts.extra),
                         memory: opts.memory.clone(),
                         ..opts.clone()
                     };

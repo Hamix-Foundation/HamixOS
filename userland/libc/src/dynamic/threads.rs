@@ -70,6 +70,17 @@ impl Template {
     }
 }
 
+impl Template {
+    pub fn static_data(&self) -> hxrt::tls::StaticData {
+        hxrt::tls::StaticData {
+            image: self.image,
+            filesz: self.file_bytes,
+            memsz: self.layout.size(),
+            align: self.layout.align(),
+        }
+    }
+}
+
 struct Block {
     memory: *mut u8,
     layout: Layout,

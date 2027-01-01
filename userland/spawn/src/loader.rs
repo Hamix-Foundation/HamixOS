@@ -11,6 +11,9 @@ const MACHINE: u16 = elf::EM_AARCH64;
 #[cfg(target_arch = "riscv64")]
 const MACHINE: u16 = elf::EM_RISCV;
 
+const PT_INTERP: u32 = 3;
+pub const INTERPRETER: &[u8] = b"/lib/ld-hamix.so.1";
+
 const WORD: usize = size_of::<usize>();
 const HEADERS_MAX: usize = PAGE_SIZE;
 
@@ -70,6 +73,25 @@ pub fn read_headers<S: Source + ?Sized>(source: &S) -> Result<Vec<u8>, LoadError
     let mut headers = alloc::vec![0; source.size().min(HEADERS_MAX)];
     source.read_at(0, &mut headers)?;
     Ok(headers)
+}
+
+pub fn needs_interpreter<S: Source + ?Sized>(source: &S) -> Result<bool, LoadError> {
+    let headers = read_headers(source)?;
+    let Ok(elf) = Elf::parse_headers(&headers, source.size()) else {
+        return Ok(false);
+    };
+    let Some(request) = elf.find(PT_INTERP) else {
+        return Ok(false);
+    };
+    let mut path = [0; INTERPRETER.len() + 1];
+    if request.filesz != path.len() {
+        return Err(LoadError::Layout);
+    }
+    source.read_at(request.offset, &mut path)?;
+    match path.split_last() {
+        Some((0, name)) if name == INTERPRETER => Ok(true),
+        _ => Err(LoadError::Layout),
+    }
 }
 
 pub struct Image<'a> {

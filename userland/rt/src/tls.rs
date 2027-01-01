@@ -6,13 +6,17 @@ use microhx_sys::abi::{CPtr, Error};
 use crate::elf::{Image, PT_TLS};
 
 const MIN_ALIGN: usize = 16;
-const MAIN_BLOCK_BYTES: usize = 8192;
+const MAIN_BLOCK_BYTES: usize = 32 * 1024;
 const MAIN_BLOCK_ALIGN: usize = 4096;
 
 #[cfg(target_arch = "x86_64")]
 const THREAD_CONTROL_BYTES: usize = 64;
 #[cfg(target_arch = "aarch64")]
 const THREAD_CONTROL_BYTES: usize = 16;
+#[cfg(target_arch = "aarch64")]
+const THREAD_DATA_AT: usize = THREAD_CONTROL_BYTES;
+#[cfg(target_arch = "riscv64")]
+const THREAD_DATA_AT: usize = 0;
 
 #[derive(Clone, Copy)]
 struct Template {
@@ -26,6 +30,10 @@ static IMAGE: AtomicUsize = AtomicUsize::new(0);
 static FILESZ: AtomicUsize = AtomicUsize::new(0);
 static MEMSZ: AtomicUsize = AtomicUsize::new(0);
 static ALIGN: AtomicUsize = AtomicUsize::new(MIN_ALIGN);
+
+static LOADED_IMAGE: AtomicUsize = AtomicUsize::new(0);
+static LOADED_FILESZ: AtomicUsize = AtomicUsize::new(0);
+static LOADED_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 impl Template {
     fn from_image(image: Image) -> Self {
@@ -117,6 +125,7 @@ unsafe fn install(block: *mut u8, shape: Shape, t: Template) -> usize {
             core::ptr::copy_nonoverlapping(t.image as *const u8, block.add(shape.data), t.filesz);
         }
         let pointer = block.add(shape.pointer) as usize;
+        copy_loaded_program(pointer);
         if cfg!(target_arch = "x86_64") {
             core::ptr::write(pointer as *mut usize, pointer);
         }
@@ -176,6 +185,65 @@ impl Drop for Block {
     fn drop(&mut self) {
         unsafe { alloc::alloc::dealloc(self.memory, self.allocation) };
     }
+}
+
+unsafe fn copy_loaded_program(pointer: usize) {
+    let filesz = LOADED_FILESZ.load(Ordering::Acquire);
+    if filesz == 0 {
+        return;
+    }
+    let image = LOADED_IMAGE.load(Ordering::Relaxed) as *const u8;
+    let into = pointer.wrapping_add(LOADED_OFFSET.load(Ordering::Relaxed)) as *mut u8;
+    unsafe { core::ptr::copy_nonoverlapping(image, into, filesz) };
+}
+
+pub struct StaticData {
+    pub image: usize,
+    pub filesz: usize,
+    pub memsz: usize,
+    pub align: usize,
+}
+
+#[cfg(target_arch = "x86_64")]
+fn static_offset(data: &StaticData) -> usize {
+    0usize.wrapping_sub(data.memsz.next_multiple_of(data.align))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn static_offset(data: &StaticData) -> usize {
+    THREAD_DATA_AT.next_multiple_of(data.align)
+}
+
+pub unsafe fn adopt_program_data(data: StaticData, reserve: *mut u8, reserve_bytes: usize) -> Result<(), Error> {
+    let fits = data.align.is_power_of_two()
+        && data.filesz <= data.memsz
+        && data.memsz <= reserve_bytes
+        && data.align <= Template::load().align.max(MIN_ALIGN);
+    if !fits {
+        return Err(Error::RangeError);
+    }
+    let pointer = current_pointer();
+    let offset = static_offset(&data);
+    let start = pointer.wrapping_add(offset);
+    let end = start.wrapping_add(data.memsz);
+    let limit = if cfg!(target_arch = "x86_64") {
+        pointer
+    } else {
+        reserve as usize + reserve_bytes
+    };
+    let lowest = if cfg!(target_arch = "x86_64") {
+        reserve as usize
+    } else {
+        pointer
+    };
+    if start < lowest || end > limit {
+        return Err(Error::RangeError);
+    }
+    LOADED_IMAGE.store(data.image, Ordering::Relaxed);
+    LOADED_OFFSET.store(offset, Ordering::Relaxed);
+    LOADED_FILESZ.store(data.filesz, Ordering::Release);
+    unsafe { copy_loaded_program(pointer) };
+    Ok(())
 }
 
 pub fn current_data() -> usize {

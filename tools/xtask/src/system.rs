@@ -585,6 +585,7 @@ pub enum Part {
     Tray,
     Notepad,
     Files,
+    Pictures,
     Browser,
     Terminal,
     Sound,
@@ -599,6 +600,7 @@ impl Part {
             "tray" => Self::Tray,
             "notepad" => Self::Notepad,
             "files" => Self::Files,
+            "pictures" => Self::Pictures,
             "browser" => Self::Browser,
             "terminal" => Self::Terminal,
             "sound" => Self::Sound,
@@ -651,6 +653,9 @@ fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, record
     }
     if has(Part::Files) {
         files(machine, width, height)?;
+    }
+    if has(Part::Pictures) {
+        pictures(machine, width, height)?;
     }
     if has(Part::Browser) && has_browser() {
         browser(machine, opts.arch, (width, height), &dump.with_extension("browser.ppm"))?;
@@ -920,6 +925,7 @@ fn desktops(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
     machine.expect("nook: overview marks desktop 1", STEP_BUDGET)?;
     machine.press("esc")?;
     machine.expect("nook: overview closed", STEP_BUDGET)?;
+    swipe_the_overview(machine)?;
     std::thread::sleep(HOVER_SETTLE);
     let overview = reported(machine, "nook: desktops button at ")?;
     click(machine, overview, width, height)?;
@@ -969,6 +975,18 @@ fn desktops(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
     machine.press("esc")?;
     machine.expect("nook: overview closed", STEP_BUDGET)?;
     close_unsaved(machine, (width, height))
+}
+
+fn swipe_the_overview(machine: &mut Machine) -> Result<(), String> {
+    machine.press("meta_l-4")?;
+    machine.expect("hxinput-probe: swiping up", STEP_BUDGET)?;
+    machine.expect("nook: overview marks desktop 4", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("overview-swiped")?;
+    machine.expect("hxinput-probe: swiping down", STEP_BUDGET)?;
+    machine.expect("nook: overview closed", STEP_BUDGET)?;
+    machine.press("meta_l-1")?;
+    machine.expect("nook: desktop 1", STEP_BUDGET)
 }
 
 fn close_in_overview(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
@@ -1493,6 +1511,43 @@ fn files(machine: &mut Machine, width: usize, height: usize) -> Result<(), Strin
     machine.expect("nook-files: closed", STEP_BUDGET)
 }
 
+fn pictures(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, width, height)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "term\n")?;
+    machine.expect("nook-terminal: the program answered", STEP_BUDGET)?;
+    type_text(machine, "mkdir /tmp/shots\n")?;
+    type_text(machine, "cp /usr/share/nook/wallpapers/s*.jpg /tmp/shots\n")?;
+    type_text(machine, "nook-files /tmp/shots\n")?;
+    machine.expect("/shots (3 items)", STEP_BUDGET)?;
+    std::thread::sleep(SETTLE);
+    for key in ["down", "ret"] {
+        machine.press(key)?;
+    }
+    machine.expect("nook-files: started /bin/nook-pictures", STEP_BUDGET)?;
+    machine.expect("nook-pictures: showing s", STEP_BUDGET)?;
+    machine.expect("nook-pictures: stage at ", STEP_BUDGET)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("pictures")?;
+    for _ in 0..2 {
+        machine.press("right")?;
+        machine.expect("nook-pictures: showing s", STEP_BUDGET)?;
+    }
+    for key in ["ctrl-1", "left", "up"] {
+        machine.press(key)?;
+    }
+    std::thread::sleep(SETTLE);
+    machine.snapshot("pictures-zoomed")?;
+    machine.press("ctrl-q")?;
+    machine.expect("nook-pictures: closed", STEP_BUDGET)?;
+    machine.press("ctrl-q")?;
+    machine.expect("nook-files: closed", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    type_text(machine, "exit\n")?;
+    machine.expect("nook: 0 windows on the taskbar", STEP_BUDGET)
+}
+
 fn pointer_workout(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
     const STEPS: usize = 120;
     const PAUSE: Duration = Duration::from_millis(25);
@@ -1560,6 +1615,15 @@ fn terminal(machine: &mut Machine, width: usize, height: usize, ports: Ports, du
         .ok_or("no terminal process id")?;
     machine.expect("nook-terminal: running /bin/hxsh on /dev/pts/", STEP_BUDGET)?;
     machine.expect("nook-terminal: the program answered", STEP_BUDGET)?;
+    terminal_looks(machine, (width, height))?;
+    if ports.doom
+        && let Err(e) = doom(machine, &dump.with_extension("doom.ppm"))
+    {
+        type_text(machine, "clear; cat /tmp/doom-sdl.log /tmp/doom-wgpu.log\n")?;
+        std::thread::sleep(SETTLE);
+        machine.snapshot("doom-failed")?;
+        return Err(e);
+    }
     wayland_client(machine)?;
     resize_outline(machine, width, height, dump)?;
     packaged_apps(machine, ports.light)?;
@@ -1574,14 +1638,6 @@ fn terminal(machine: &mut Machine, width: usize, height: usize, ports: Ports, du
     }
     if ports.vulkan {
         vulkan(machine)?;
-    }
-    if ports.doom
-        && let Err(e) = doom(machine, &dump.with_extension("doom.ppm"))
-    {
-        type_text(machine, "clear; cat /tmp/doom-sdl.log /tmp/doom-wgpu.log\n")?;
-        std::thread::sleep(SETTLE);
-        machine.snapshot("doom-failed")?;
-        return Err(e);
     }
     if ports.vulkan {
         reopen(machine, "vulkan", "hello-vulkan", (width, height))?;
@@ -1598,6 +1654,53 @@ fn terminal(machine: &mut Machine, width: usize, height: usize, ports: Ports, du
     }
     machine.expect("nook-terminal: /bin/hxsh exited with 7", STEP_BUDGET)?;
     machine.expect(&format!("nook: process {pid} exited with 0"), STEP_BUDGET)
+}
+
+fn choose_in_terminal(machine: &mut Machine, screen: (usize, usize), steps: usize) -> Result<(), String> {
+    let (x, y) = reported(machine, "nook-terminal: text at ")?;
+    click_with(machine, (x + 200, y + 100), screen, "right")?;
+    std::thread::sleep(HOVER_SETTLE);
+    for _ in 0..steps {
+        machine.press("down")?;
+    }
+    machine.press("ret")
+}
+
+fn terminal_looks(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    const COPY: usize = 1;
+    const SELECT_ALL: usize = 3;
+    const SETTINGS: usize = 5;
+    type_text(machine, "ls /usr/share\n")?;
+    std::thread::sleep(SETTLE * 2);
+    choose_in_terminal(machine, screen, SELECT_ALL - 1)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("terminal-selected")?;
+    choose_in_terminal(machine, screen, COPY)?;
+    machine.expect("nook-terminal: copied ", STEP_BUDGET)?;
+    choose_in_terminal(machine, screen, SETTINGS)?;
+    machine.expect("nook-terminal: size at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("terminal-settings")?;
+    let own = reported(machine, "nook-terminal: Background colour at ")?;
+    click(machine, own, screen.0, screen.1)?;
+    machine.expect("nook-terminal: swatch 002b36 at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let swatch = reported(machine, "nook-terminal: swatch 002b36 at ")?;
+    click(machine, swatch, screen.0, screen.1)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("terminal-color")?;
+    machine.press("ret")?;
+    machine.expect("nook-terminal: saved Noto Sans Mono 14", STEP_BUDGET)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("terminal-own-color")?;
+    let size = reported(machine, "nook-terminal: size at ")?;
+    click(machine, (size.0 + 40, size.1), screen.0, screen.1)?;
+    machine.expect("nook-terminal: saved Noto Sans Mono 15", STEP_BUDGET)?;
+    let defaults = reported(machine, "nook-terminal: defaults at ")?;
+    click(machine, defaults, screen.0, screen.1)?;
+    machine.expect("nook-terminal: saved Noto Sans Mono 14", STEP_BUDGET)?;
+    machine.press("esc")
 }
 
 const CLICKER_STRIKES: u32 = 3;
@@ -1830,6 +1933,7 @@ fn type_text(machine: &mut Machine, text: &str) -> Result<(), String> {
             '=' => String::from("equal"),
             '_' => String::from("shift-minus"),
             '!' => String::from("shift-1"),
+            '*' => String::from("shift-8"),
             ',' => String::from("comma"),
             c if c.is_ascii_uppercase() => format!("shift-{}", c.to_ascii_lowercase()),
             c => c.to_string(),
@@ -1985,7 +2089,7 @@ fn top(machine: &mut Machine) -> Result<(), String> {
 
 fn fastfetch(machine: &mut Machine) -> Result<(), String> {
     machine.run("fastfetch --pipe", "HamixOS 0.")?;
-    for line in ["MicroHX ", "hxinit", "CPU", "Memory", "MiB / "] {
+    for line in ["Kernel: HamixOS ", "CPU: ", "GPU: ", "Memory: ", "MiB / "] {
         machine.expect(line, STEP_BUDGET)?;
     }
     machine.run("clear; fastfetch", "C.UTF-8")?;
@@ -2463,7 +2567,7 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         ("cat /tmp/up", "\nTHREE STAGES".to_string()),
         ("cd /", String::new()),
         ("/bin/hxlibc-test", "HXLIBC-TEST: PASS".to_string()),
-        ("/bin/hxlibc-test swap 1024", SWAP_HELD.to_string()),
+        ("/bin/hxlibc-test swap 960", SWAP_HELD.to_string()),
         ("swapinfo -h", "\ncompressed".to_string()),
         ("/bin/hxstd-test", "HXSTD-TEST: PASS".to_string()),
         ("nosuch", "sh: nosuch: not found".to_string()),

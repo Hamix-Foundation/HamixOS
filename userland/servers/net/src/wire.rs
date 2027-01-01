@@ -15,8 +15,7 @@ use hxnic::realtek::{self, Realtek};
 use hxnic::wireless::{Wireless, WirelessCard};
 use hxnic::{Board, Card, ETHERNET_MTU, Fault, Memory, Signal, Station};
 use hxproto::device::Client;
-use hxproto::{Bytes, initrd};
-use hxrt::ipc::{Endpoint, Notification};
+use hxrt::ipc::Notification;
 use hxrt::println;
 
 #[cfg(feature = "radio-model")]
@@ -27,8 +26,6 @@ const MSIX_VECTOR: u16 = 0;
 const MSIX_CAPABILITY: u8 = 0x11;
 const LOCAL_ADMINISTERED: u8 = 0x02;
 const NANOSECONDS_PER_MICROSECOND: u64 = 1000;
-const INITRD: &str = "/svc/initrd";
-const FIRMWARE_BYTES_MAX: usize = 4 << 20;
 const CARRIER_POLLS: usize = 40;
 const CARRIER_INTERVAL_NS: u64 = 100_000_000;
 
@@ -147,27 +144,9 @@ fn onboard_identity(function: &Function) -> Identity {
     }
 }
 
-fn stored_file(path: &str) -> Option<Vec<u8>> {
-    let files = initrd::Client::connect(Endpoint(hxrt::lookup(INITRD)?)).ok()?;
-    let path = Bytes::<{ initrd::PATH_BYTES }>::from_slice(path.as_bytes())?;
-    let size = usize::try_from(files.size(path).ok()?).ok()?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(size)
-        .ok()
-        .filter(|()| size <= FIRMWARE_BYTES_MAX)?;
-    while data.len() < size {
-        let chunk = files.read(path, data.len() as u64).ok()?;
-        if chunk.as_slice().is_empty() {
-            return None;
-        }
-        data.extend_from_slice(chunk.as_slice());
-    }
-    Some(data)
-}
-
 fn wireless_firmware(device: u16) -> Result<Vec<u8>, DeviceError> {
     let path = intel_wireless::firmware_path(device).ok_or(DeviceError::Unsupported)?;
-    stored_file(path).ok_or_else(|| {
+    hxdriver::firmware::stored(path).ok_or_else(|| {
         println!("hxnet: the wireless card needs /{path}, which is not in this image");
         DeviceError::Unsupported
     })
@@ -227,7 +206,13 @@ impl Wire {
             Kind::IntelWireless => {
                 let firmware = wireless_firmware(device)?;
                 let board = registers(devices, function, intel_wireless::REGISTER_BYTES)?;
-                let antenna = IntelWireless::open(board, how, firmware, fallback).map_err(device_error)?;
+                let antenna = IntelWireless::open(board, how, firmware, fallback).map_err(|trouble| {
+                    println!("hxnet: the wireless card stopped: {trouble:x?}");
+                    device_error(trouble.fault)
+                })?;
+                if let Some(trouble) = antenna.trouble() {
+                    println!("hxnet: the wireless radio does not start: {trouble:x?}");
+                }
                 if !antenna.is_radio_allowed() {
                     println!("hxnet: the radio is switched off by a key or a switch");
                 }

@@ -1,4 +1,4 @@
-use hxproto::input::{BUTTON_LEFT, BUTTON_RIGHT, PointerEvent, TOUCH_TAP, TOUCHPAD};
+use hxproto::input::{BUTTON_LEFT, BUTTON_RIGHT, PointerEvent, TOUCH_SWIPE, TOUCH_TAP, TOUCHPAD};
 use hxproto::window::{Error, Pointing, SCROLL_COASTS, WHEEL_GLIDES};
 
 const LEAST_PERCENT: u16 = 10;
@@ -64,6 +64,9 @@ impl Pointers {
                 },
                 ..event
             });
+        }
+        if event.touch & TOUCH_SWIPE != 0 {
+            return Some(event);
         }
         if event.touch & TOUCH_TAP != 0 && !settings.taps_click {
             return None;

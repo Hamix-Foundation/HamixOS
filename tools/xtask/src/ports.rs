@@ -274,7 +274,7 @@ const FASTFETCH_SOURCES: &[&str] = &[
     "src/detection/swap/swap_hamixos.c",
     "src/detection/terminalshell/terminalshell_linux.c",
     "src/detection/terminalsize/terminalsize_linux.c",
-    "src/detection/theme/theme_nosupport.c",
+    "src/detection/theme/theme_hamixos.c",
     "src/detection/tpm/tpm_nosupport.c",
     "src/detection/uptime/uptime_bsd.c",
     "src/detection/wifi/wifi_nosupport.c",
@@ -321,7 +321,8 @@ const FASTFETCH_VALUES: &[(&str, &str)] = &[
     ("CMAKE_INSTALL_SYSCONFDIR", "/etc"),
     (
         "DEFAULT_STRUCTURE",
-        "Title:Separator:OS:Kernel:Uptime:Shell:Terminal:CPU:Memory:Disk:LocalIp:Locale:Break:Colors",
+        "Title:Separator:OS:Host:Kernel:Uptime:Packages:Shell:Display:DE:WM:Theme:Icons:Font:Cursor:Terminal:\
+         TerminalFont:CPU:GPU:Memory:Swap:Disk:LocalIp:Battery:PowerAdapter:Locale:Break:Colors",
     ),
 ];
 
@@ -602,7 +603,7 @@ pub const PORTS: [Port; 6] = [
         output: Output::Program {
             install: "usr/local/bin/fastfetch",
         },
-        extras: &[("config.jsonc", "etc/xdg/fastfetch/config.jsonc")],
+        extras: &[],
         package: None,
     },
     Port {

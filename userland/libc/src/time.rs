@@ -622,6 +622,36 @@ fn iso_week(tm: &Tm) -> (i64, i64) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Padding {
+    plus: bool,
+    width: Option<usize>,
+}
+
+const CENTURY: usize = 2;
+const WHOLE_YEAR: usize = 4;
+const MONTH_AND_DAY: usize = 6;
+
+fn put_year(out: &mut Output, value: i64, usual: usize, asked: Padding) -> core::fmt::Result {
+    use core::fmt::Write;
+    let magnitude = value.unsigned_abs();
+    let digits = magnitude.checked_ilog10().map_or(1, |log| log as usize + 1);
+    let needs_plus = match asked.width {
+        Some(width) => asked.plus && digits.max(width) > usual,
+        None => usual == WHOLE_YEAR && digits > usual,
+    };
+    let sign = match (value < 0, needs_plus) {
+        (true, _) => "-",
+        (false, true) => "+",
+        (false, false) => "",
+    };
+    let filled = match asked.width {
+        Some(width) => width.saturating_sub(sign.len()),
+        None => usual.saturating_sub(sign.len()),
+    };
+    write!(out, "{sign}{magnitude:0filled$}")
+}
+
 fn format_tm(out: &mut Output, format: &[u8], tm: &Tm) -> core::fmt::Result {
     use core::fmt::Write;
     let year = i64::from(tm.tm_year) + TM_YEAR_BASE;
@@ -636,6 +666,18 @@ fn format_tm(out: &mut Output, format: &[u8], tm: &Tm) -> core::fmt::Result {
             continue;
         }
         let mut conversion = bytes.next().unwrap_or(b'%');
+        let mut plus = false;
+        let mut width = None;
+        while matches!(conversion, b'0' | b'+') && width.is_none() {
+            plus = conversion == b'+';
+            conversion = bytes.next().unwrap_or(b'%');
+        }
+        while conversion.is_ascii_digit() {
+            let digit = usize::from(conversion - b'0');
+            width = Some(width.unwrap_or(0_usize).saturating_mul(10).saturating_add(digit));
+            conversion = bytes.next().unwrap_or(b'%');
+        }
+        let asked = Padding { plus, width };
         if matches!(conversion, b'E' | b'O') {
             conversion = bytes.next().unwrap_or(b'%');
         }
@@ -645,15 +687,22 @@ fn format_tm(out: &mut Output, format: &[u8], tm: &Tm) -> core::fmt::Result {
             b'b' | b'h' => out.write_str(abbreviated(&MONTHS, tm.tm_mon))?,
             b'B' => out.write_str(name(&MONTHS, tm.tm_mon))?,
             b'c' => format_tm(out, b"%a %b %e %H:%M:%S %Y", tm)?,
-            b'C' => write!(out, "{:02}", year.div_euclid(100))?,
+            b'C' => put_year(out, year / 100, CENTURY, asked)?,
             b'd' => write!(out, "{:02}", tm.tm_mday)?,
             b'D' | b'x' => format_tm(out, b"%m/%d/%y", tm)?,
             b'e' => write!(out, "{:2}", tm.tm_mday)?,
-            b'F' => format_tm(out, b"%Y-%m-%d", tm)?,
+            b'F' => {
+                let width = asked.width.map(|w| w.saturating_sub(MONTH_AND_DAY));
+                put_year(out, year, WHOLE_YEAR, Padding { width, ..asked })?;
+                format_tm(out, b"-%m-%d", tm)?
+            }
             b'g' => write!(out, "{:02}", iso_week(tm).0.rem_euclid(100))?,
-            b'G' => write!(out, "{}", iso_week(tm).0)?,
+            b'G' => put_year(out, iso_week(tm).0, WHOLE_YEAR, asked)?,
             b'H' => write!(out, "{:02}", tm.tm_hour)?,
             b'I' => write!(out, "{hour12:02}")?,
+            b'k' => write!(out, "{:2}", tm.tm_hour)?,
+            b'l' => write!(out, "{hour12:2}")?,
+            b'P' => out.write_str(if tm.tm_hour < 12 { "am" } else { "pm" })?,
             b'j' => write!(out, "{:03}", tm.tm_yday + 1)?,
             b'm' => write!(out, "{:02}", tm.tm_mon + 1)?,
             b'M' => write!(out, "{:02}", tm.tm_min)?,
@@ -672,7 +721,7 @@ fn format_tm(out: &mut Output, format: &[u8], tm: &Tm) -> core::fmt::Result {
             b'w' => write!(out, "{}", tm.tm_wday)?,
             b'W' => write!(out, "{:02}", (tm.tm_yday + 7 - (tm.tm_wday + 6) % 7) / 7)?,
             b'y' => write!(out, "{:02}", year.rem_euclid(100))?,
-            b'Y' => write!(out, "{year}")?,
+            b'Y' => put_year(out, year, WHOLE_YEAR, asked)?,
             b'z' => {
                 let offset = tm.tm_gmtoff;
                 let minutes = offset.abs() / 60;

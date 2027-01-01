@@ -91,7 +91,7 @@ fn comparisons_match_slices() {
 
 fn scans<C: Chunk>() {
     for start in 0..20 {
-        for length in 0..70 {
+        for length in (0..70).chain([127, 128, 129, 191, 260, 515]) {
             let mut text: Vec<u8> = noise(length, length * 31 + start).iter().map(|b| b | 1).collect();
             text.push(0);
             let mut buffer = vec![0xee; start + 64];
@@ -118,7 +118,7 @@ fn scans<C: Chunk>() {
 
 fn text_order<C: Chunk>() {
     for shift in 0..9 {
-        for length in 0..60 {
+        for length in (0..60).chain([128, 193, 320]) {
             let text: Vec<u8> = noise(length, length).iter().map(|b| b | 1).collect();
             let left = [&vec![1; PAGE + 7][..], &text, &[0, 9, 9]].concat();
             for changed in (0..=length).step_by(5) {

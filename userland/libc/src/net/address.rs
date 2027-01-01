@@ -111,6 +111,10 @@ pub fn format_ipv6(a: [u8; 16]) -> String {
     if mapped {
         return alloc::format!("::ffff:{}", format_ipv4([a[12], a[13], a[14], a[15]]));
     }
+    let compatible = words[..6].iter().all(|&w| w == 0) && words[6] != 0;
+    if compatible {
+        return alloc::format!("::{}", format_ipv4([a[12], a[13], a[14], a[15]]));
+    }
     let (mut best, mut best_len, mut run, mut run_len) = (0, 0, 0, 0);
     for (i, &w) in words.iter().enumerate() {
         match w {

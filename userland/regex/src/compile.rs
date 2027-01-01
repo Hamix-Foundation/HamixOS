@@ -1,6 +1,7 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::class::Set;
+use crate::class::{Set, fold};
 use crate::parse::Node;
 use crate::{Error, Syntax};
 
@@ -27,6 +28,7 @@ pub struct Program {
     pub ignore_case: bool,
     pub newline: bool,
     pub backrefs: bool,
+    pub first: Option<Box<[bool; 256]>>,
 }
 
 struct Compiler {
@@ -41,13 +43,55 @@ pub fn compile(tree: &Node, syntax: Syntax) -> Result<Program, Error> {
             ignore_case: syntax.ignore_case,
             newline: syntax.newline,
             backrefs: false,
+            first: None,
         },
     };
     c.push(Inst::Save(0))?;
     c.node(tree)?;
     c.push(Inst::Save(1))?;
     c.push(Inst::Match)?;
+    c.program.first = first_bytes(&c.program).map(Box::new);
     Ok(c.program)
+}
+
+fn first_bytes(program: &Program) -> Option<[bool; 256]> {
+    let mut bytes = [false; 256];
+    let mut seen = alloc::vec![false; program.insts.len()];
+    let mut pending = alloc::vec![0];
+    while let Some(pc) = pending.pop() {
+        if core::mem::replace(&mut seen[pc], true) {
+            continue;
+        }
+        match program.insts[pc] {
+            Inst::Jump(to) => pending.push(to),
+            Inst::Split(a, b) => pending.extend([a, b]),
+            Inst::Save(_) | Inst::Bol | Inst::Eol => pending.push(pc + 1),
+            Inst::Char(c) => mark_char(&mut bytes, c, program.ignore_case)?,
+            Inst::Set(i) => mark_set(&mut bytes, &program.sets[i], program.ignore_case)?,
+            Inst::Any | Inst::Backref(_) | Inst::Match => return None,
+        }
+    }
+    Some(bytes)
+}
+
+fn mark_char(bytes: &mut [bool; 256], c: u32, ignore_case: bool) -> Option<()> {
+    let folded = if ignore_case { fold(c) } else { [c, c] };
+    for form in folded.into_iter().chain([c]) {
+        let mut encoded = [0; 4];
+        let lead = char::from_u32(form)?.encode_utf8(&mut encoded).as_bytes()[0];
+        bytes[usize::from(lead)] = true;
+    }
+    Some(())
+}
+
+fn mark_set(bytes: &mut [bool; 256], set: &Set, ignore_case: bool) -> Option<()> {
+    if set.negated || !set.named.is_empty() || ignore_case || set.ranges.iter().any(|&(_, high)| high >= 0x80) {
+        return None;
+    }
+    for &(low, high) in &set.ranges {
+        (low..=high).for_each(|c| bytes[c as usize] = true);
+    }
+    Some(())
 }
 
 impl Compiler {

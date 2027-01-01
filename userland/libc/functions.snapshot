@@ -213,6 +213,7 @@ resolv.h dn_skipname
 libintl.h dngettext
 stdio.h dprintf
 stdlib.h drand48
+stdlib.h drand48_r
 math.h drem
 math.h dremf
 unistd.h dup
@@ -240,6 +241,8 @@ sys/epoll.h epoll_wait
 stdlib.h erand48
 err.h err
 err.h errc
+error.h error
+error.h error_at_line
 err.h errx
 net/ethernet.h ether_aton
 net/ethernet.h ether_aton_r
@@ -265,12 +268,13 @@ math.h exp2m1f
 util.h expand_number
 strings.h explicit_bzero
 string.h explicit_memset
-fcntl.h faccessat
+unistd.h faccessat
+fcntl.h fallocate
 unistd.h fchdir
 sys/stat.h fchmod
 sys/stat.h fchmodat
 unistd.h fchown
-fcntl.h fchownat
+unistd.h fchownat
 stdio.h fclose
 fcntl.h fcntl
 stdlib.h fcvt
@@ -591,6 +595,7 @@ arpa/inet.h inet_ntop
 arpa/inet.h inet_pton
 unistd.h initgroups
 stdlib.h initstate
+stdlib.h initstate_r
 search.h insque
 sys/ioctl.h ioctl
 ctype.h isalnum
@@ -703,6 +708,7 @@ math.h logp1
 math.h logp1f
 setjmp.h longjmp
 stdlib.h lrand48
+stdlib.h lrand48_r
 math.h lrint
 math.h lrintf
 math.h lrintl
@@ -779,6 +785,7 @@ mqueue.h mq_timedreceive
 mqueue.h mq_timedsend
 mqueue.h mq_unlink
 stdlib.h mrand48
+stdlib.h mrand48_r
 sys/msg.h msgctl
 sys/msg.h msgget
 sys/msg.h msgrcv
@@ -890,6 +897,7 @@ unistd.h pread
 sys/uio.h preadv
 sys/uio.h preadv2
 stdio.h printf
+sys/resource.h prlimit
 sys/select.h pselect
 signal.h psiginfo
 signal.h psignal
@@ -921,6 +929,7 @@ pthread.h pthread_barrierattr_getpshared
 pthread.h pthread_barrierattr_init
 pthread.h pthread_barrierattr_setpshared
 pthread.h pthread_cancel
+pthread.h pthread_clockjoin_np
 pthread.h pthread_cond_broadcast
 pthread.h pthread_cond_clockwait
 pthread.h pthread_cond_destroy
@@ -1026,6 +1035,7 @@ wchar.h putwc
 wchar.h putwc_unlocked
 wchar.h putwchar
 wchar.h putwchar_unlocked
+stdlib.h pvalloc
 unistd.h pwrite
 sys/uio.h pwritev
 sys/uio.h pwritev2
@@ -1038,6 +1048,7 @@ signal.h raise
 stdlib.h rand
 stdlib.h rand_r
 stdlib.h random
+stdlib.h random_r
 string.h rawmemchr
 unistd.h read
 dirent.h readdir
@@ -1175,6 +1186,7 @@ netdb.h setservent
 unistd.h setsid
 sys/socket.h setsockopt
 stdlib.h setstate
+stdlib.h setstate_r
 sys/time.h settimeofday
 unistd.h setuid
 unistd.h setusershell
@@ -1241,7 +1253,9 @@ stdio.h sprintf
 stdlib.h sradixsort
 stdlib.h srand
 stdlib.h srand48
+stdlib.h srand48_r
 stdlib.h srandom
+stdlib.h srandom_r
 stdlib.h srandomdev
 stdio.h sscanf
 sys/stat.h stat
@@ -1330,6 +1344,7 @@ vis.h strvis
 vis.h strvisx
 string.h strxfrm
 string.h strxfrm_l
+unistd.h swab
 ucontext.h swapcontext
 wchar.h swprintf
 wchar.h swscanf

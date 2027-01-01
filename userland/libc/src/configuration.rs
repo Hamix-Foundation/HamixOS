@@ -130,6 +130,14 @@ const FIXED: &[(c_int, c_long)] = &[
     (118, NO_LIMIT),
     (119, NO_LIMIT),
     (120, 32),
+    (123, NO_LIMIT),
+    (124, NO_LIMIT),
+    (125, NO_LIMIT),
+    (126, NO_LIMIT),
+    (127, NO_LIMIT),
+    (128, NO_LIMIT),
+    (129, NO_LIMIT),
+    (130, NO_LIMIT),
 ];
 
 const PATH: c_int = 1;
@@ -138,6 +146,7 @@ const LP64_CFLAGS: c_int = 3;
 const LP64_LDFLAGS: c_int = 4;
 const LP64_LIBS: c_int = 5;
 const WIDTH_RESTRICTED_ENVIRONMENTS: c_int = 6;
+const OTHER_ENVIRONMENTS: core::ops::RangeInclusive<c_int> = 7..=17;
 
 fn count(value: usize) -> c_long {
     c_long::try_from(value).unwrap_or(c_long::MAX)
@@ -179,6 +188,7 @@ fn text(name: c_int) -> Option<&'static [u8]> {
         PATH => Some(b"/bin:/usr/bin"),
         V7_ENVIRONMENT => Some(b"POSIXLY_CORRECT=1"),
         LP64_CFLAGS | LP64_LDFLAGS | LP64_LIBS => Some(b""),
+        _ if OTHER_ENVIRONMENTS.contains(&name) => Some(b""),
         WIDTH_RESTRICTED_ENVIRONMENTS => Some(b"POSIX_V7_LP64_OFF64"),
         _ => None,
     }

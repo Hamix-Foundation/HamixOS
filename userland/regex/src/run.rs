@@ -53,16 +53,18 @@ impl Context<'_> {
 pub fn find(
     program: &Program,
     groups: usize,
+    wanted: usize,
     text: &[u8],
     options: Options,
 ) -> Result<Option<Vec<Option<Match>>>, Error> {
     let cx = Context { program, text, options };
-    let slots = match program.backrefs {
-        true => backtrack(&cx, groups)?,
-        false => pike(&cx, groups),
+    let tracked = wanted.clamp(1, groups.max(1));
+    let (slots, reported) = match program.backrefs {
+        true => (backtrack(&cx, groups)?, groups),
+        false => (pike(&cx, tracked), tracked),
     };
     Ok(slots.map(|s| {
-        (0..groups)
+        (0..reported)
             .map(|g| match (s[2 * g], s[2 * g + 1]) {
                 (Some(start), Some(end)) if start <= end => Some(Match { start, end }),
                 _ => None,
@@ -71,78 +73,127 @@ pub fn find(
     }))
 }
 
+const UNSET: usize = usize::MAX;
+
 struct Threads {
-    list: Vec<(usize, Slots)>,
+    pcs: Vec<usize>,
+    slots: Vec<usize>,
     seen: Vec<usize>,
 }
 
 impl Threads {
     fn new(size: usize) -> Self {
         Self {
-            list: Vec::new(),
+            pcs: Vec::new(),
+            slots: Vec::new(),
             seen: vec![usize::MAX; size],
         }
     }
+
+    fn clear(&mut self) {
+        self.pcs.clear();
+        self.slots.clear();
+    }
 }
 
-fn add(cx: &Context, threads: &mut Threads, step: usize, pc: usize, slots: Slots, at: usize) {
-    let mut stack = vec![(pc, slots)];
-    while let Some((pc, mut slots)) = stack.pop() {
-        if threads.seen[pc] == step {
-            continue;
-        }
-        threads.seen[pc] = step;
-        match cx.program.insts[pc] {
-            Inst::Jump(to) => stack.push((to, slots)),
-            Inst::Split(a, b) => {
-                stack.push((b, slots.clone()));
-                stack.push((a, slots));
+enum Job {
+    Explore(usize),
+    Restore(usize, usize),
+}
+
+struct Adder {
+    jobs: Vec<Job>,
+    scratch: Vec<usize>,
+}
+
+impl Adder {
+    fn add(&mut self, cx: &Context, threads: &mut Threads, step: usize, pc: usize, at: usize) {
+        self.jobs.push(Job::Explore(pc));
+        while let Some(job) = self.jobs.pop() {
+            let pc = match job {
+                Job::Restore(slot, old) => {
+                    self.scratch[slot] = old;
+                    continue;
+                }
+                Job::Explore(pc) => pc,
+            };
+            if threads.seen[pc] == step {
+                continue;
             }
-            Inst::Save(n) => {
-                slots[n] = Some(at);
-                stack.push((pc + 1, slots));
+            threads.seen[pc] = step;
+            match cx.program.insts[pc] {
+                Inst::Jump(to) => self.jobs.push(Job::Explore(to)),
+                Inst::Split(a, b) => {
+                    self.jobs.push(Job::Explore(b));
+                    self.jobs.push(Job::Explore(a));
+                }
+                Inst::Save(n) => {
+                    if n < self.scratch.len() {
+                        self.jobs.push(Job::Restore(n, self.scratch[n]));
+                        self.scratch[n] = at;
+                    }
+                    self.jobs.push(Job::Explore(pc + 1));
+                }
+                Inst::Bol if cx.at_bol(at) => self.jobs.push(Job::Explore(pc + 1)),
+                Inst::Eol if cx.at_eol(at) => self.jobs.push(Job::Explore(pc + 1)),
+                Inst::Bol | Inst::Eol => {}
+                _ => {
+                    threads.pcs.push(pc);
+                    threads.slots.extend_from_slice(&self.scratch);
+                }
             }
-            Inst::Bol if cx.at_bol(at) => stack.push((pc + 1, slots)),
-            Inst::Eol if cx.at_eol(at) => stack.push((pc + 1, slots)),
-            Inst::Bol | Inst::Eol => {}
-            _ => threads.list.push((pc, slots)),
         }
     }
 }
 
-fn better(candidate: &Slots, best: &Option<Slots>) -> bool {
-    match best {
-        None => true,
-        Some(b) => candidate[0] < b[0] || (candidate[0] == b[0] && candidate[1] > b[1]),
-    }
+fn better(candidate: &[usize], best: &[usize]) -> bool {
+    candidate[0] < best[0] || (candidate[0] == best[0] && candidate[1] > best[1])
 }
 
-fn pike(cx: &Context, groups: usize) -> Option<Slots> {
+fn pike(cx: &Context, tracked: usize) -> Option<Slots> {
     let size = cx.program.insts.len();
+    let stride = 2 * tracked;
     let (mut current, mut next) = (Threads::new(size), Threads::new(size));
-    let mut best: Option<Slots> = None;
+    let mut adder = Adder {
+        jobs: Vec::new(),
+        scratch: vec![UNSET; stride],
+    };
+    let mut best = vec![UNSET; stride];
+    let mut matched = false;
     let mut at = 0;
     let mut step = 0;
     loop {
-        if best.is_none() {
-            add(cx, &mut current, step, 0, vec![None; 2 * groups], at);
+        if !matched {
+            if current.pcs.is_empty()
+                && let Some(first) = &cx.program.first
+            {
+                at += cx.text[at..].iter().position(|&b| first[usize::from(b)])?;
+            }
+            adder.scratch.fill(UNSET);
+            adder.add(cx, &mut current, step, 0, at);
         }
         let here = cx.char_at(at);
-        if current.list.is_empty() && (best.is_some() || here.is_none()) {
+        if current.pcs.is_empty() && (matched || here.is_none()) {
             break;
         }
         step += 1;
-        for (pc, slots) in core::mem::take(&mut current.list) {
-            if best.as_ref().is_some_and(|b| slots[0] > b[0]) {
+        next.clear();
+        for (i, &pc) in current.pcs.iter().enumerate() {
+            let slots = &current.slots[i * stride..(i + 1) * stride];
+            if matched && slots[0] > best[0] {
                 continue;
             }
             match (&cx.program.insts[pc], here) {
                 (Inst::Match, _) => {
-                    if better(&slots, &best) {
-                        best = Some(slots);
+                    if !matched || better(slots, &best) {
+                        best.copy_from_slice(slots);
+                        matched = true;
                     }
                 }
-                (inst, Some((c, len))) if cx.consumes(inst, c) => add(cx, &mut next, step, pc + 1, slots, at + len),
+                (inst, Some((c, len))) if cx.consumes(inst, c) => {
+                    adder.scratch.copy_from_slice(slots);
+                    adder.add(cx, &mut next, step, pc + 1, at + len);
+                }
                 _ => {}
             }
         }
@@ -152,7 +203,7 @@ fn pike(cx: &Context, groups: usize) -> Option<Slots> {
         at += len;
         core::mem::swap(&mut current, &mut next);
     }
-    best
+    matched.then(|| best.iter().map(|&at| (at != UNSET).then_some(at)).collect())
 }
 
 fn backtrack(cx: &Context, groups: usize) -> Result<Option<Slots>, Error> {
@@ -170,15 +221,24 @@ fn backtrack(cx: &Context, groups: usize) -> Result<Option<Slots>, Error> {
 }
 
 fn backtrack_at(cx: &Context, groups: usize, start: usize, steps: &mut usize) -> Result<Option<Slots>, Error> {
+    let mut longest: Option<(usize, Slots)> = None;
     let mut stack = vec![(0usize, start, vec![None; 2 * groups])];
     while let Some((mut pc, mut at, mut slots)) = stack.pop() {
         loop {
             *steps += 1;
             if *steps > STEP_LIMIT {
-                return Err(Error::TooManySteps);
+                return longest.map(|(_, slots)| Some(slots)).ok_or(Error::TooManySteps);
             }
             match cx.program.insts[pc] {
-                Inst::Match => return Ok(Some(slots)),
+                Inst::Match => {
+                    if at == cx.text.len() {
+                        return Ok(Some(slots));
+                    }
+                    if longest.as_ref().is_none_or(|&(end, _)| at > end) {
+                        longest = Some((at, slots));
+                    }
+                    break;
+                }
                 Inst::Jump(to) => pc = to,
                 Inst::Split(a, b) => {
                     stack.push((b, at, slots.clone()));
@@ -207,7 +267,7 @@ fn backtrack_at(cx: &Context, groups: usize, start: usize, steps: &mut usize) ->
             }
         }
     }
-    Ok(None)
+    Ok(longest.map(|(_, slots)| slots))
 }
 
 fn same(cx: &Context, start: usize, end: usize, at: usize) -> bool {

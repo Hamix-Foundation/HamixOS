@@ -3,6 +3,7 @@
 
 #include <sys/cdefs.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 
 __BEGIN_DECLS
 
@@ -26,6 +27,12 @@ __BEGIN_DECLS
 #define O_CLOEXEC 0x100000
 #define O_EXEC 0x40000
 #define O_SEARCH O_EXEC
+
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
 
 #define AT_FDCWD -100
 #define AT_EACCESS 0x100
@@ -79,6 +86,7 @@ int fcntl(int fd, int cmd, ...);
 #define POSIX_FADV_NOREUSE 5
 
 int posix_fadvise(int fd, off_t offset, off_t length, int advice);
+int fallocate(int fd, int mode, off_t offset, off_t length);
 int posix_fallocate(int fd, off_t offset, off_t length);
 
 __END_DECLS

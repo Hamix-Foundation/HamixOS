@@ -11,8 +11,14 @@ pub const ABSOLUTE_MODE: u8 = 1 << 1;
 pub const WAKING_REGISTER: u16 = 0xc2d9;
 
 const FAMILY: u8 = 0x88;
-const CLICKPAD: u8 = 0xba;
+const SEPARATE_BUTTONS: u8 = 0xba;
 const Y_MOST: i32 = 0x7ff;
+const COARSE_X_MOST: i32 = 0xff0;
+const NOWHERE: (i32, i32) = (0, Y_MOST);
+const PAIR: u8 = 0x40;
+const CROWD: u8 = 0x01;
+const NEW_TOUCH: u8 = 0x10;
+const EXTRA_FINGERS: [u8; 2] = [0x20, 0x10];
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const MIDDLE: u8 = 4;
@@ -38,8 +44,8 @@ pub enum Packet {
 
 pub const fn identify(signature: [u8; 3]) -> Option<Kind> {
     match signature {
-        [FAMILY, CLICKPAD, _] => Some(Kind::Clickpad),
-        [FAMILY, 0xb0..=0xcf, _] => Some(Kind::Buttons),
+        [FAMILY, SEPARATE_BUTTONS, _] => Some(Kind::Buttons),
+        [FAMILY, 0xb0..=0xcf, _] => Some(Kind::Clickpad),
         _ => None,
     }
 }
@@ -78,6 +84,7 @@ fn second_finger([_, _, _, mixed, x, y]: [i32; PACKET_BYTES], is_crowded: bool) 
     let down = (y & 0x80) << 3 | (y & 0x3f) << 4;
     match is_crowded {
         true => (across & !0x3f, down & !0x20 | (x & 0x02) << 4 | 0x1f),
+        false if (across, down | 0x0f) == (COARSE_X_MOST, Y_MOST) => NOWHERE,
         false => (across, down | 0x0f),
     }
 }
@@ -90,37 +97,49 @@ fn buttons(first: u8, kind: Kind) -> u8 {
     }
 }
 
-pub fn decode(packet: &[u8; PACKET_BYTES], kind: Kind) -> Option<Packet> {
+fn middle(fingers: &[Contact]) -> Option<Contact> {
+    let count = i32::try_from(fingers.len()).ok().filter(|&count| count > 0)?;
+    let mean = |along: fn(&Contact) -> i32| fingers.iter().map(along).sum::<i32>() / count;
+    Some(Contact {
+        id: 0,
+        x: mean(|finger| finger.x),
+        y: mean(|finger| finger.y),
+    })
+}
+
+fn contacts(packet: &[u8; PACKET_BYTES], is_crowded: bool, kind: Kind) -> Vec<Contact> {
     let bytes = packet.map(i32::from);
-    if packet[0] == 0x48 && packet[4] & 0x47 == 0x06 {
-        return Some(Packet::Stick(stick(bytes)));
-    }
-    let is_pair = packet[4] & 0x40 != 0;
-    let is_crowded = !is_pair && packet[4] & 0x01 != 0;
-    let is_idle = packet[1] == 0 && packet[4] == 0;
-    if !is_pair && !is_crowded {
-        let is_new_touch = packet[0] & 0x10 != 0 && packet[4] & 0x43 == 0;
-        return (is_idle && !is_new_touch).then(|| {
-            Packet::Touch(Contacts {
-                fingers: Vec::new(),
-                buttons: buttons(packet[0], kind),
-            })
-        });
-    }
-    let first = first_finger(bytes);
-    let second = second_finger(bytes, is_crowded);
-    let has_second = second.0 != 0 || second.1 & !0x1f != 0;
-    let seen = [(first, first != (0, 0)), (second, has_second)];
+    let places = [first_finger(bytes), second_finger(bytes, is_crowded)];
     let mut fingers: Vec<Contact> = (0..)
-        .zip(seen)
-        .filter(|(_, (_, is_there))| *is_there)
-        .map(|(id, ((x, y), _))| Contact { id, x, y: Y_MOST - y })
+        .zip(places.into_iter().filter(|&place| place != NOWHERE))
+        .map(|(id, (x, y))| Contact { id, x, y: Y_MOST - y })
         .collect();
-    if is_crowded && let Some(&known) = fingers.first() {
-        let count = 3 + (packet[5] & 0x03);
-        fingers.extend((fingers.len() as u8..count).map(|id| Contact { id: id + 1, ..known }));
+    let seen = fingers.len() as u8;
+    let counted = if is_crowded { 3 + (packet[5] & 0x03) } else { seen };
+    let extra = match kind {
+        Kind::Clickpad => EXTRA_FINGERS.iter().filter(|&bit| packet[0] & bit != 0).count() as u8,
+        Kind::Buttons => 0,
+    };
+    if let Some(middle) = middle(&fingers) {
+        fingers.extend((seen..counted + extra).map(|id| Contact { id, ..middle }));
         fingers.truncate(crate::MAX_CONTACTS);
     }
+    fingers
+}
+
+pub fn decode(packet: &[u8; PACKET_BYTES], kind: Kind) -> Option<Packet> {
+    if packet[0] == 0x48 && packet[4] & 0x47 == 0x06 {
+        return Some(Packet::Stick(stick(packet.map(i32::from))));
+    }
+    let is_pair = packet[4] & PAIR != 0;
+    let is_crowded = !is_pair && packet[4] & CROWD != 0;
+    let is_new_touch = packet[0] & NEW_TOUCH != 0 && packet[4] & 0x43 == 0;
+    let is_idle = !is_new_touch && packet[1] == 0 && packet[4] == 0;
+    let fingers = match is_pair || is_crowded {
+        true => contacts(packet, is_crowded, kind),
+        false if is_idle => Vec::new(),
+        false => return None,
+    };
     Some(Packet::Touch(Contacts {
         fingers,
         buttons: buttons(packet[0], kind),

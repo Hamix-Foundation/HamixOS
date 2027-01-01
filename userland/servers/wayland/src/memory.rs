@@ -12,7 +12,9 @@ const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryError {
     BadSize,
-    NotMappable,
+    BadFile(vfs::Error),
+    NotLent(usize, vfs::Error),
+    OverAllowance,
     NoMemory,
 }
 
@@ -24,7 +26,7 @@ impl Allowance {
     }
 
     fn take(&self, bytes: usize) -> Result<(), MemoryError> {
-        let left = self.0.get().checked_sub(bytes).ok_or(MemoryError::NoMemory)?;
+        let left = self.0.get().checked_sub(bytes).ok_or(MemoryError::OverAllowance)?;
         self.0.set(left);
         Ok(())
     }
@@ -66,7 +68,7 @@ impl Mapping {
         if size == 0 || size > MAX_POOL_BYTES {
             return Err(MemoryError::BadSize);
         }
-        file.hold_size().map_err(|_| MemoryError::NotMappable)?;
+        file.hold_size().map_err(MemoryError::BadFile)?;
         let bytes = size.next_multiple_of(PAGE_SIZE);
         allowance.take(bytes)?;
         match space::reserve(bytes) {
@@ -80,8 +82,9 @@ impl Mapping {
 
     fn filled(mut self) -> Result<Self, MemoryError> {
         for index in 0..self.bytes / PAGE_SIZE {
-            let Ok(Cap::Slot(frame)) = self.file.map_page(index as u64, false) else {
-                return Err(MemoryError::NotMappable);
+            let lent = self.file.map_page(index as u64, false);
+            let Cap::Slot(frame) = lent.map_err(|e| MemoryError::NotLent(index, e))? else {
+                return Err(MemoryError::NotLent(index, vfs::Error::Invalid));
             };
             self.frames.push(frame);
             space::map_frame(frame, self.va + index * PAGE_SIZE, Rights::READ).map_err(|_| MemoryError::NoMemory)?;

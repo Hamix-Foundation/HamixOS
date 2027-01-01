@@ -86,6 +86,36 @@ fn a_press_keeps_its_button_until_the_release() {
     assert_eq!(buttons, [2, 0]);
 }
 
+fn three(x: i32, y: i32) -> Contacts {
+    at(&[(x, y), (x + 200, y), (x + 400, y)], 0)
+}
+
+#[test]
+fn three_fingers_swipe_up() {
+    let mut steps = vec![(0, at(&[(100, 500), (300, 500)], 0))];
+    steps.extend((1..=10).map(|i| (10 * i, three(100, 500 - 20 * i as i32))));
+    steps.extend([
+        (110, at(&[(100, 300), (300, 280)], 0)),
+        (120, at(&[(100, 300)], 0)),
+        (130, at(&[], 0)),
+    ]);
+    let gestures = play(&steps);
+    let swipes: Vec<&Gesture> = gestures.iter().filter(|g| g.is_swipe).collect();
+    assert!(swipes.first().unwrap().has_begun && swipes.last().unwrap().has_ended);
+    let climbed: i32 = swipes.iter().map(|g| g.scroll_y).sum();
+    assert!(climbed < -1500, "{climbed}");
+    assert!(gestures.iter().all(|g| !g.is_tap && (g.x, g.y) == (0, 0)));
+    assert!(gestures.iter().filter(|g| !g.is_swipe).all(|g| g.scroll_y == 0));
+    assert_eq!(gestures.iter().filter(|g| g.has_begun).count(), 2);
+    assert_eq!(gestures.iter().filter(|g| g.has_ended).count(), 2);
+}
+
+#[test]
+fn three_fingers_sideways_are_no_swipe() {
+    let steps: Vec<_> = (0..10).map(|i| (10 * i, three(100 + 20 * i as i32, 500))).collect();
+    assert!(play(&steps).iter().all(|g| !g.is_swipe));
+}
+
 const PRECISION_TOUCHPAD: &str = "05 0d 09 05 a1 01 85 01 09 22 a1 02 15 00 25 01 09 47 09 42 95 02 75 01 81 02 95 01 \
     75 02 25 03 09 51 81 02 75 01 95 04 81 03 05 01 15 00 26 ff 0f 75 10 95 01 09 30 81 02 09 31 81 02 c0 05 0d 09 22 \
     a1 02 15 00 25 01 09 47 09 42 95 02 75 01 81 02 95 01 75 02 25 03 09 51 81 02 75 01 95 04 81 03 05 01 15 00 26 ff \

@@ -249,6 +249,7 @@ fn powers() {
         .flat_map(|y| [(-2.5, f64::from(y)), (3.0, f64::from(y))])
         .collect();
     check2("pow integers", hxmath::pow, f64::powf, &integers, 1);
+    assert_eq!(hxmath::pow(2.0, 0.5).to_bits(), std::f64::consts::SQRT_2.to_bits());
     check2("hypot", hxmath::hypot, f64::hypot, &pairs(-1e10, 1e10, -1e-10, 1e10), 1);
 }
 
@@ -313,6 +314,34 @@ fn error_function() {
     check_relative("erf", hxmath::erf, glibc_erf, &values, 1e-14);
     let tail = inputs(-6.0, 27.0);
     check_relative("erfc", hxmath::erfc, glibc_erfc, &tail, 1e-13);
+}
+
+#[test]
+fn gamma_and_complementary_error_are_close_to_the_last_bit() {
+    let mut sequence = Sequence(0x9e37_79b9_7f4a_7c15);
+    let mut drawn = |low: f64, high: f64| {
+        (0..SAMPLES / 4)
+            .map(|_| sequence.uniform(low, high))
+            .collect::<Vec<_>>()
+    };
+    let erfc_inputs = [drawn(-6.0, 1.0), drawn(0.5, 2.0), drawn(1.0, 26.0)].concat();
+    let gamma_inputs = [drawn(1e-3, 12.0), drawn(12.0, 171.6), drawn(-170.0, -0.001)].concat();
+    let log_gamma_inputs = [drawn(1e-3, 12.0), drawn(12.0, 1e6), drawn(0.7, 2.3)].concat();
+    check1("erfc", hxmath::erfc, |x| unsafe { glibc_erfc(x) }, &erfc_inputs, 6);
+    check1(
+        "tgamma",
+        hxmath::tgamma,
+        |x| unsafe { glibc_tgamma(x) },
+        &gamma_inputs,
+        8,
+    );
+    check1(
+        "lgamma",
+        hxmath::lgamma,
+        |x| unsafe { glibc_lgamma(x) },
+        &log_gamma_inputs,
+        6,
+    );
 }
 
 #[test]

@@ -49,6 +49,8 @@ const DIALOG_WIDTH: u32 = 400;
 const DIALOG_HEIGHT: u32 = 180;
 const DIALOG_BRAND: u32 = 60;
 const DIALOG_MARGIN: u32 = 24;
+const COLOR_DIALOG_WIDTH: u32 = 380;
+const COLOR_DIALOG_HEIGHT: u32 = 440;
 
 const _: () = assert!(Cursor::Default.code() == CURSOR_DEFAULT && Cursor::Text.code() == CURSOR_TEXT);
 const _: () = assert!(Cursor::Move.code() == CURSOR_MOVE && Cursor::ResizeNesw.code() == CURSOR_RESIZE_NESW);
@@ -200,6 +202,7 @@ struct Dialog<'c> {
     window: AppWindow<'c>,
     buttons: Vec<NodeId>,
     entry: Option<NodeId>,
+    picker: Option<NodeId>,
 }
 
 pub struct Prompt<'a> {
@@ -252,6 +255,7 @@ pub struct AppWindow<'c> {
     file_dialog: Option<(u32, Box<FileDialog<'c>>)>,
     chosen_file: Option<String>,
     typed: Option<String>,
+    chosen_color: Option<Color>,
     timer: Option<Timer>,
     cursor: Cursor,
     cursor_override: Option<Cursor>,
@@ -438,6 +442,7 @@ impl<'c> AppWindow<'c> {
             file_dialog: None,
             chosen_file: None,
             typed: None,
+            chosen_color: None,
             timer: None,
             cursor: Cursor::Default,
             cursor_override: None,
@@ -761,19 +766,68 @@ impl<'c> AppWindow<'c> {
         if let Some(&accept) = ids.last().filter(|_| entry.is_some()) {
             ui.set_class(accept, "primary", true);
         }
-        let parent = self.outer();
-        let size = window.outer();
-        let x = parent.x + (parent.width as i32 - size.width as i32) / 2;
-        let y = parent.y + (parent.height as i32 - size.height as i32) / 2;
-        window.reshape(Rect::new(x, y, size.width, size.height))?;
-        window.show()?;
-        self.dialog = Some(Box::new(Dialog {
+        self.show_dialog(Dialog {
             id,
             window,
             buttons: ids,
             entry,
-        }));
+            picker: None,
+        })
+    }
+
+    fn show_dialog(&mut self, mut dialog: Dialog<'c>) -> Result<(), WindowError> {
+        let (parent, size) = (self.outer(), dialog.window.outer());
+        let x = parent.x + (parent.width as i32 - size.width as i32) / 2;
+        let y = parent.y + (parent.height as i32 - size.height as i32) / 2;
+        dialog.window.reshape(Rect::new(x, y.max(0), size.width, size.height))?;
+        dialog.window.show()?;
+        self.dialog = Some(Box::new(dialog));
         Ok(())
+    }
+
+    pub fn choose_color(&mut self, id: u32, title: &str, color: Color) -> Result<(), WindowError> {
+        let frame = Frame {
+            class: "dialog",
+            title: Some(title),
+            width: COLOR_DIALOG_WIDTH,
+            height: COLOR_DIALOG_HEIGHT,
+            margin: DIALOG_MARGIN,
+            resizable: false,
+        };
+        let mut window = AppWindow::open(self.connection, frame)?;
+        window.make_transient();
+        let content = window.content();
+        let ui = window.ui();
+        let picker = ui.add_color_picker(content, color);
+        ui.add(content, Spec::new("box").grow(1));
+        let row = ui.add(content, Spec::new("box").row().class("dialog-buttons"));
+        ui.add(row, Spec::new("box").grow(1));
+        let cancel = ui.add(row, Spec::button("Cancel"));
+        let choose = ui.add(row, Spec::button("Choose").class("primary"));
+        ui.focus(choose);
+        self.chosen_color = None;
+        self.show_dialog(Dialog {
+            id,
+            window,
+            buttons: alloc::vec![cancel, choose],
+            entry: None,
+            picker: Some(picker),
+        })
+    }
+
+    pub fn take_chosen_color(&mut self) -> Option<Color> {
+        self.chosen_color.take()
+    }
+
+    pub fn color_spots(&self) -> Vec<Rect> {
+        let Some((dialog, picker)) = self.dialog.as_ref().and_then(|dialog| Some((dialog, dialog.picker?))) else {
+            return Vec::new();
+        };
+        let swatches = dialog.window.ui.swatches_of(picker);
+        swatches
+            .iter()
+            .map(|&node| dialog.window.on_screen(dialog.window.frame_of(node)))
+            .collect()
     }
 
     pub fn choose_file(
@@ -832,10 +886,19 @@ impl<'c> AppWindow<'c> {
             return None;
         }
         let response = dialog.window.handle(event);
+        if let (Some(Response::Changed(id)), Some(&choose)) = (&response, dialog.buttons.last())
+            && dialog.picker == Some(*id)
+        {
+            let ui = dialog.window.ui();
+            if ui.focused().is_some_and(|node| ui.has_class(node, "swatch")) {
+                ui.focus(choose);
+            }
+        }
         let _ = dialog.window.redraw_if_dirty();
         let answer = match response {
             Some(Response::Clicked(id)) => Some(dialog.buttons.iter().position(|&b| b == id)),
             Some(Response::Activated(id)) if dialog.entry == Some(id) => Some(Some(ACCEPTED)),
+            Some(Response::Activated(_)) if dialog.picker.is_some() => Some(Some(ACCEPTED)),
             Some(Response::Close) => Some(None),
             _ => None,
         };
@@ -843,6 +906,9 @@ impl<'c> AppWindow<'c> {
         let typed = dialog.entry.filter(|_| answer == Some(Some(ACCEPTED)));
         if let Some(entry) = typed {
             self.typed = Some(String::from(dialog.window.ui().text(entry)));
+        }
+        if let Some(picker) = dialog.picker.filter(|_| answer == Some(Some(ACCEPTED))) {
+            self.chosen_color = dialog.window.ui().picked_color(picker);
         }
         Some(answer.map(|chosen| {
             self.dialog = None;
@@ -1165,6 +1231,10 @@ impl<'c> AppWindow<'c> {
 
     pub fn window(&self) -> &Window<'c> {
         &self.window
+    }
+
+    pub fn is_main(&self, event: &Event) -> bool {
+        event.surface == self.window.id()
     }
 
     pub fn owns(&self, event: &Event) -> bool {
@@ -1696,7 +1766,7 @@ impl<'c> AppWindow<'c> {
             (true, key) => Some(Response::Key(key)),
             (false, Key::Ctrl(letter)) => {
                 if let Some(handled) = self.clipboard_key(letter) {
-                    return handled;
+                    return handled.map(|response| self.ui.follow_color(response));
                 }
                 let command = self
                     .main_menu

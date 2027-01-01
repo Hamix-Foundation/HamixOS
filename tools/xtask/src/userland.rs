@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::board::Board;
-use crate::{Arch, cargo, nook_browser, root, run_step, stdport};
+use crate::{Arch, cargo, linux, nook_browser, root, run_step, stdport};
 
 pub struct Program {
     pub package: &'static str,
@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 39] = [
+pub const PROGRAMS: [Program; 41] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -142,6 +142,11 @@ pub const PROGRAMS: [Program; 39] = [
         path: "bin/hxgpu-probe",
     },
     Program {
+        package: "hxlkpi",
+        bin: "hxlkpi-test",
+        path: "bin/hxlkpi-test",
+    },
+    Program {
         package: "hxdisplay",
         bin: "hxdisplay",
         path: "bin/hxdisplay",
@@ -165,6 +170,11 @@ pub const PROGRAMS: [Program; 39] = [
         package: "nook-notepad",
         bin: "nook-notepad",
         path: "bin/nook-notepad",
+    },
+    Program {
+        package: "nook-pictures",
+        bin: "nook-pictures",
+        path: "bin/nook-pictures",
     },
     Program {
         package: "nook-files",
@@ -213,6 +223,8 @@ pub enum CLink {
     Program,
     PluginHost,
     SharedObject,
+    Interpreter,
+    Dynamic(&'static str),
 }
 
 pub struct CProgram {
@@ -222,12 +234,48 @@ pub struct CProgram {
     pub link: CLink,
 }
 
-pub const C_PROGRAMS: [CProgram; 3] = [
+pub const C_PROGRAMS: [CProgram; 9] = [
+    CProgram {
+        source: "userland/libc/loader/ld-hamix.c",
+        bin: "ld-hamix",
+        path: "lib/ld-hamix.so.1",
+        link: CLink::Interpreter,
+    },
+    CProgram {
+        source: "userland/libc/test/hxlibc-dynamic-library.c",
+        bin: "libhxdynamic.so",
+        path: "usr/lib/libhxdynamic.so",
+        link: CLink::SharedObject,
+    },
+    CProgram {
+        source: "userland/libc/test/hxlibc-dynamic-library.c",
+        bin: "libhxlost.so",
+        path: "usr/share/hxlibc-test/libhxlost.so",
+        link: CLink::SharedObject,
+    },
+    CProgram {
+        source: "userland/libc/test/hxlibc-dynamic.c",
+        bin: "hxlibc-lost",
+        path: "usr/lib/hxlibc-test/lost",
+        link: CLink::Dynamic("libhxlost.so"),
+    },
+    CProgram {
+        source: "userland/libc/test/hxlibc-dynamic.c",
+        bin: "hxlibc-dynamic",
+        path: "usr/lib/hxlibc-test/dynamic",
+        link: CLink::Dynamic("libhxdynamic.so"),
+    },
     CProgram {
         source: "userland/libc/test/hxlibc-test.c",
         bin: "hxlibc-test",
         path: "bin/hxlibc-test",
         link: CLink::PluginHost,
+    },
+    CProgram {
+        source: "userland/libc/test/hxlibc-bench.c",
+        bin: "hxlibc-bench",
+        path: "bin/hxlibc-bench",
+        link: CLink::Program,
     },
     CProgram {
         source: "userland/libc/test/hxlibc-plugin.c",
@@ -241,6 +289,22 @@ pub const C_PROGRAMS: [CProgram; 3] = [
         path: "bin/hxwayland-test",
         link: CLink::Program,
     },
+];
+
+const PROGRAM_LINK_FLAGS: [&str; 13] = [
+    "-pie",
+    "--dynamic-linker=/lib/ld-hamix.so.1",
+    "-z",
+    "text",
+    "-z",
+    "relro",
+    "-z",
+    "now",
+    "-z",
+    "separate-loadable-segments",
+    "--hash-style=both",
+    "--eh-frame-hdr",
+    "--gc-sections",
 ];
 
 const SHARED_LINK_FLAGS: [&str; 14] = [
@@ -380,7 +444,7 @@ fn build_c(arch: Arch, program: &CProgram, dir: &Path, libc: &Path) -> Result<Pa
     let out = dir.join(program.bin);
     let position = match program.link {
         CLink::SharedObject => "-fPIC",
-        CLink::Program | CLink::PluginHost => "-fPIE",
+        CLink::Program | CLink::PluginHost | CLink::Interpreter | CLink::Dynamic(_) => "-fPIE",
     };
     run_tool(
         Command::new("clang")
@@ -400,13 +464,115 @@ fn build_c(arch: Arch, program: &CProgram, dir: &Path, libc: &Path) -> Result<Pa
         CLink::SharedObject => link.args(SHARED_LINK_FLAGS).arg("-soname").arg(program.bin),
         CLink::PluginHost => link.args(LINK_FLAGS).args(PLUGIN_HOST_FLAGS),
         CLink::Program => link.args(LINK_FLAGS),
+        CLink::Interpreter => link.args(LINK_FLAGS).args(PLUGIN_HOST_FLAGS),
+        CLink::Dynamic(_) => link.args(PROGRAM_LINK_FLAGS),
     };
-    link.args(processor_link_flags(arch)).arg("-o").arg(&out).arg(&object);
-    if program.link != CLink::SharedObject {
-        link.arg(libc);
+    link.args(processor_link_flags(arch)).arg("-o").arg(&out);
+    let reserve = match program.link {
+        CLink::Interpreter => Some(compile_start_file(arch, dir, "static-tls.c")?),
+        _ => None,
+    };
+    if let Some(first) = reserve.as_ref().filter(|_| arch != Arch::X86_64) {
+        link.arg(first);
+    }
+    link.arg(&object);
+    match program.link {
+        CLink::SharedObject => {}
+        CLink::Program | CLink::PluginHost => {
+            link.arg(libc);
+        }
+        CLink::Interpreter => {
+            link.arg("--whole-archive").arg(libc).arg("--no-whole-archive");
+            if let Some(last) = reserve.as_ref().filter(|_| arch == Arch::X86_64) {
+                link.arg(last);
+            }
+        }
+        CLink::Dynamic(library) => {
+            link.arg(compile_start_file(arch, dir, "Scrt1.c")?);
+            link.arg(dir.join(library));
+            link.arg(libc_stub(arch, dir, libc)?);
+        }
     }
     run_tool(&mut link, &format!("ld.lld {}", program.bin))?;
     Ok(out)
+}
+
+const LOADER_SOURCES: &str = "userland/libc/loader";
+
+fn compile_start_file(arch: Arch, dir: &Path, source: &str) -> Result<PathBuf, String> {
+    let object = dir.join(source).with_extension("o");
+    run_tool(
+        Command::new("clang")
+            .args(clang_target(arch))
+            .args(C_FLAGS)
+            .arg("-fPIE")
+            .arg("-isystem")
+            .arg(root().join(LIBC_HEADERS))
+            .arg("-c")
+            .arg(root().join(LOADER_SOURCES).join(source))
+            .arg("-o")
+            .arg(&object),
+        &format!("clang {source}"),
+    )?;
+    Ok(object)
+}
+
+fn stub_symbol(line: &str) -> Option<String> {
+    let mut fields = line.split_whitespace().skip(2);
+    let (size, kind, binding, visibility, section, name) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    if binding == "LOCAL" || visibility != "DEFAULT" || section == "UND" {
+        return None;
+    }
+    match kind {
+        "FUNC" => Some(format!(".text\n.globl {name}\n.type {name},%function\n{name}:\n")),
+        "OBJECT" => Some(format!(
+            ".bss\n.globl {name}\n.type {name},%object\n.size {name},{size}\n{name}:\n.zero {size}\n"
+        )),
+        _ => None,
+    }
+}
+
+fn libc_stub(arch: Arch, dir: &Path, libc: &Path) -> Result<PathBuf, String> {
+    let listed = Command::new("llvm-readelf")
+        .args(["--syms", "--wide"])
+        .arg(libc)
+        .output()
+        .map_err(|e| format!("llvm-readelf: {e}"))?;
+    if !listed.status.success() {
+        return Err("llvm-readelf libc.a failed".to_string());
+    }
+    let symbols: String = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(stub_symbol)
+        .collect();
+    let source = dir.join("libc-stub.s");
+    let object = dir.join("libc-stub.o");
+    let library = dir.join("libc.so");
+    std::fs::write(&source, symbols).map_err(|e| format!("{}: {e}", source.display()))?;
+    run_tool(
+        Command::new("clang")
+            .args(clang_target(arch))
+            .arg("-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&object),
+        "clang libc-stub.s",
+    )?;
+    run_tool(
+        Command::new("ld.lld")
+            .args(["-shared", "-soname", "libc.so", "-o"])
+            .arg(&library)
+            .arg(&object),
+        "ld.lld libc.so",
+    )?;
+    Ok(library)
 }
 
 const SHELL_LINKS: [&str; 1] = ["bin/sh"];
@@ -518,7 +684,7 @@ pub const ASSET_DIRECTORIES: [&str; 10] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 15] = [
+const ASSET_SOURCES: [(&str, &str, &str); 18] = [
     (
         "userland/nook/wallpapers/previews",
         ".jpg",
@@ -529,6 +695,12 @@ const ASSET_SOURCES: [(&str, &str, &str); 15] = [
     ("userland/nook/apps/notepad/data", ".desktop", "usr/share/applications"),
     (
         "userland/nook/apps/notepad/data",
+        ".svg",
+        "usr/share/icons/hicolor/scalable/apps",
+    ),
+    ("userland/nook/apps/pictures/data", ".desktop", "usr/share/applications"),
+    (
+        "userland/nook/apps/pictures/data",
         ".svg",
         "usr/share/icons/hicolor/scalable/apps",
     ),
@@ -551,6 +723,7 @@ const ASSET_SOURCES: [(&str, &str, &str); 15] = [
         "usr/share/icons/hicolor/scalable/apps",
     ),
     ("userland/servers/wayland/data", ".xkb", "usr/share/X11/xkb/keymap"),
+    ("userland/drivers/names", "pci.ids", "usr/share/hwdata"),
     ("userland/servers/wayland/data", "COPYING", "usr/share/X11/xkb"),
     ("userland/nook/apps/terminal/data", ".desktop", "usr/share/applications"),
     (
@@ -604,7 +777,7 @@ pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc
     hxroot.start=bin/hxdev@2!/svc/platform>/svc/dev/display>/svc/dev/input>/svc/dev/usb>/svc/dev/net\
     >/svc/dev/audio>/svc/dev/disk>/svc/dev/clock>/svc/dev/console,\
     bin/hxacpi@2!/svc/platform>/svc/battery>/svc/soft-off,\
-    bin/hxgpu@2</svc/dev/display>/svc/gpu,\
+    bin/hxgpu@2</svc/dev/display</svc/initrd>/svc/gpu>/svc/gpu-info,\
     bin/hxdisplay@2</svc/gpu</svc/input>/svc/display,\
     bin/hxcon@2!/cap/debug</svc/dev/console>/svc/console</svc/input</svc/gpu</svc/proc,\
     bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,\
@@ -614,20 +787,20 @@ pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc
     bin/hxaudio@2</svc/dev/audio>/svc/audio,\
     bin/hxblk@2</svc/dev/disk>/svc/blk,\
     bin/hxfs@2</svc/blk</svc/time>/svc/fs,\
-    bin/hxvfs@2:tmp=32:overlay=64</svc/initrd</svc/time</svc/fs</svc/proc>/svc/vfs,\
+    bin/hxvfs@2:shm=128:tmp=32:overlay=64</svc/initrd</svc/time</svc/fs</svc/proc>/svc/vfs,\
     bin/hxswap@2</svc/blk>/svc/swap,\
-    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio</svc/battery</svc/soft-off";
+    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio</svc/battery</svc/gpu-info</svc/soft-off";
 
 const INPUT_START: &str = "bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,";
 
 pub fn system_test_cmdline() -> String {
     SYSTEM_CMDLINE.replace(
         INPUT_START,
-        &format!("{INPUT_START}bin/hxdev-probe</svc/dev/disk</svc/dev/console,bin/hxinput-probe</svc/input,bin/hxgpu-probe</svc/gpu</svc/console,"),
+        &format!("{INPUT_START}bin/hxdev-probe</svc/dev/disk</svc/dev/console,bin/hxinput-probe</svc/input</svc/input-feed</svc/display,bin/hxgpu-probe</svc/gpu</svc/console,"),
     )
 }
 
-pub const PACKAGES: [&str; 43] = [
+pub const PACKAGES: [&str; 45] = [
     "hxacpi",
     "hxdev",
     "hxslot",
@@ -653,6 +826,7 @@ pub const PACKAGES: [&str; 43] = [
     "hxhid",
     "hxusb",
     "hxgpu",
+    "hxlkpi",
     "hxcon",
     "hxtime",
     "hxlibc",
@@ -664,6 +838,7 @@ pub const PACKAGES: [&str; 43] = [
     "nook-ui-framework",
     "nook",
     "nook-notepad",
+    "nook-pictures",
     "nook-files",
     "nook-dialog",
     "nook-dm",
@@ -676,25 +851,38 @@ pub const PACKAGES: [&str; 43] = [
 pub struct Suite {
     pub name: &'static str,
     pub cmdline: &'static str,
+    pub devices: &'static [&'static str],
     pub pass: &'static [&'static str],
     pub fail: &'static [&'static str],
     pub stop: &'static str,
+    pub drives_pci: bool,
 }
 
-pub const SUITES: [Suite; 8] = [
+impl Suite {
+    pub fn with_devices(&self, extra: &[String]) -> Vec<String> {
+        let own = self.devices.iter().flat_map(|device| ["-device", device]);
+        own.map(String::from).chain(extra.iter().cloned()).collect()
+    }
+}
+
+pub const SUITES: [Suite; 9] = [
     Suite {
         name: "hxrt",
         cmdline: "roottask=bin/hxrt-test",
+        devices: &[],
         pass: &["HXRT-TEST: PASS"],
         fail: &["HXRT-TEST: FAIL"],
         stop: "hxrt-test: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxproto",
         cmdline: "roottask=bin/hxproto-test",
+        devices: &[],
         pass: &["HXPROTO-TEST: PASS"],
         fail: &["HXPROTO-TEST: FAIL"],
         stop: "hxproto-test: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxroot",
@@ -702,6 +890,7 @@ pub const SUITES: [Suite; 8] = [
                   hxroot.start=bin/hxroot-test:exit:3,bin/hxroot-test:crash;bin/hxroot-test;\
                   bin/hxroot-test:client:4</svc/test,bin/hxroot-test:serve>/svc/test,\
                   bin/hxroot-test:serve>/svc/test;bin/hxroot-test:hoard!/svc/platform",
+        devices: &[],
         pass: &[
             "hxroot-test: hoarder got 1024 pages, ",
             "hxroot: [7] bin/hxroot-test hoard exited with 0",
@@ -725,21 +914,25 @@ pub const SUITES: [Suite; 8] = [
             "initrd is already released",
         ],
         stop: "hxroot: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxroot-vital",
         cmdline: "hxroot.vital=/svc/test hxroot.start=bin/hxroot-test:crash>/svc/test",
+        devices: &[],
         pass: &[
             "hxroot: [1] bin/hxroot-test crash faulted: vm fault at 0x10,",
             "hxroot: the system cannot work without bin/hxroot-test",
         ],
         fail: &["cannot start", "teardown failed", "platform control returned"],
         stop: "restarting the computer",
+        drives_pci: false,
     },
     Suite {
         name: "hxmm",
         cmdline: "hxroot.idle=poweroff hxroot.quota=31 \
                   hxroot.start=bin/hxmm:limit=12:clients=3>/svc/mm,bin/hxmm-test:die</svc/mm,bin/hxmm-test</svc/mm",
+        devices: &[],
         pass: &[
             "hxroot: [1] bin/hxmm limit=12 clients=3 exited with 0",
             "hxroot: [2] bin/hxmm-test die exited with 0",
@@ -759,11 +952,13 @@ pub const SUITES: [Suite; 8] = [
             "faulted:",
         ],
         stop: "hxroot: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxproc",
         cmdline: "hxroot.idle=poweroff hxroot.quota=128 \
                   hxroot.start=bin/hxproc:spawns=17!/cap/asid>/svc/proc</svc/initrd,bin/hxproc-test</svc/proc",
+        devices: &[],
         pass: &[
             "HXPROC-TEST: PASS",
             "hxroot: [2] bin/hxproc-test exited with 0",
@@ -782,12 +977,14 @@ pub const SUITES: [Suite; 8] = [
             "not reclaimed",
         ],
         stop: "hxroot: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxvfs",
         cmdline: "hxroot.idle=poweroff hxroot.quota=64 \
                   hxroot.start=bin/hxvfs:handles=64:tmp=1:tmpfiles=64:sessions=6</svc/initrd>/svc/vfs,\
                   bin/hxvfs-test:die</svc/vfs,bin/hxvfs-test</svc/vfs",
+        devices: &[],
         pass: &[
             "hxvfs-test die: 50 handles kept open",
             "HXVFS-TEST: PASS",
@@ -806,11 +1003,13 @@ pub const SUITES: [Suite; 8] = [
             "faulted:",
         ],
         stop: "hxroot: platform stop",
+        drives_pci: false,
     },
     Suite {
         name: "hxinit",
         cmdline: "hxroot.idle=poweroff hxroot.quota=128 \
                   hxroot.start=bin/hxproc:spawns=15:init=bin/hxinit!/cap/asid>/svc/proc</svc/initrd",
+        devices: &[],
         pass: &[
             "hxinit: exit exited with 0",
             "hxinit: orphan exited with 0",
@@ -835,6 +1034,22 @@ pub const SUITES: [Suite; 8] = [
             "not reclaimed",
         ],
         stop: "hxroot: platform stop",
+        drives_pci: false,
+    },
+    Suite {
+        name: "hxlkpi",
+        cmdline: "hxroot.vital=/svc/test hxroot.quota=64 \
+                  hxroot.start=bin/hxdev!/svc/platform>/svc/dev/display,\
+                  bin/hxlkpi-test</svc/dev/display</svc/initrd>/svc/test",
+        devices: &["virtio-gpu-pci"],
+        pass: &[
+            "hxlkpi-check: display 0 is",
+            "hxlkpi-check: drm_mm of Linux",
+            "HXLKPI-TEST: PASS",
+        ],
+        fail: &["HXLKPI-TEST: FAIL", "warning at", "cannot start"],
+        stop: "restarting the computer",
+        drives_pci: true,
     },
 ];
 
@@ -885,7 +1100,8 @@ pub fn build(arch: Arch, board: Board, extra: &[&str], release: bool) -> Result<
         cmd.args(["-p", package]);
     }
     cmd.args(["-p", LIBC_PACKAGE]);
-    let features = [board.features(), extra].concat();
+    let imported: &[&str] = if linux::is_here() { &[linux::FEATURE] } else { &[] };
+    let features = [board.features(), extra, imported].concat();
     if !features.is_empty() {
         cmd.arg("--features").arg(features.join(","));
     }

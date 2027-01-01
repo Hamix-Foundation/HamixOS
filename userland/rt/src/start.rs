@@ -222,6 +222,7 @@ fn run(origin: Origin) -> ! {
         microhx_sys::println!("hxrt: cannot start: {e:?}");
         crate::trap()
     }
+    crate::sync::set_processor_count(crate::space::cpus());
     crate::cputime::lead(origin.sched_context());
     crate::cputime::register(origin.sched_context(), crate::cputime::every_cpu());
     crate::cputime::own(origin.sched_context());

@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod adapters;
 mod backlight;
 mod virtio_gpu;
 
@@ -10,6 +11,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use adapters::Adapters;
 use alloc::sync::Arc;
 use backlight::Backlight;
 use hxdriver::{Mmio, pci, virtio};
@@ -410,6 +412,7 @@ fn main() -> i32 {
         println!("hxgpu: cannot reach hxroot for memory");
         return 1;
     };
+    Adapters::find(&devices).serve();
     let mut outputs = Vec::new();
     match framebuffer(&devices, &pool) {
         Ok(mut screen) => {

@@ -62,6 +62,72 @@ impl Region {
     }
 }
 
+extern "C" fn run_entry<F: FnOnce()>(work: *mut Option<F>) {
+    if let Some(work) = unsafe { &mut *work }.take() {
+        work();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn call_on_stack(top: usize, entry: usize, argument: *mut c_void) {
+    unsafe {
+        core::arch::asm!(
+            "mov r12, rsp",
+            "mov rsp, {top}",
+            "call {entry}",
+            "mov rsp, r12",
+            top = in(reg) top,
+            entry = in(reg) entry,
+            in("rdi") argument,
+            out("r12") _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn call_on_stack(top: usize, entry: usize, argument: *mut c_void) {
+    unsafe {
+        core::arch::asm!(
+            "mov x20, sp",
+            "mov sp, {top}",
+            "blr {entry}",
+            "mov sp, x20",
+            top = in(reg) top,
+            entry = in(reg) entry,
+            in("x0") argument,
+            out("x20") _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn call_on_stack(top: usize, entry: usize, argument: *mut c_void) {
+    unsafe {
+        core::arch::asm!(
+            "mv s2, sp",
+            "mv sp, {top}",
+            "jalr {entry}",
+            "mv sp, s2",
+            top = in(reg) top,
+            entry = in(reg) entry,
+            in("a0") argument,
+            out("s2") _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+pub(super) fn run_on_handler_stack<F: FnOnce()>(flags: c_int, work: F) {
+    let Some(top) = of_caller().handler_stack(here(), flags) else {
+        return work();
+    };
+    let mut work = Some(work);
+    let entry = run_entry::<F> as extern "C" fn(*mut Option<F>) as usize;
+    unsafe { call_on_stack(top, entry, (&raw mut work).cast()) };
+}
+
 pub(crate) fn alternate_stack() -> Range<usize> {
     of_caller().range()
 }

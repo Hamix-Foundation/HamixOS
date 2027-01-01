@@ -1,6 +1,7 @@
 use core::cmp::Ordering;
 
 use crate::chunk::Chunk;
+use crate::scan::identical;
 use crate::wide_copy;
 
 const STRIDE: usize = 4;
@@ -162,6 +163,18 @@ unsafe fn first_difference<C: Chunk>(a: *const u8, b: *const u8, count: usize) -
     }
     let last = count - C::BYTES;
     let mut at = 0;
+    let group = STRIDE * C::BYTES;
+    while at + group <= count {
+        let (left, right) = unsafe { (load_group::<C>(a.add(at)), load_group::<C>(b.add(at))) };
+        if !identical(left, right) {
+            break;
+        }
+        at += group;
+    }
+    if at == count {
+        return None;
+    }
+    at = at.min(last);
     loop {
         let differing = !unsafe { C::load(a.add(at)).matches(C::load(b.add(at))) } & C::FULL_MASK;
         if differing != 0 {

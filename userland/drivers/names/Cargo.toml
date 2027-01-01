@@ -1,0 +1,13 @@
+[package]
+name = "hxpci-names"
+license = "MPL-2.0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[lints]
+workspace = true

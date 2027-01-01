@@ -38,7 +38,7 @@ int aio_error(const struct aiocb *control);
 ssize_t aio_return(struct aiocb *control);
 int aio_suspend(const struct aiocb *const list[], int count, const struct timespec *timeout);
 int aio_cancel(int fd, struct aiocb *control);
-int lio_listio(int mode, struct aiocb *const list[], int count, struct sigevent *__restrict event);
+int lio_listio(int mode, struct aiocb *__restrict const list[__restrict], int count, struct sigevent *__restrict event);
 
 __END_DECLS
 

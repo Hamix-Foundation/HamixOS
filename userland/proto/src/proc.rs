@@ -227,7 +227,7 @@ pub fn grow_from_parent() {
 
 crate::protocol! {
     name "hxproc";
-    version (2, 16);
+    version (2, 17);
     errors {
         NotFound = 1,
         BadImage = 2,
@@ -310,6 +310,7 @@ crate::protocol! {
         81 lend_memory(size_bits: u8, id: u64, urgent: bool) -> Cap;
         82 reclaim_memory(id: u64) -> ();
         83 memory_state() -> u8;
+        84 energy() -> Option<u64>;
         66 watch_exit(pid: u64, waiter: u64, signal: Option<Cap>) -> Option<Exit>;
     }
 }

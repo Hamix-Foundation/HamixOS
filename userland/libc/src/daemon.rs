@@ -10,28 +10,32 @@ const NULL_DEVICE: &core::ffi::CStr = c"/dev/null";
 
 #[unsafe(no_mangle)]
 pub extern "C" fn daemon(keep_directory: c_int, keep_streams: c_int) -> c_int {
-    match fork() {
-        -1 => return -1,
-        0 => {}
+    let null = match keep_streams {
+        0 => match open_at(AT_FDCWD, NULL_DEVICE.as_ptr(), O_RDWR, 0) {
+            Ok(null) => Some(null),
+            Err(e) => return crate::errno::status(Err(e)),
+        },
+        _ => None,
+    };
+    let detached = match fork() {
+        -1 => false,
+        0 => crate::job::setsid() >= 0,
         _ => _exit(0),
-    }
-    if crate::job::setsid() < 0 {
-        return -1;
-    }
-    if keep_directory == 0 {
+    };
+    if detached && keep_directory == 0 {
         unsafe { chdir(c"/".as_ptr()) };
     }
-    if keep_streams == 0
-        && let Ok(null) = open_at(AT_FDCWD, NULL_DEVICE.as_ptr(), O_RDWR, 0)
-    {
-        for stream in STDIN_FILENO..=STDERR_FILENO {
-            dup2(null, stream);
+    if let Some(null) = null {
+        if detached {
+            for stream in STDIN_FILENO..=STDERR_FILENO {
+                dup2(null, stream);
+            }
         }
         if null > STDERR_FILENO {
             close(null);
         }
     }
-    0
+    if detached { 0 } else { -1 }
 }
 
 #[unsafe(no_mangle)]

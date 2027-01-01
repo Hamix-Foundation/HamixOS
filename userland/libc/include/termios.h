@@ -47,6 +47,34 @@ typedef unsigned int speed_t;
 
 #define OPOST 0x00000001
 #define ONLCR 0x00000002
+#define TABDLY 0x00000304
+#define TAB0 0x00000000
+#define TAB1 0x00000100
+#define TAB2 0x00000200
+#define TAB3 0x00000004
+#define ONOEOT 0x00000008
+#define OCRNL 0x00000010
+#define ONOCR 0x00000020
+#define ONLRET 0x00000040
+#define OFILL 0x00000080
+#define OFDEL 0x00020000
+#define NLDLY 0x00000400
+#define NL0 0x00000000
+#define NL1 0x00000400
+#define CRDLY 0x00001800
+#define CR0 0x00000000
+#define CR1 0x00000800
+#define CR2 0x00001000
+#define CR3 0x00001800
+#define BSDLY 0x00002000
+#define BS0 0x00000000
+#define BS1 0x00002000
+#define VTDLY 0x00004000
+#define VT0 0x00000000
+#define VT1 0x00004000
+#define FFDLY 0x00008000
+#define FF0 0x00000000
+#define FF1 0x00008000
 
 #define CSIZE 0x00000300
 #define CS5 0x00000000
@@ -83,11 +111,26 @@ typedef unsigned int speed_t;
 #define TCIOFLUSH 3
 
 #define B0 0
+#define B50 50
+#define B75 75
+#define B110 110
+#define B134 134
+#define B150 150
+#define B200 200
+#define B300 300
+#define B600 600
+#define B1200 1200
+#define B1800 1800
+#define B2400 2400
+#define B4800 4800
 #define B9600 9600
 #define B19200 19200
 #define B38400 38400
 #define B57600 57600
 #define B115200 115200
+#define B230400 230400
+#define B460800 460800
+#define B921600 921600
 
 struct termios {
 	tcflag_t c_iflag;

@@ -4,7 +4,7 @@ use core::ffi::{VaList, c_int};
 use crate::errno::{self, EILSEQ, EINVAL, EOVERFLOW, Errno};
 use crate::wide::{Decoded, MbState, WChar, WEOF, WInt, decode, encode, length, to_utf8};
 
-use super::{__stdinp, __stdoutp, EOF, File, Stream, flush_stdout_for, formatted, with};
+use super::{__stdinp, __stdoutp, EOF, File, Stream, flush_stdout_for, formatted_wide, with};
 
 const WIDE: c_int = 1;
 const NEWLINE: WChar = 0x0a;
@@ -166,6 +166,12 @@ fn widened(text: &[u8], out: &mut [WChar]) -> Result<usize, Errno> {
     let text = core::str::from_utf8(text).map_err(|_| Errno(EILSEQ))?;
     let count = text.chars().count();
     if count >= out.len() {
+        if let Some(room) = out.len().checked_sub(1) {
+            out.iter_mut()
+                .zip(text.chars().take(room))
+                .for_each(|(slot, ch)| *slot = ch as WChar);
+            out[room] = 0;
+        }
         return Err(Errno(EOVERFLOW));
     }
     for (slot, ch) in out.iter_mut().zip(text.chars()) {
@@ -180,7 +186,7 @@ pub unsafe extern "C" fn vswprintf(out: *mut WChar, size: usize, format: *const 
     let format = unsafe { core::slice::from_raw_parts(format, length(format)) };
     let made = to_utf8(format)
         .ok_or(Errno(EILSEQ))
-        .and_then(|narrow| unsafe { formatted(narrow.as_ptr().cast(), &mut args) })
+        .and_then(|narrow| unsafe { formatted_wide(narrow.as_ptr().cast(), &mut args) })
         .and_then(|text| match out.is_null() {
             true => Err(Errno(EOVERFLOW)),
             false => widened(&text, unsafe { core::slice::from_raw_parts_mut(out, size) }),
@@ -204,7 +210,7 @@ fn narrowed(format: *const WChar) -> Result<alloc::vec::Vec<u8>, Errno> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vfwprintf(f: *mut File, format: *const WChar, mut args: VaList) -> c_int {
     let printed = narrowed(format)
-        .and_then(|narrow| unsafe { formatted(narrow.as_ptr().cast(), &mut args) })
+        .and_then(|narrow| unsafe { formatted_wide(narrow.as_ptr().cast(), &mut args) })
         .and_then(|text| {
             let count = core::str::from_utf8(&text).map_err(|_| Errno(EILSEQ))?.chars().count();
             with(f, |s| {

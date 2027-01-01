@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use hxdisplay::{Connection, WindowError};
 
 use hxrt::println;
+use nook_pictures_view::is_picture;
 use nook_ui::app::{
     AppWindow, FileError, Frame, Menu, MenuItem, copy_tree, home_directory, is_directory, join, make_dir, places,
     read_file, remove_tree, rename_path, resolve_program, write_file,
@@ -22,6 +23,7 @@ const SHOWN_CRUMBS: usize = 3;
 const SHADOW_MARGIN: u32 = 24;
 const TERMINAL: &str = "nook-terminal";
 const NOTEPAD: &str = "nook-notepad";
+const PICTURES: &str = "nook-pictures";
 const DESKTOP_SUFFIX: &str = ".desktop";
 
 const NEW_FOLDER: u32 = 1;
@@ -222,6 +224,7 @@ impl<'c> Files<'c> {
             announce: true,
         };
         files.reload();
+        files.window.ui().focus(files.list);
         Ok(files)
     }
 
@@ -449,7 +452,8 @@ impl<'c> Files<'c> {
             let moved = self.browser.go(path);
             self.navigate(moved);
         } else if !(item.name.ends_with(DESKTOP_SUFFIX) && self.launch_entry(&path)) {
-            self.spawn(&[String::from(NOTEPAD), path], None);
+            let program = if is_picture(&item.name) { PICTURES } else { NOTEPAD };
+            self.spawn(&[String::from(program), path], None);
         }
     }
 

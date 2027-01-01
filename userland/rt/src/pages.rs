@@ -1,6 +1,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use hxheap::Spans;
 use microhx_sys::abi::object::vm;
 use microhx_sys::abi::{CPtr, Error as KernelError, ObjectType, Rights};
 use microhx_sys::invoke::frame_unmap;
@@ -101,8 +102,15 @@ struct Region {
     live: usize,
 }
 
+impl Page {
+    fn is_blank(self) -> bool {
+        self.frame.is_none() && self.lent.is_none() && !self.prot.accessible()
+    }
+}
+
 struct Pages {
     table: BTreeMap<usize, Page>,
+    owned: Spans,
     regions: BTreeMap<usize, Region>,
     anchors: BTreeMap<CPtr, usize>,
     released: Vec<CPtr>,
@@ -111,6 +119,7 @@ struct Pages {
 
 static PAGES: Mutex<Pages> = Mutex::unattached(Pages {
     table: BTreeMap::new(),
+    owned: Spans::new(),
     regions: BTreeMap::new(),
     anchors: BTreeMap::new(),
     released: Vec::new(),
@@ -222,46 +231,64 @@ impl Pages {
             .map(|(&start, r)| (start, r))
     }
 
-    fn drop_page(&mut self, page: usize, freed: &mut Vec<(usize, usize)>) {
-        let Some(old) = self.table.remove(&page) else {
-            return;
-        };
-        self.forget(old);
-        let Some((start, region)) = self.region_of(page) else {
-            return;
-        };
-        region.live -= 1;
-        if region.live == 0 {
-            let count = region.count;
-            self.regions.remove(&start);
-            freed.push((start, count));
-        }
+    fn entry(&self, page: usize) -> Page {
+        self.table.get(&page).copied().unwrap_or(BLANK)
     }
 
-    fn owns(&self, first: usize, count: usize) -> bool {
-        self.table.range(first..first + count).count() == count
+    fn keep(&mut self, page: usize, state: Page) {
+        match state.is_blank() {
+            true => self.table.remove(&page),
+            false => self.table.insert(page, state),
+        };
     }
 
-    fn undo(&mut self, first: usize, count: usize) {
-        for page in first..first + count {
+    fn entries(&self, first: usize, end: usize) -> Vec<usize> {
+        self.table.range(first..end).map(|(&page, _)| page).collect()
+    }
+
+    fn clear(&mut self, first: usize, count: usize) {
+        for page in self.entries(first, first + count) {
             if let Some(old) = self.table.remove(&page) {
                 self.forget(old);
             }
         }
     }
 
+    fn drop_span(&mut self, first: usize, end: usize, freed: &mut Vec<(usize, usize)>) {
+        self.clear(first, end - first);
+        let mut at = first;
+        while at < end {
+            let Some((start, region)) = self.region_of(at) else {
+                return;
+            };
+            let next = end.min(start + region.count);
+            region.live -= next - at;
+            if region.live == 0 {
+                let count = region.count;
+                self.regions.remove(&start);
+                freed.push((start, count));
+            }
+            at = next;
+        }
+    }
+
+    fn owns(&self, first: usize, count: usize) -> bool {
+        self.owned.covers(first, first + count)
+    }
+
     fn fill(&mut self, first: usize, count: usize, prot: Protection) -> Result<(), Error> {
-        for page in first..first + count {
-            match self.show(page, BLANK, prot) {
-                Ok(p) => {
-                    self.table.insert(page, p);
-                }
-                Err(e) => {
-                    self.undo(first, page - first);
-                    return Err(e);
+        if prot.accessible() {
+            for page in first..first + count {
+                match self.show(page, BLANK, prot) {
+                    Ok(state) => self.keep(page, state),
+                    Err(e) => {
+                        self.clear(first, page - first);
+                        return Err(e);
+                    }
                 }
             }
         }
+        self.owned.add(first, first + count);
         Ok(())
     }
 
@@ -289,21 +316,14 @@ impl Pages {
                     self.table.insert(first + k, p);
                 }
                 Err(e) => {
-                    self.undo(first, k);
+                    self.clear(first, k);
                     self.discard(shared, k);
                     return Err(e);
                 }
             }
         }
+        self.owned.add(first, first + shared.frames.len());
         Ok(())
-    }
-
-    fn clear(&mut self, first: usize, count: usize) {
-        for page in first..first + count {
-            if let Some(old) = self.table.insert(page, BLANK) {
-                self.forget(old);
-            }
-        }
     }
 }
 
@@ -336,11 +356,7 @@ pub fn map_fixed(va: usize, bytes: usize, prot: Protection) -> Result<(), Error>
         return Err(Error::NotMapped);
     }
     pages.clear(first, count);
-    pages.fill(first, count, prot).inspect_err(|_| {
-        (first..first + count).for_each(|p| {
-            pages.table.insert(p, BLANK);
-        })
-    })
+    pages.fill(first, count, prot)
 }
 
 pub fn map_shared(shared: &Shared, prot: Protection) -> Result<usize, Error> {
@@ -384,8 +400,9 @@ pub fn unmap(va: usize, bytes: usize) -> Result<(), Error> {
     let mut freed = Vec::new();
     {
         let mut pages = PAGES.lock();
-        let owned: Vec<usize> = pages.table.range(first..first + count).map(|(&p, _)| p).collect();
-        owned.into_iter().for_each(|p| pages.drop_page(p, &mut freed));
+        for (start, end) in pages.owned.remove(first, first + count) {
+            pages.drop_span(start, end, &mut freed);
+        }
     }
     release(&freed);
     Ok(())
@@ -404,10 +421,18 @@ pub fn protect(va: usize, bytes: usize, prot: Protection) -> Result<(), Error> {
     if denied {
         return Err(Error::Denied);
     }
-    for page in first..first + count {
-        let old = pages.table[&page];
+    let kept = match prot.accessible() {
+        true => Vec::new(),
+        false => pages.entries(first, first + count),
+    };
+    let every = match prot.accessible() {
+        true => first..first + count,
+        false => 0..0,
+    };
+    for page in every.chain(kept) {
+        let old = pages.entry(page);
         let new = pages.show(page, old, prot)?;
-        pages.table.insert(page, new);
+        pages.keep(page, new);
     }
     Ok(())
 }

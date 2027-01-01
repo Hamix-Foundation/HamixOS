@@ -473,6 +473,7 @@ pub unsafe extern "C" fn pthread_mutex_init(mutex: *mut PthreadMutex, attr: *con
 pub unsafe extern "C" fn pthread_mutex_destroy(mutex: *mut PthreadMutex) -> c_int {
     code(object(mutex).and_then(|m| match m.state.load(Ordering::Relaxed) {
         UNLOCKED => Ok(()),
+        _ if m.robustness.load(Ordering::Acquire) == LOST => Ok(()),
         _ => Err(EBUSY),
     }))
 }

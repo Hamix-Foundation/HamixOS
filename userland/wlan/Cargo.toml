@@ -17,3 +17,10 @@ workspace = true
 [[test]]
 name = "station"
 required-features = ["access-point"]
+
+[[test]]
+name = "fuzz"
+required-features = ["access-point"]
+
+[dev-dependencies]
+hxfuzz = { path = "../fuzz" }

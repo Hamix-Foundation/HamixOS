@@ -6,7 +6,9 @@ extern crate alloc;
 mod console;
 mod error;
 mod launch;
+mod looks;
 mod painter;
+mod preferences;
 mod pty;
 
 use alloc::string::String;
@@ -22,10 +24,14 @@ use nook_ui::app::resolve_program;
 use nook_ui::session::{Child, Launch, Session};
 use nook_ui::terminal::Terminal;
 
-use console::{ABOUT, CLOSE, Console, NEW_WINDOW, PASTE, grid, open_window};
+use console::{
+    ABOUT, CLOSE, COPY, Clicks, Console, Hold, NEW_WINDOW, PASTE, SELECT_ALL, SETTINGS, grid, open_window, wear,
+};
 use error::TerminalError;
 use launch::{base_name, command};
+use looks::{FontShelf, Looks};
 use painter::Shown;
+use preferences::{Preferences, Verdict};
 use pty::{Output, open_pty, start_reader};
 
 hxrt::main!(main);
@@ -65,7 +71,11 @@ fn run() -> Result<(), TerminalError> {
     let connection = Connection::open()?;
     let session = Session::connect().ok_or(TerminalError::NoService)?;
     let (mut window, view, name) = open_window(&connection)?;
-    let (metrics, rows, columns) = grid(&mut window, view);
+    let looks = Looks::saved();
+    let mut shelf = None;
+    wear(&mut window, view, &looks, &mut shelf);
+    window.redraw()?;
+    let (metrics, rows, columns) = grid(&mut window, view, &looks);
     let pty = open_pty()?;
     pty.master.terminal_resize(rows as u16, columns as u16)?;
     let environment = session.environment(&[("TERM", TERM)]);
@@ -96,6 +106,8 @@ fn run() -> Result<(), TerminalError> {
     if let Ok(child_waker) = connection.waker() {
         session.watch(child_waker);
     }
+    let text = window.on_screen(window.frame_of(view));
+    println!("nook-terminal: text at {},{}", text.x, text.y);
     println!("nook-terminal: running {path} on {} ({columns}x{rows})", pty.name);
     let mut state = Console {
         window,
@@ -112,13 +124,33 @@ fn run() -> Result<(), TerminalError> {
         roller: None,
         stretch: 0,
         rest: 0,
+        looks,
+        shelf,
+        hold: Hold::default(),
+        bar_shown: (false, 0, 0),
+        clicks: Clicks::default(),
     };
+    let mut preferences: Option<Preferences> = None;
     state.redraw()?;
     state.window.show()?;
     state.redraw()?;
     loop {
         let mut dirty = false;
         while let Some(event) = connection.event() {
+            if let Some(open) = preferences.as_mut().filter(|open| open.owns(&event)) {
+                match open.handle(event) {
+                    Some(Verdict::Changed(looks)) => {
+                        state.change_looks(looks)?;
+                        if let Some(shelf) = &state.shelf {
+                            open.refresh(shelf);
+                        }
+                    }
+                    Some(Verdict::Closed) => preferences = None,
+                    None => {}
+                }
+                dirty = true;
+                continue;
+            }
             match event.kind {
                 FOCUS_IN => state.focused = true,
                 FOCUS_OUT => state.focused = false,
@@ -140,6 +172,16 @@ fn run() -> Result<(), TerminalError> {
                 Some(Response::Scroll(step)) => state.feel(step),
                 Some(Response::Resized(..)) => state.resize()?,
                 Some(Response::Menu(PASTE)) => state.paste(),
+                Some(Response::Menu(COPY)) => state.copy(),
+                Some(Response::Menu(SELECT_ALL)) => state.term.select_all(),
+                Some(Response::Menu(SETTINGS)) => match &preferences {
+                    Some(open) => open.raise(),
+                    None => {
+                        let shelf = state.shelf.get_or_insert_with(FontShelf::fill);
+                        preferences = Some(Preferences::open(&connection, &state.looks, shelf)?);
+                    }
+                },
+                Some(Response::Secondary(_, x, y)) => state.offer(x, y),
                 Some(Response::Menu(ABOUT)) => state.about(),
                 Some(Response::Menu(NEW_WINDOW)) => children.extend(open_another(&session, &environment)),
                 _ => {}
@@ -165,6 +207,9 @@ fn run() -> Result<(), TerminalError> {
             return Ok(());
         }
         state.window.tick();
+        if let Some(open) = &mut preferences {
+            open.tick()?;
+        }
         dirty |= state.roll();
         if dirty || state.window.ui().is_dirty() {
             state.redraw()?;

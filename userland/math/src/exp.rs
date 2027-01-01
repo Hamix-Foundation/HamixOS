@@ -22,10 +22,13 @@ fn correction(r: f64) -> f64 {
     r - rr * (P1 + rr * (P2 + rr * (P3 + rr * (P4 + rr * P5))))
 }
 
-pub(crate) fn expm1_reduced(hi: f64, lo: f64) -> f64 {
-    let r = hi - lo;
+pub(crate) fn expm1_curve(r: f64) -> f64 {
     let c = correction(r);
-    (r * c / (2.0 - c) - lo) + hi
+    r * c / (2.0 - c)
+}
+
+pub(crate) fn expm1_reduced(hi: f64, lo: f64) -> f64 {
+    (expm1_curve(hi - lo) - lo) + hi
 }
 
 struct Reduced {

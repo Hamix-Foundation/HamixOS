@@ -320,7 +320,7 @@ unsafe fn text_field<I: Input>(
             crate::wide::Decoded::Invalid => return Step::Failed,
         }
     }
-    if chars == 0 {
+    if chars == 0 || (!terminate && chars < width) {
         return Step::Failed;
     }
     if terminate {
@@ -358,10 +358,9 @@ pub unsafe fn scan_wide<I: Input>(input: &mut I, fmt: *const c_char, args: &mut 
 unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut VaList) -> c_int {
     let fmt = unsafe { core::ffi::CStr::from_ptr(fmt) }.to_bytes();
     let mut assigned: c_int = 0;
-    let mut converted_any = false;
     let mut at = 0;
-    let input_failure = |r: &mut Reader<I>, converted: bool, assigned: c_int| match (r.peek(), converted) {
-        (None, false) => crate::stdio::EOF,
+    let input_failure = |r: &mut Reader<I>, assigned: c_int| match (r.peek(), assigned) {
+        (None, 0) => crate::stdio::EOF,
         _ => assigned,
     };
     while let Some(&f) = fmt.get(at) {
@@ -372,7 +371,7 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
         }
         if f != b'%' {
             if r.peek() != Some(f) {
-                return input_failure(r, converted_any, assigned);
+                return input_failure(r, assigned);
             }
             r.take();
             continue;
@@ -396,7 +395,7 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
             b'%' => {
                 r.skip_space();
                 if r.peek() != Some(b'%') {
-                    return input_failure(r, converted_any, assigned);
+                    return input_failure(r, assigned);
                 }
                 r.take();
                 continue;
@@ -432,8 +431,12 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
                     b'o' => 8,
                     _ => 16,
                 };
+                let before = r.consumed;
                 let Some((text, base)) = integer_text(r, limit, base) else {
-                    return input_failure(r, converted_any, assigned);
+                    return match r.consumed == before {
+                        true => input_failure(r, assigned),
+                        false => assigned,
+                    };
                 };
                 let base = base as c_int;
                 if assign {
@@ -459,7 +462,10 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
                     return assigned;
                 };
                 if !is_number(&text) {
-                    return input_failure(r, converted_any, assigned);
+                    return match text.is_empty() {
+                        true => input_failure(r, assigned),
+                        false => assigned,
+                    };
                 }
                 match assign {
                     true => {
@@ -472,12 +478,9 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
             _ => return assigned,
         };
         match step {
-            Step::Assigned => {
-                assigned += 1;
-                converted_any = true;
-            }
-            Step::Skipped => converted_any = true,
-            Step::Failed => return input_failure(r, converted_any, assigned),
+            Step::Assigned => assigned += 1,
+            Step::Skipped => {}
+            Step::Failed => return input_failure(r, assigned),
         }
     }
     assigned

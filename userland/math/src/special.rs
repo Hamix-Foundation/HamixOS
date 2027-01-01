@@ -1,12 +1,14 @@
-use crate::{exp, floor, log, pow, sin};
+use crate::bits::{two_product, two_sum};
+use crate::pow::{exp_extended, log_extended};
+use crate::{exp, floor, log, log1p};
 
 const FRAC_2_SQRT_PI: f64 = core::f64::consts::FRAC_2_SQRT_PI;
+const FRAC_2_SQRT_PI_LOW: f64 = 1.533545961316588e-17;
 const SQRT_PI: f64 = 1.772_453_850_905_516;
-const PI: f64 = core::f64::consts::PI;
-const SERIES_LIMIT: f64 = 1.0;
+const SERIES_LIMIT: f64 = 0.75;
 const ERF_SATURATION: f64 = 6.0;
 const ERFC_UNDERFLOW: f64 = 27.3;
-const MAX_TERMS: usize = 10_000;
+const MAX_TERMS: usize = 100;
 const SPLIT: f64 = 134_217_729.0;
 
 const UNDERFLOW_SHIFT: f64 = 700.0;
@@ -38,28 +40,30 @@ fn erf_series(x: f64) -> f64 {
     FRAC_2_SQRT_PI * exp_minus_square(x) * sum
 }
 
-fn erfc_continued_fraction(x: f64) -> f64 {
-    const TINY: f64 = 1e-300;
-    let mut f = x;
-    let mut c = x;
-    let mut d = 0.0;
-    for k in 1..MAX_TERMS {
-        let a = k as f64 * 0.5;
-        d = x + a * d;
-        if d == 0.0 {
-            d = TINY;
-        }
-        c = x + a / c;
-        if c == 0.0 {
-            c = TINY;
-        }
-        d = 1.0 / d;
-        let delta = c * d;
-        f *= delta;
-        if (delta - 1.0).abs() <= f64::EPSILON * 0.5 {
+fn erfc_near_zero(x: f64) -> f64 {
+    let square = x * x;
+    let mut power = x;
+    let mut tail = 0.0;
+    for n in 1..MAX_TERMS {
+        let n = n as f64;
+        power *= -square / n;
+        let term = power / (2.0 * n + 1.0);
+        tail += term;
+        if term.abs() <= x.abs() * f64::EPSILON * 0.125 {
             break;
         }
     }
+    let (leading, error) = multiply((FRAC_2_SQRT_PI, FRAC_2_SQRT_PI_LOW), (x, 0.0));
+    let (rest, lost) = two_sum(1.0, -leading);
+    rest + (lost - error - FRAC_2_SQRT_PI * tail)
+}
+
+const FRACTION_LEVELS: f64 = 24.0;
+const FRACTION_LEVELS_BY_SQUARE: f64 = 400.0;
+
+fn erfc_continued_fraction(x: f64) -> f64 {
+    let levels = (FRACTION_LEVELS + FRACTION_LEVELS_BY_SQUARE / (x * x)) as u32;
+    let f = (1..=levels).rev().fold(x, |tail, k| x + f64::from(k) * 0.5 / tail);
     match x * x > UNDERFLOW_SHIFT {
         true => exp_minus_square_shifted(x, UNDERFLOW_SHIFT) / (SQRT_PI * f) * exp(-UNDERFLOW_SHIFT),
         false => exp_minus_square(x) / (SQRT_PI * f),
@@ -79,64 +83,133 @@ pub fn erfc(x: f64) -> f64 {
     match x {
         _ if x.is_nan() => x,
         _ if x < -ERF_SATURATION => 2.0,
-        _ if x < SERIES_LIMIT => 1.0 - erf(x),
+        _ if x <= -SERIES_LIMIT => 1.0 - erf(x),
+        _ if x < SERIES_LIMIT => erfc_near_zero(x),
         _ if x >= ERFC_UNDERFLOW => 0.0,
         _ => erfc_continued_fraction(x),
     }
 }
 
-const LANCZOS_G: f64 = 7.0;
-const LANCZOS: [f64; 9] = [
-    0.999_999_999_999_809_9,
-    676.520_368_121_885_1,
-    -1_259.139_216_722_402_8,
-    771.323_428_777_653_1,
-    -176.615_029_162_140_6,
-    12.507_343_278_686_905,
-    -0.138_571_095_265_720_12,
-    9.984_369_578_019_572e-6,
-    1.505_632_735_149_311_6e-7,
-];
-const LN_SQRT_2PI: f64 = 0.918_938_533_204_672_8;
-const SQRT_2PI: f64 = 2.506_628_274_631_000_7;
+const HALF_LN_2PI: (f64, f64) = (0.918_938_533_204_672_8, -3.878_294_158_067_241_4e-17);
+const LN_2: (f64, f64) = (6.931_471_803_691_238e-1, 1.908_214_929_270_587_7e-10);
+const ONE_MINUS_EULER: f64 = 0.422_784_335_098_467_13;
 const GAMMA_OVERFLOW: f64 = 171.624_376_956_302_7;
 const GAMMA_UNDERFLOW: f64 = -190.0;
 const TINY_ARGUMENT: f64 = 1e-17;
 const EXACT_FACTORIALS: usize = 23;
+const STIRLING_FROM: f64 = 12.0;
+const STIRLING_ONLY_FIRST_TERM: f64 = 1e17;
+const NEAR_ROOT: f64 = 0.25;
+const RESCALE_ABOVE: f64 = 1e150;
+const RESCALE_BINADES: i32 = 512;
 
-fn lanczos_sum(z: f64) -> f64 {
-    LANCZOS[1..]
-        .iter()
-        .enumerate()
-        .fold(LANCZOS[0], |acc, (i, &c)| acc + c / (z + i as f64 + 1.0))
-}
+const STIRLING: [f64; 8] = [
+    1.0 / 12.0,
+    -1.0 / 360.0,
+    1.0 / 1260.0,
+    -1.0 / 1680.0,
+    1.0 / 1188.0,
+    -691.0 / 360_360.0,
+    1.0 / 156.0,
+    -3617.0 / 122_400.0,
+];
+
+const ZETA_MINUS_ONE: [f64; 27] = [
+    0.644_934_066_848_226_4,
+    0.202_056_903_159_594_3,
+    0.082_323_233_711_138_19,
+    0.036_927_755_143_369_93,
+    0.017_343_061_984_449_14,
+    0.008_349_277_381_922_827,
+    0.004_077_356_197_944_34,
+    0.002_008_392_826_082_214_3,
+    0.000_994_575_127_818_085_3,
+    0.000_494_188_604_119_464_5,
+    0.000_246_086_553_308_048_3,
+    0.000_122_713_347_578_489_15,
+    6.124_813_505_870_483e-5,
+    3.058_823_630_702_049e-5,
+    1.528_225_940_865_187e-5,
+    7.637_197_637_899_763e-6,
+    3.817_293_264_999_84e-6,
+    1.908_212_716_553_939e-6,
+    9.539_620_338_727_962e-7,
+    4.769_329_867_878_064e-7,
+    2.384_505_027_277_33e-7,
+    1.192_199_259_653_110_6e-7,
+    5.960_818_905_125_948e-8,
+    2.980_350_351_465_228e-8,
+    1.490_155_482_836_504_3e-8,
+    7.450_711_789_835_43e-9,
+    3.725_334_024_788_457e-9,
+];
 
 fn is_integer(x: f64) -> bool {
     floor(x) == x
-}
-
-fn sin_pi(x: f64) -> f64 {
-    if x < 0.0 {
-        return -sin_pi(-x);
-    }
-    let reduced = x - 2.0 * floor(x * 0.5);
-    let (r, sign) = match reduced {
-        r if r > 1.0 => (r - 1.0, -1.0),
-        r => (r, 1.0),
-    };
-    let r = if r > 0.5 { 1.0 - r } else { r };
-    sign * sin(PI * r)
 }
 
 fn factorial(n: usize) -> f64 {
     (1..n).fold(1.0, |acc, k| acc * k as f64)
 }
 
-pub fn tgamma(x: f64) -> f64 {
-    if x.is_nan() {
-        return x;
+fn multiply((a, a_low): (f64, f64), (b, b_low): (f64, f64)) -> (f64, f64) {
+    let (product, error) = two_product(a, b);
+    two_sum(product, error + a * b_low + a_low * b)
+}
+
+fn add((a, a_low): (f64, f64), (b, b_low): (f64, f64)) -> (f64, f64) {
+    let (sum, error) = two_sum(a, b);
+    two_sum(sum, error + a_low + b_low)
+}
+
+fn ln_of_pair((high, low): (f64, f64)) -> (f64, f64) {
+    let (ln, ln_low) = log_extended(high);
+    (ln, ln_low + low / high)
+}
+
+fn stirling((y, y_low): (f64, f64)) -> (f64, f64) {
+    let (ln, ln_low) = ln_of_pair((y, y_low));
+    let (product, product_low) = two_product(y - 0.5, ln);
+    let power = add((product, product_low + (y - 0.5) * ln_low + y_low * ln), (-y, -y_low));
+    let inverse = 1.0 / y;
+    let square = inverse * inverse;
+    let series = STIRLING.iter().rev().fold(0.0, |sum, &c| sum * square + c) * inverse;
+    add(add(power, HALF_LN_2PI), (series, 0.0))
+}
+
+fn ln_gamma_extended(x: f64) -> ((f64, f64), i32) {
+    let mut at = (x, 0.0);
+    let mut product = (1.0, 0.0);
+    let mut binades = 0;
+    let mut step = 0.0;
+    while at.0 < STIRLING_FROM {
+        product = multiply(product, at);
+        if product.0.abs() > RESCALE_ABOVE {
+            let down = crate::scalbn(1.0, -RESCALE_BINADES);
+            product = (product.0 * down, product.1 * down);
+            binades += RESCALE_BINADES;
+        }
+        step += 1.0;
+        at = two_sum(x, step);
     }
-    if x == f64::INFINITY {
+    let sign = if product.0 < 0.0 { -1 } else { 1 };
+    let (ln, ln_low) = ln_of_pair((product.0 * f64::from(sign), product.1 * f64::from(sign)));
+    let scale = f64::from(binades);
+    let shifted = add((ln, ln_low), (scale * LN_2.0, scale * LN_2.1));
+    (add(stirling(at), (-shifted.0, -shifted.1)), sign)
+}
+
+fn ln_gamma_above_two(z: f64) -> f64 {
+    let tail = ZETA_MINUS_ONE.iter().enumerate().rev().fold(0.0, |sum, (i, &zeta)| {
+        let k = (i + 2) as f64;
+        let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+        sum * z + sign * zeta / k
+    });
+    z * (ONE_MINUS_EULER + z * tail)
+}
+
+pub fn tgamma(x: f64) -> f64 {
+    if x.is_nan() || x == f64::INFINITY {
         return x;
     }
     if x == 0.0 {
@@ -152,21 +225,14 @@ pub fn tgamma(x: f64) -> f64 {
         return f64::INFINITY;
     }
     if x < GAMMA_UNDERFLOW {
-        return 0.0f64.copysign(sin_pi(x));
+        let is_negative = floor(x) % 2.0 != 0.0;
+        return if is_negative { -0.0 } else { 0.0 };
     }
-    if x < 0.5 {
-        let (front, half_power) = lanczos_parts(1.0 - x);
-        return PI / (sin_pi(x) * front) / half_power;
+    if x.abs() < TINY_ARGUMENT {
+        return 1.0 / x;
     }
-    let (front, half_power) = lanczos_parts(x);
-    front * half_power
-}
-
-fn lanczos_parts(x: f64) -> (f64, f64) {
-    let z = x - 1.0;
-    let t = z + LANCZOS_G + 0.5;
-    let half_power = pow(t, (z + 0.5) * 0.5);
-    (SQRT_2PI * lanczos_sum(z) * (half_power * exp(-t)), half_power)
+    let ((high, low), sign) = ln_gamma_extended(x);
+    f64::from(sign) * exp_extended(high, low)
 }
 
 pub fn lgamma_r(x: f64) -> (f64, i32) {
@@ -179,27 +245,33 @@ pub fn lgamma_r(x: f64) -> (f64, i32) {
     if x <= 0.0 && is_integer(x) {
         return (f64::INFINITY, if x.is_sign_negative() { -1 } else { 1 });
     }
-    if x == 1.0 || x == 2.0 {
-        return (0.0, 1);
-    }
     if x.abs() < TINY_ARGUMENT {
         return (-log(x.abs()), if x < 0.0 { -1 } else { 1 });
     }
-    if x < 0.5 {
-        let s = sin_pi(x);
-        let (rest, _) = lgamma_r(1.0 - x);
-        let sign = if s < 0.0 { -1 } else { 1 };
-        return (log(PI / s.abs()) - rest, sign);
+    if (x - 2.0).abs() < NEAR_ROOT {
+        return (ln_gamma_above_two(x - 2.0), 1);
     }
-    if x > 0.0 && x < GAMMA_OVERFLOW * 0.5 {
-        let g = tgamma(x);
-        if g.is_finite() && g > 0.0 && !(0.75..=2.5).contains(&x) {
-            return (log(g), 1);
+    if (x - 1.0).abs() < NEAR_ROOT {
+        return (ln_gamma_above_two(x - 1.0) - log1p(x - 1.0), 1);
+    }
+    if x >= STIRLING_ONLY_FIRST_TERM {
+        return (x * (log(x) - 1.0), 1);
+    }
+    if x <= -STIRLING_ONLY_FIRST_TERM {
+        return (f64::INFINITY, 1);
+    }
+    let ((high, _), sign) = match x < GAMMA_UNDERFLOW {
+        true => {
+            let ((high, low), _) = ln_gamma_extended(-x);
+            let phase = (x - 2.0 * floor(x * 0.5)) * core::f64::consts::PI;
+            let sine = crate::sin(phase);
+            let sign = if sine < 0.0 { -1 } else { 1 };
+            let reflected = log(core::f64::consts::PI / (sine.abs() * -x));
+            ((reflected - high - low, 0.0), sign)
         }
-    }
-    let z = x - 1.0;
-    let t = z + LANCZOS_G + 0.5;
-    (LN_SQRT_2PI + log(lanczos_sum(z)) + (z + 0.5) * log(t) - t, 1)
+        false => ln_gamma_extended(x),
+    };
+    (high, sign)
 }
 
 pub fn lgamma(x: f64) -> f64 {

@@ -74,6 +74,7 @@ pub struct Object {
     pub symbols: Symbols,
     pub headers: Vec<ProgramHeader>,
     pub thread_template: Option<Template>,
+    pub entry: Option<usize>,
     segments: Vec<Segment>,
 }
 
@@ -127,7 +128,7 @@ fn page_up(at: u64) -> Option<u64> {
     Some(page_down(at.checked_add(PAGE_SIZE as u64 - 1)?))
 }
 
-fn read_headers(file: &File) -> Result<Vec<ProgramHeader>, LoadError> {
+fn read_headers(file: &File) -> Result<(u64, Vec<ProgramHeader>), LoadError> {
     let mut header = [0u8; HEADER_BYTES];
     file.read_exact(header.as_mut_ptr(), HEADER_BYTES, 0)?;
     let header = Header::parse(&header).map_err(LoadError::Format)?;
@@ -137,7 +138,7 @@ fn read_headers(file: &File) -> Result<Vec<ProgramHeader>, LoadError> {
         header.segment_count * SEGMENT_BYTES,
         header.segments_at,
     )?;
-    Ok(table)
+    Ok((header.entry, table))
 }
 
 fn check_segments(segments: &[Segment]) -> Result<(), LoadError> {
@@ -181,7 +182,7 @@ impl Object {
     pub fn load(path: &CStr) -> Result<Self, LoadError> {
         let file = File::open(path)?;
         file.check_executable()?;
-        let headers = read_headers(&file)?;
+        let (entry, headers) = read_headers(&file)?;
         let segments: Vec<Segment> = headers.iter().map(Segment::from).collect();
         check_segments(&segments)?;
         let (low, high) = span(&segments)?;
@@ -230,6 +231,7 @@ impl Object {
             symbols,
             headers,
             thread_template,
+            entry: (entry != 0).then(|| bias.wrapping_add(entry as usize)),
             segments,
         })
     }

@@ -9,9 +9,22 @@ static NAME: AtomicPtr<c_char> = AtomicPtr::new(c"".as_ptr().cast_mut());
 #[unsafe(no_mangle)]
 pub static __progname: AtomicPtr<c_char> = AtomicPtr::new(c"".as_ptr().cast_mut());
 
+#[unsafe(no_mangle)]
+pub static program_invocation_name: AtomicPtr<c_char> = AtomicPtr::new(c"".as_ptr().cast_mut());
+
+#[unsafe(no_mangle)]
+pub static program_invocation_short_name: AtomicPtr<c_char> = AtomicPtr::new(c"".as_ptr().cast_mut());
+
+pub(crate) fn full_name() -> *const c_char {
+    NAME.load(Ordering::Acquire)
+}
+
 fn remember(name: *const c_char) {
     NAME.store(name.cast_mut(), Ordering::Release);
-    __progname.store(getprogname().cast_mut(), Ordering::Release);
+    let short = getprogname().cast_mut();
+    __progname.store(short, Ordering::Release);
+    program_invocation_name.store(name.cast_mut(), Ordering::Release);
+    program_invocation_short_name.store(short, Ordering::Release);
 }
 
 #[unsafe(no_mangle)]

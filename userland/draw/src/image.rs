@@ -34,6 +34,7 @@ pub struct ImageMut<'a> {
     width: u32,
     height: u32,
     stride: usize,
+    first: u32,
     clip: Rect,
 }
 
@@ -97,6 +98,7 @@ impl<'a> ImageMut<'a> {
                 width,
                 height,
                 stride,
+                first: 0,
                 clip: Rect::sized(width, height),
             }),
             false => Err(SizeError::TooSmall),
@@ -104,7 +106,7 @@ impl<'a> ImageMut<'a> {
     }
 
     pub const fn bounds(&self) -> Rect {
-        Rect::sized(self.width, self.height)
+        Rect::new(0, self.first as i32, self.width, self.height)
     }
 
     pub const fn clip(&self) -> Rect {
@@ -119,7 +121,7 @@ impl<'a> ImageMut<'a> {
     pub fn bands(&mut self, count: u32) -> Vec<(i32, ImageMut<'_>)> {
         let clip = self.clip;
         let height = clip.height.div_ceil(count.max(1)).max(1);
-        let from = clip.y as usize * self.stride;
+        let from = (clip.y as usize - self.first as usize) * self.stride;
         let end = (from + clip.height as usize * self.stride).min(self.pixels.len());
         let rows = self.pixels[from.min(end)..end].chunks_mut(height as usize * self.stride);
         rows.zip((clip.y..).step_by(height as usize))
@@ -130,9 +132,33 @@ impl<'a> ImageMut<'a> {
                     width: self.width,
                     height,
                     stride: self.stride,
+                    first: 0,
                     clip: Rect::new(clip.x, 0, clip.width, height),
                 };
                 (top, band)
+            })
+            .collect()
+    }
+
+    pub fn strips(&mut self, rows: u32) -> Vec<ImageMut<'_>> {
+        let clip = self.clip;
+        let rows = rows.max(1);
+        let from = (clip.y as usize - self.first as usize) * self.stride;
+        let end = (from + clip.height as usize * self.stride).min(self.pixels.len());
+        let pieces = self.pixels[from.min(end)..end].chunks_mut(rows as usize * self.stride);
+        let bottom = clip.y as u32 + clip.height;
+        pieces
+            .zip((clip.y as u32..bottom).step_by(rows as usize))
+            .map(|(pixels, first)| {
+                let height = rows.min(bottom - first);
+                ImageMut {
+                    pixels,
+                    width: self.width,
+                    height,
+                    stride: self.stride,
+                    first,
+                    clip: Rect::new(clip.x, first as i32, clip.width, height),
+                }
             })
             .collect()
     }
@@ -152,14 +178,15 @@ impl<'a> ImageMut<'a> {
     }
 
     pub(crate) fn span(&mut self, x: u32, y: u32, len: usize) -> &mut [u32] {
-        let start = y as usize * self.stride + x as usize;
+        let start = (y - self.first) as usize * self.stride + x as usize;
         &mut self.pixels[start..start + len]
     }
 
     pub fn repeat_row(&mut self, from: u32, to: u32, x: usize, width: usize) {
-        let start = |line: u32| line as usize * self.stride + x;
+        let start = |line: u32| (line - self.first) as usize * self.stride + x;
         let (source, target) = (start(from), start(to));
-        if from < self.height && to < self.height && x + width <= self.width as usize {
+        let rows = self.first..self.first + self.height;
+        if rows.contains(&from) && rows.contains(&to) && x + width <= self.width as usize {
             self.pixels.copy_within(source..source + width, target);
         }
     }

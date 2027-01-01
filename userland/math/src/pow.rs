@@ -1,5 +1,5 @@
 use crate::bits::{power_of_two, two_product, two_sum};
-use crate::exp::expm1_reduced;
+use crate::exp::expm1_curve;
 use crate::round::{fabs, scalbn, trunc};
 use crate::table::LOG_TABLE;
 
@@ -21,7 +21,7 @@ fn series(r: f64) -> f64 {
     r * r * r * sum
 }
 
-fn log_extended(x: f64) -> (f64, f64) {
+pub(crate) fn log_extended(x: f64) -> (f64, f64) {
     let mut bits = x.to_bits();
     let mut k = 0i32;
     if bits >> 52 == 0 {
@@ -44,7 +44,7 @@ fn log_extended(x: f64) -> (f64, f64) {
     two_sum(s3, e1 + e2 + e3 + small)
 }
 
-fn exp_extended(hi: f64, lo: f64) -> f64 {
+pub(crate) fn exp_extended(hi: f64, lo: f64) -> f64 {
     if hi > OVERFLOW {
         return f64::INFINITY;
     }
@@ -54,7 +54,9 @@ fn exp_extended(hi: f64, lo: f64) -> f64 {
     let k = crate::round::rint(hi * INV_LN2);
     let reduced_hi = hi - k * LN2_HI;
     let reduced_lo = k * LN2_LO - lo;
-    scalbn(1.0 + expm1_reduced(reduced_hi, reduced_lo), k as i32)
+    let curve = expm1_curve(reduced_hi - reduced_lo);
+    let (sum, error) = two_sum(1.0, reduced_hi);
+    scalbn(sum + (error + (curve - reduced_lo)), k as i32)
 }
 
 fn is_integer(y: f64) -> bool {

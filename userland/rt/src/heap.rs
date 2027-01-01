@@ -202,29 +202,38 @@ pub struct Allocator;
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        allocate(layout).map_or(null_mut(), NonNull::as_ptr)
+        allocate(layout)
+            .or_else(|| RESERVE.take(layout))
+            .map_or(null_mut(), NonNull::as_ptr)
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        allocate_zeroed(layout).map_or(null_mut(), NonNull::as_ptr)
+        allocate_zeroed(layout)
+            .or_else(|| RESERVE.take(layout))
+            .map_or(null_mut(), NonNull::as_ptr)
     }
 
     unsafe fn dealloc(&self, block: *mut u8, _: Layout) {
+        if RESERVE.holds(block) {
+            return RESERVE.give_back();
+        }
         if let Err(misuse) = release(block) {
             stop_on_misuse(block, misuse)
         }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        match resize_in_place(block, size) {
-            Ok(true) => return block,
-            Ok(false) => {}
-            Err(misuse) => stop_on_misuse(block, misuse),
+        if !RESERVE.holds(block) {
+            match resize_in_place(block, size) {
+                Ok(true) => return block,
+                Ok(false) => {}
+                Err(misuse) => stop_on_misuse(block, misuse),
+            }
         }
         let Ok(wanted) = Layout::from_size_align(size, layout.align()) else {
             return null_mut();
         };
-        let Some(fresh) = allocate(wanted) else {
+        let Some(fresh) = allocate(wanted).or_else(|| RESERVE.take(wanted)) else {
             return null_mut();
         };
         unsafe {
@@ -232,6 +241,54 @@ unsafe impl GlobalAlloc for Allocator {
             self.dealloc(block, layout);
         }
         fresh.as_ptr()
+    }
+}
+
+const RESERVE_BYTES: usize = 64 * 1024;
+const LARGEST_RESERVED: usize = PAGE_SIZE;
+
+#[repr(C, align(4096))]
+struct Reserve {
+    bytes: core::cell::UnsafeCell<[u8; RESERVE_BYTES]>,
+    used: AtomicUsize,
+    live: AtomicUsize,
+}
+
+unsafe impl Sync for Reserve {}
+
+static RESERVE: Reserve = Reserve {
+    bytes: core::cell::UnsafeCell::new([0; RESERVE_BYTES]),
+    used: AtomicUsize::new(0),
+    live: AtomicUsize::new(0),
+};
+
+impl Reserve {
+    fn take(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.size() > LARGEST_RESERVED || layout.align() > LARGEST_RESERVED {
+            return None;
+        }
+        let mut start = 0;
+        self.used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                start = used.next_multiple_of(layout.align());
+                Some(start + layout.size()).filter(|&end| end <= RESERVE_BYTES)
+            })
+            .ok()?;
+        self.live.fetch_add(1, Ordering::AcqRel);
+        let block = unsafe { self.bytes.get().cast::<u8>().add(start) };
+        unsafe { block.write_bytes(0, layout.size()) };
+        NonNull::new(block)
+    }
+
+    fn holds(&self, block: *const u8) -> bool {
+        (block as usize).wrapping_sub(self.bytes.get() as usize) < RESERVE_BYTES
+    }
+
+    fn give_back(&self) {
+        let used = self.used.load(Ordering::Acquire);
+        if self.live.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _ = self.used.compare_exchange(used, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
     }
 }
 

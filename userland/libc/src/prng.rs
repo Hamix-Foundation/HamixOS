@@ -1,5 +1,6 @@
-use core::ffi::{c_char, c_long, c_uint, c_ushort};
+use core::ffi::{c_char, c_int, c_long, c_uint, c_ushort};
 
+use crate::errno::{self, EINVAL, Errno};
 use crate::spin::Spin;
 
 const MODULUS: i64 = 2_147_483_647;
@@ -200,6 +201,93 @@ pub unsafe extern "C" fn setstate(buffer: *mut c_char) -> *mut c_char {
     }
 }
 
+#[repr(C)]
+pub struct RandomData {
+    words: *mut u32,
+}
+
+unsafe fn generator_of(data: *mut RandomData) -> Result<Generator, Errno> {
+    let data = unsafe { data.as_ref() }.ok_or(Errno(EINVAL))?;
+    let generator = Generator { words: data.words };
+    match !data.words.is_null() && generator.valid() {
+        true => Ok(generator),
+        false => Err(Errno(EINVAL)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn initstate_r(seed: c_uint, buffer: *mut c_char, size: usize, data: *mut RandomData) -> c_int {
+    let shape = shape_for(size).filter(|_| !buffer.is_null() && !data.is_null());
+    errno::status(shape.ok_or(Errno(EINVAL)).map(|shape| {
+        let words = buffer.cast();
+        Generator { words }.seed(shape, seed);
+        unsafe { data.write(RandomData { words }) };
+        0
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn setstate_r(buffer: *mut c_char, data: *mut RandomData) -> c_int {
+    let mut chosen = RandomData { words: buffer.cast() };
+    errno::status(match data.is_null() {
+        true => Err(Errno(EINVAL)),
+        false => unsafe { generator_of(&raw mut chosen) }.map(|_| {
+            unsafe { data.write(chosen) };
+            0
+        }),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn srandom_r(seed: c_uint, data: *mut RandomData) -> c_int {
+    errno::status(unsafe { generator_of(data) }.map(|generator| {
+        generator.seed(generator.shape(), seed);
+        0
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn random_r(data: *mut RandomData, out: *mut i32) -> c_int {
+    errno::status(match out.is_null() {
+        true => Err(Errno(EINVAL)),
+        false => unsafe { generator_of(data) }.map(|generator| {
+            unsafe { out.write(generator.next() as i32) };
+            0
+        }),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn srand48_r(seed: c_long, state: *mut [c_ushort; 3]) -> c_int {
+    unsafe { state.write([RAND48_LOW, seed as c_ushort, (seed >> 16) as c_ushort]) };
+    0
+}
+
+unsafe fn step_of(state: *mut [c_ushort; 3]) -> u64 {
+    let next = to_u48(unsafe { &*state }).wrapping_mul(RAND48_A).wrapping_add(RAND48_C) & MASK48;
+    unsafe { state.write(from_u48(next)) };
+    next
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn drand48_r(state: *mut [c_ushort; 3], out: *mut f64) -> c_int {
+    unsafe { out.write(to_double(step_of(state))) };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrand48_r(state: *mut [c_ushort; 3], out: *mut c_long) -> c_int {
+    unsafe { out.write((step_of(state) >> 17) as c_long) };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrand48_r(state: *mut [c_ushort; 3], out: *mut c_long) -> c_int {
+    unsafe { out.write(c_long::from((step_of(state) >> 16) as i32)) };
+    0
+}
+
+const RAND48_LOW: c_ushort = 0x330e;
 const RAND48_A: u64 = 0x5_deec_e66d;
 const RAND48_C: u64 = 0xb;
 const MASK48: u64 = (1 << 48) - 1;
@@ -211,7 +299,7 @@ struct Rand48 {
 }
 
 static RAND48: Spin<Rand48> = Spin::new(Rand48 {
-    x: [0x330e, 0xabcd, 0x1234],
+    x: [RAND48_LOW, 0xabcd, 0x1234],
     a: RAND48_A,
     c: RAND48_C,
 });

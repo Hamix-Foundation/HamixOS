@@ -6,6 +6,7 @@ pub mod access;
 #[cfg(target_os = "hamixos")]
 pub mod app;
 mod arc;
+pub mod colors;
 mod controls;
 pub mod css;
 pub mod cursor;

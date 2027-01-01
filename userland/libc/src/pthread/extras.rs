@@ -7,7 +7,7 @@ use hxrt::sys::abi::CPtr;
 use super::{PthreadT, current, is_main, pthread_join, record};
 use crate::errno::{EBUSY, EDEADLK, EINVAL, ESRCH, ETIMEDOUT, Errno};
 use crate::futex;
-use crate::time::{CLOCK_REALTIME, Timespec};
+use crate::time::{CLOCK_REALTIME, ClockId, Timespec};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_yield() {
@@ -59,7 +59,11 @@ pub unsafe extern "C" fn pthread_timedjoin_np(
     value: *mut *mut c_void,
     until: *const Timespec,
 ) -> c_int {
-    let deadline = match futex::deadline_at(CLOCK_REALTIME, until) {
+    unsafe { join_until(thread, value, CLOCK_REALTIME, until) }
+}
+
+pub unsafe fn join_until(thread: PthreadT, value: *mut *mut c_void, clock: ClockId, until: *const Timespec) -> c_int {
+    let deadline = match futex::deadline_at(clock, until) {
         Ok(Some(deadline)) => deadline,
         _ => return EINVAL,
     };

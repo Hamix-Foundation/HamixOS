@@ -154,6 +154,27 @@ spinbox { gap: 4px; }
 spinbox button.spin { min-width: 30px; padding: 0; }
 spinbox label.spin-value { min-width: 40px; text-align: center; }
 spinbox:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+colorpicker { gap: 12px; }
+colorfield {
+  min-height: 170px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-field);
+}
+huestrip { min-height: 18px; border: 1px solid var(--edge); border-radius: var(--radius-field); }
+colorfield:focus-visible, huestrip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+box.color-row { gap: 8px; }
+sample { min-height: 30px; border: 1px solid var(--edge); border-radius: var(--radius-field); }
+box.swatches { gap: 8px; }
+button.swatch {
+  min-width: 36px;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid var(--edge);
+  background: transparent;
+  box-shadow: none;
+}
+button.swatch:hover { border-color: var(--accent); outline: 2px solid var(--focus); }
+button.swatch.wide { min-width: 56px; }
 table-header { padding: 2px 8px; gap: 8px; color: var(--muted); }
 table item { gap: 8px; }
 item.dragging, button.dragging { background: var(--row-hover); }
@@ -251,6 +272,8 @@ textview {
   background: var(--view);
   font: 14px "Noto Sans Mono", monospace;
 }
+terminal.preview { height: 116px; border: 1px solid var(--edge); border-radius: var(--radius-large); }
+window.terminal-settings box.content { padding: 16px; gap: 10px; }
 window.terminal box.content { padding: 0; gap: 0; }
 terminal {
   padding: 6px 8px;

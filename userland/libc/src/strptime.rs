@@ -1,4 +1,4 @@
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{CStr, c_char, c_int, c_long};
 use core::ptr;
 
 use crate::time::Tm;
@@ -53,7 +53,7 @@ impl Scanner<'_> {
         }
         let start = self.at;
         let mut value: i64 = 0;
-        while self.at - start < digits {
+        while self.at - start < digits && (self.at == start || value * 10 <= high) {
             let Some(d) = self.text.get(self.at).filter(|b| b.is_ascii_digit()) else {
                 break;
             };
@@ -96,6 +96,9 @@ struct Fields {
     century: Option<c_int>,
     short_year: Option<c_int>,
     afternoon: Option<bool>,
+    has_month: bool,
+    has_day: bool,
+    has_day_of_year: bool,
 }
 
 fn parse(s: &mut Scanner, format: &[u8], tm: &mut Tm, fields: &mut Fields) -> Option<()> {
@@ -119,16 +122,28 @@ fn parse(s: &mut Scanner, format: &[u8], tm: &mut Tm, fields: &mut Fields) -> Op
         match conversion {
             b'%' => s.literal(b'%')?,
             b'a' | b'A' => tm.tm_wday = s.name(&DAYS)?,
-            b'b' | b'B' | b'h' => tm.tm_mon = s.name(&MONTHS)?,
+            b'b' | b'B' | b'h' => {
+                tm.tm_mon = s.name(&MONTHS)?;
+                fields.has_month = true;
+            }
             b'c' => parse(s, b"%a %b %e %H:%M:%S %Y", tm, fields)?,
             b'C' => fields.century = Some(s.number(2, 0, 99)?),
-            b'd' | b'e' => tm.tm_mday = s.number(2, 1, 31)?,
+            b'd' | b'e' => {
+                tm.tm_mday = s.number(2, 1, 31)?;
+                fields.has_day = true;
+            }
             b'D' => parse(s, b"%m/%d/%y", tm, fields)?,
             b'F' => parse(s, b"%Y-%m-%d", tm, fields)?,
             b'H' | b'k' => tm.tm_hour = s.number(2, 0, 23)?,
             b'I' | b'l' => tm.tm_hour = s.number(2, 1, 12)? % 12,
-            b'j' => tm.tm_yday = s.number(3, 1, 366)? - 1,
-            b'm' => tm.tm_mon = s.number(2, 1, 12)? - 1,
+            b'j' => {
+                tm.tm_yday = s.number(3, 1, 366)? - 1;
+                fields.has_day_of_year = true;
+            }
+            b'm' => {
+                tm.tm_mon = s.number(2, 1, 12)? - 1;
+                fields.has_month = true;
+            }
             b'M' => tm.tm_min = s.number(2, 0, 59)?,
             b'n' | b't' => s.skip_space(),
             b'p' => {
@@ -141,6 +156,7 @@ fn parse(s: &mut Scanner, format: &[u8], tm: &mut Tm, fields: &mut Fields) -> Op
             }
             b'r' => parse(s, b"%I:%M:%S %p", tm, fields)?,
             b'R' => parse(s, b"%H:%M", tm, fields)?,
+            b's' => seconds_since_epoch(s, tm)?,
             b'S' => tm.tm_sec = s.number(2, 0, 60)?,
             b'T' => parse(s, b"%H:%M:%S", tm, fields)?,
             b'u' => tm.tm_wday = s.number(1, 1, 7)? % 7,
@@ -160,8 +176,11 @@ fn parse(s: &mut Scanner, format: &[u8], tm: &mut Tm, fields: &mut Fields) -> Op
                 };
                 s.at += 1;
                 let hours = s.number(2, 0, 23)?;
-                s.literal(b':');
-                let minutes = s.number(2, 0, 59)?;
+                let separated = s.literal(b':').is_some();
+                let minutes = match separated || s.text.get(s.at).is_some_and(u8::is_ascii_digit) {
+                    true => s.number(2, 0, 59)?,
+                    false => 0,
+                };
                 tm.tm_gmtoff = sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60);
             }
             b'Z' => {
@@ -176,6 +195,39 @@ fn parse(s: &mut Scanner, format: &[u8], tm: &mut Tm, fields: &mut Fields) -> Op
     Some(())
 }
 
+fn seconds_since_epoch(s: &mut Scanner, tm: &mut Tm) -> Option<()> {
+    s.skip_space();
+    let negative = s.literal(b'-').is_some();
+    let start = s.at;
+    let mut seconds: i64 = 0;
+    while let Some(d) = s.text.get(s.at).filter(|b| b.is_ascii_digit()) {
+        seconds = seconds.checked_mul(10)?.checked_add(i64::from(d - b'0'))?;
+        s.at += 1;
+    }
+    if s.at == start {
+        return None;
+    }
+    let seconds = if negative { -seconds } else { seconds };
+    let filled = unsafe { crate::time::localtime_r(&raw const seconds, tm) };
+    (!filled.is_null()).then_some(())
+}
+
+const MONTH_DAYS: [c_int; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const FEBRUARY: usize = 1;
+
+fn month_and_day(year: c_long, day_of_year: c_int) -> (c_int, c_int) {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let mut left = day_of_year;
+    for (month, &days) in MONTH_DAYS.iter().enumerate() {
+        let days = days + c_int::from(leap && month == FEBRUARY);
+        if left < days {
+            return (month as c_int, left + 1);
+        }
+        left -= days;
+    }
+    (0, left + 1)
+}
+
 fn finish(tm: &mut Tm, fields: &Fields) {
     match (fields.century, fields.short_year) {
         (Some(c), Some(y)) => tm.tm_year = c * 100 + y - TM_YEAR_BASE,
@@ -183,6 +235,15 @@ fn finish(tm: &mut Tm, fields: &Fields) {
         (None, Some(y)) if y < 69 => tm.tm_year = y + 100,
         (None, Some(y)) => tm.tm_year = y,
         (None, None) => {}
+    }
+    if fields.has_day_of_year {
+        let (month, day) = month_and_day(c_long::from(tm.tm_year) + c_long::from(TM_YEAR_BASE), tm.tm_yday);
+        if !fields.has_month {
+            tm.tm_mon = month;
+        }
+        if !fields.has_day {
+            tm.tm_mday = day;
+        }
     }
     if fields.afternoon == Some(true) && tm.tm_hour < 12 {
         tm.tm_hour += 12;
@@ -201,6 +262,9 @@ pub unsafe extern "C" fn strptime(text: *const c_char, format: *const c_char, tm
         century: None,
         short_year: None,
         afternoon: None,
+        has_month: false,
+        has_day: false,
+        has_day_of_year: false,
     };
     let tm = unsafe { &mut *tm };
     match parse(&mut scanner, format, tm, &mut fields) {

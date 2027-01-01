@@ -30,6 +30,14 @@ impl Face {
         })
     }
 
+    pub fn is_fixed(bytes: &[u8]) -> bool {
+        let Ok(outlines) = TrueType::parse(bytes) else {
+            return false;
+        };
+        let advance = |c| outlines.glyph_index(c).map(|glyph| outlines.advance(glyph));
+        advance('i').is_some_and(|narrow| narrow > 0 && Some(narrow) == advance('W'))
+    }
+
     fn scale(&self, size: u32) -> f32 {
         size as f32 / f32::from(self.outlines.units_per_em())
     }
@@ -114,6 +122,10 @@ impl Fonts {
         Self::new(None, None, None)
     }
 
+    pub fn set_mono(&mut self, face: Option<Face>) {
+        self.mono = face;
+    }
+
     fn terminus(&self, size: u32) -> Font<'static> {
         let fits = self.bitmap.iter().find(|f| f.height() as u32 >= size);
         Font(*fits.or(self.bitmap.last()).unwrap_or(&self.bitmap[0]))
@@ -165,6 +177,13 @@ impl<'a> Text<'a> {
                 (face.width(*size, s) + 0.99) as u32 + u32::from(*fake_bold && !s.is_empty())
             }
             Renderer::Bitmap { font, bold } => text_width(font, s) + u32::from(*bold && !s.is_empty()),
+        }
+    }
+
+    pub fn column_width(&self) -> u32 {
+        match &self.renderer {
+            Renderer::Vector { face, size, .. } => (face.width(*size, "M") + 0.5) as u32,
+            Renderer::Bitmap { font, .. } => text_width(font, "M"),
         }
     }
 

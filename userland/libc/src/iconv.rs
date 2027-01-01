@@ -65,8 +65,8 @@ fn charset(name: &[u8]) -> Option<Charset> {
         b"UTF-16BE" => Charset::Utf16(Order::Big),
         b"UTF-16LE" => Charset::Utf16(Order::Little),
         b"UTF-32" | b"UTF32" => Charset::Utf32(Order::Marked),
-        b"UTF-32BE" => Charset::Utf32(Order::Big),
-        b"UTF-32LE" => Charset::Utf32(Order::Little),
+        b"UTF-32BE" | b"UCS-4BE" | b"UCS-4" => Charset::Utf32(Order::Big),
+        b"UTF-32LE" | b"UCS-4LE" => Charset::Utf32(Order::Little),
         b"WCHAR_T" => Charset::Utf32(native),
         _ => return None,
     })
@@ -265,6 +265,9 @@ impl Converter {
 }
 
 unsafe fn converter<'a>(cd: *mut Converter) -> Result<&'a mut Converter, Errno> {
+    if cd as usize == FAILED {
+        return Err(Errno(EBADF));
+    }
     match unsafe { cd.as_mut() } {
         Some(c) if c.magic == MAGIC => Ok(c),
         _ => Err(Errno(EBADF)),

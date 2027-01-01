@@ -11,6 +11,7 @@ use hxnic::{Signal, Station};
 use support::{Chip, FakeBoard, Host, Noise};
 
 const CAUSES: usize = 0x008;
+const CAUSE_MASK: usize = 0x00c;
 const RESET: usize = 0x020;
 const CONTROL: usize = 0x024;
 const PERIPHERY_WRITE_ADDRESS: usize = 0x444;
@@ -311,7 +312,9 @@ impl Chip for Model {
                 let source = u64::from(host.get(LOAD_DESCRIPTOR, 4)) | u64::from(shape & 0xf) << 32;
                 let data = host.dma_read(source, (shape >> 4) as usize);
                 self.loads.borrow_mut().push((host.get(LOAD_TARGET, 4), data));
-                host.set(CAUSES, 4, host.get(CAUSES, 4) | TRANSFERRED);
+                let shown = TRANSFERRED & host.get(CAUSE_MASK, 4);
+                assert_ne!(shown, 0, "the card hides the causes that are masked");
+                host.set(CAUSES, 4, host.get(CAUSES, 4) | shown);
             }
             LOADED_SECTIONS if value == 0xffff_ffff => {
                 self.images_started.set(self.images_started.get() + 1);

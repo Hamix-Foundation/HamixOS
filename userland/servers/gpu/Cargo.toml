@@ -23,6 +23,7 @@ bench = false
 
 [dependencies]
 hxdriver = { path = "../../drivers/lib" }
+hxpci-names = { path = "../../drivers/names" }
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }
 

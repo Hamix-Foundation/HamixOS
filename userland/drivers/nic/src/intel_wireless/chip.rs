@@ -71,6 +71,7 @@ const CAUSE_RECEIVED: u32 = 1 << 31;
 const CAUSE_HARDWARE: u32 = 1 << 29;
 const CAUSE_TRANSFERRED: u32 = 1 << 27;
 const CAUSE_SOFTWARE: u32 = 1 << 25;
+const CAUSES_WHILE_STARTING: u32 = CAUSE_TRANSFERRED | CAUSE_HARDWARE | CAUSE_SOFTWARE;
 const TRANSFER_RECEIVED: u32 = 1 << 30 | 1 << 17 | 1 << 16;
 const TRANSFER_SENT: u32 = 1 << 1 | 1 << 0;
 const LOST: u32 = 0xffff_ffff;
@@ -322,6 +323,8 @@ impl<B: Board> Chip<B> {
         self.board
             .write32(DRIVER_FLAGS_CLEAR, FLAG_RADIO_KILLED | FLAG_COMMANDS_BLOCKED);
         self.board.write32(CAUSES, LOST);
+        self.board.write32(TRANSFER_CAUSES, LOST);
+        self.board.write32(CAUSE_MASK, CAUSES_WHILE_STARTING);
         self.awake(|chip| chip.put_periphery(RELEASE_PROCESSOR, RELEASE_PROCESSOR_BIT))
     }
 
@@ -347,7 +350,9 @@ impl<B: Board> Chip<B> {
             chip.board
                 .write32(configuration, CHANNEL_ENABLE | CHANNEL_NOTIFY_AT_END);
         })?;
-        let is_loaded = self.waits(CAUSES, CAUSE_TRANSFERRED, CAUSE_TRANSFERRED, 100_000);
+        let is_loaded = self.board.settles(100_000, POLL, |board| {
+            board.read32(CAUSES) & CAUSE_TRANSFERRED != 0 || board.read32(TRANSFER_CAUSES) & TRANSFER_SENT != 0
+        });
         self.board.write32(TRANSFER_CAUSES, TRANSFER_SENT);
         self.board.write32(CAUSES, CAUSE_TRANSFERRED);
         if is_large {
@@ -408,8 +413,12 @@ impl<B: Board> Chip<B> {
         self.board.write32(RECEIVE_WRITE, last as u32 & !7);
     }
 
+    pub fn causes(&self) -> u32 {
+        self.board.read32(CAUSES)
+    }
+
     pub fn has_failed(&self) -> bool {
-        let causes = self.board.read32(CAUSES);
+        let causes = self.causes();
         causes == LOST || causes & (CAUSE_HARDWARE | CAUSE_SOFTWARE) != 0
     }
 

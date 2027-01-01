@@ -4,6 +4,7 @@
 #include <sys/cdefs.h>
 #include <stdint.h>
 #include <sys/time.h>
+#include <sys/types.h>
 
 __BEGIN_DECLS
 
@@ -71,8 +72,9 @@ struct __wrusage {
 #define PRIO_PGRP 1
 #define PRIO_USER 2
 
-int getpriority(int which, int who);
-int setpriority(int which, int who, int niceness);
+int getpriority(int which, id_t who);
+int setpriority(int which, id_t who, int niceness);
+int prlimit(pid_t pid, int resource, const struct rlimit *new_limit, struct rlimit *old_limit);
 int getrlimit(int resource, struct rlimit *out);
 int setrlimit(int resource, const struct rlimit *limit);
 int getrusage(int who, struct rusage *out);

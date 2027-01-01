@@ -1,3 +1,7 @@
+mod cells;
+mod selection;
+pub mod shapes;
+
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -5,6 +9,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use hxkeymap::Key;
+
+pub use cells::columns_of;
+use cells::{Line, drawn};
+pub use selection::Grain;
+use selection::Selection;
 
 pub const SCROLLBACK_LINES: usize = 2000;
 const TAB_WIDTH: usize = 8;
@@ -31,6 +40,7 @@ pub struct Attributes {
     pub italic: bool,
     pub underline: bool,
     pub inverse: bool,
+    pub struck: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +60,20 @@ impl Cell {
             italic: false,
             underline: false,
             inverse: false,
+            struck: false,
         },
     };
+    pub const REST: char = '\0';
+
+    const fn blank(attributes: Attributes) -> Self {
+        Self {
+            ch: ' ',
+            attributes: Attributes {
+                background: attributes.background,
+                ..Self::BLANK.attributes
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,7 +153,7 @@ enum State {
     Csi,
     Osc,
     OscEscape,
-    Charset,
+    Charset(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -139,8 +161,6 @@ struct Utf8 {
     value: u32,
     remaining: u8,
 }
-
-type Line = Vec<Cell>;
 
 pub struct Terminal {
     rows: usize,
@@ -169,20 +189,10 @@ pub struct Terminal {
     title: Option<String>,
     replies: Vec<u8>,
     view: usize,
-}
-
-const fn blank_cell(attributes: Attributes) -> Cell {
-    Cell {
-        ch: ' ',
-        attributes: Attributes {
-            background: attributes.background,
-            ..Cell::BLANK.attributes
-        },
-    }
-}
-
-fn blank_line(columns: usize, attributes: Attributes) -> Line {
-    vec![blank_cell(attributes); columns]
+    dropped: u64,
+    selection: Option<Selection>,
+    drawing: [bool; 2],
+    shifted: bool,
 }
 
 impl Terminal {
@@ -191,7 +201,7 @@ impl Terminal {
         Self {
             rows,
             columns,
-            grid: (0..rows).map(|_| blank_line(columns, Attributes::default())).collect(),
+            grid: (0..rows).map(|_| Line::blank(columns, Attributes::default())).collect(),
             primary: None,
             scrollback: VecDeque::new(),
             cursor: Position::default(),
@@ -215,6 +225,10 @@ impl Terminal {
             title: None,
             replies: Vec::new(),
             view: 0,
+            dropped: 0,
+            selection: None,
+            drawing: [false; 2],
+            shifted: false,
         }
     }
 
@@ -262,8 +276,8 @@ impl Terminal {
         let history = self.scrollback.len();
         let index = history - self.view + row;
         match index.checked_sub(history) {
-            Some(i) => self.grid.get(i).map_or(&[], Vec::as_slice),
-            None => self.scrollback.get(index).map_or(&[], Vec::as_slice),
+            Some(i) => self.grid.get(i).map_or(&[], |line| line),
+            None => self.scrollback.get(index).map_or(&[], |line| line),
         }
     }
 
@@ -279,9 +293,6 @@ impl Terminal {
         for &b in bytes {
             self.byte(b);
         }
-        if !bytes.is_empty() {
-            self.view = 0;
-        }
     }
 
     pub fn resize(&mut self, rows: usize, columns: usize) {
@@ -289,15 +300,16 @@ impl Terminal {
         if (rows, columns) == (self.rows, self.columns) {
             return;
         }
+        self.selection = None;
         let fit = |screen: &mut Vec<Line>| {
             for line in screen.iter_mut() {
-                line.resize(columns, Cell::BLANK);
+                line.widen(columns);
             }
         };
         fit(&mut self.grid);
         if let Some(primary) = &mut self.primary {
             fit(primary);
-            primary.resize_with(rows, || blank_line(columns, Attributes::default()));
+            primary.resize_with(rows, || Line::blank(columns, Attributes::default()));
         }
         let from_top = self.grid.len().saturating_sub(rows).min(self.cursor.row);
         let dropped: Vec<Line> = self.grid.drain(..from_top).collect();
@@ -305,7 +317,7 @@ impl Terminal {
         self.cursor.row -= from_top;
         self.grid.truncate(rows);
         self.grid
-            .resize_with(rows, || blank_line(columns, Attributes::default()));
+            .resize_with(rows, || Line::blank(columns, Attributes::default()));
         self.rows = rows;
         self.columns = columns;
         self.top = 0;
@@ -324,8 +336,12 @@ impl Terminal {
         }
         if self.scrollback.len() == SCROLLBACK_LINES {
             self.scrollback.pop_front();
+            self.dropped += 1;
         }
         self.scrollback.push_back(line);
+        if self.view > 0 {
+            self.view = (self.view + 1).min(self.scrollback.len());
+        }
     }
 
     fn byte(&mut self, b: u8) {
@@ -342,7 +358,12 @@ impl Terminal {
                     self.escape(b);
                 }
             }
-            State::Charset => self.state = State::Ground,
+            State::Charset(set) => {
+                if let Some(drawing) = self.drawing.get_mut(set) {
+                    *drawing = b == b'0';
+                }
+                self.state = State::Ground;
+            }
         }
     }
 
@@ -390,25 +411,53 @@ impl Terminal {
             }
             0x0a..=0x0c => self.line_feed(),
             0x0d => self.carriage_return(),
+            0x0e => self.shifted = true,
+            0x0f => self.shifted = false,
             _ => {}
         }
     }
 
     fn print(&mut self, c: char) {
-        if self.wrap_pending && self.autowrap {
+        let c = match self.drawing[usize::from(self.shifted)] {
+            true => drawn(c),
+            false => c,
+        };
+        let width = columns_of(c).min(self.columns);
+        if width == 0 {
+            return;
+        }
+        let overflows = self.cursor.column + width > self.columns;
+        if (self.wrap_pending || overflows) && self.autowrap {
+            self.grid[self.cursor.row].wraps = true;
             self.carriage_return();
             self.line_feed();
         }
         self.wrap_pending = false;
-        let Position { row, column } = self.cursor;
-        self.grid[row][column] = Cell {
-            ch: c,
-            attributes: self.attributes,
-        };
-        if column + 1 < self.columns {
-            self.cursor.column += 1;
-        } else if self.autowrap {
-            self.wrap_pending = true;
+        let row = self.cursor.row;
+        let column = self.cursor.column.min(self.columns - width);
+        self.disturb(row..row + 1);
+        let attributes = self.attributes;
+        self.part_wide(row, column);
+        self.part_wide(row, column + width);
+        let line = &mut self.grid[row];
+        line[column..column + width].fill(Cell {
+            ch: Cell::REST,
+            attributes,
+        });
+        line[column].ch = c;
+        if column + width < self.columns {
+            self.cursor.column = column + width;
+        } else {
+            self.cursor.column = self.columns - 1;
+            self.wrap_pending = self.autowrap;
+        }
+    }
+
+    fn part_wide(&mut self, row: usize, column: usize) {
+        let line = &mut self.grid[row];
+        if column > 0 && line.get(column).is_some_and(|cell| cell.ch == Cell::REST) {
+            line[column - 1].ch = ' ';
+            line[column].ch = ' ';
         }
     }
 
@@ -436,10 +485,13 @@ impl Terminal {
     }
 
     fn blank(&self) -> Line {
-        blank_line(self.columns, self.attributes)
+        Line::blank(self.columns, self.attributes)
     }
 
     fn scroll_up(&mut self, count: usize) {
+        if self.top > 0 || self.primary.is_some() {
+            self.disturb(self.top..self.bottom + 1);
+        }
         for _ in 0..count.min(self.bottom - self.top + 1) {
             let line = self.grid.remove(self.top);
             if self.top == 0 {
@@ -450,6 +502,7 @@ impl Terminal {
     }
 
     fn scroll_down(&mut self, count: usize) {
+        self.disturb(self.top..self.bottom + 1);
         for _ in 0..count.min(self.bottom - self.top + 1) {
             self.grid.remove(self.bottom);
             self.grid.insert(self.top, self.blank());
@@ -469,7 +522,7 @@ impl Terminal {
                 self.osc.clear();
                 self.state = State::Osc;
             }
-            b'(' | b')' | b'*' | b'+' => self.state = State::Charset,
+            b'(' | b')' | b'*' | b'+' => self.state = State::Charset(usize::from(b - b'(')),
             b'7' => self.save_cursor(),
             b'8' => self.restore_cursor(),
             b'D' => self.line_feed(),
@@ -485,9 +538,10 @@ impl Terminal {
 
     fn reset(&mut self) {
         let fresh = Self::new(self.rows, self.columns);
-        let scrollback = core::mem::take(&mut self.scrollback);
+        let (scrollback, dropped) = (core::mem::take(&mut self.scrollback), self.dropped);
         *self = fresh;
         self.scrollback = scrollback;
+        self.dropped = dropped;
     }
 
     fn csi(&mut self, b: u8) {
@@ -577,8 +631,12 @@ impl Terminal {
     }
 
     fn clear(&mut self, row: usize, from: usize, to: usize) {
-        let blank = blank_cell(self.attributes);
+        let blank = Cell::blank(self.attributes);
+        self.disturb(row..row + 1);
         let line = &mut self.grid[row];
+        if to >= self.columns {
+            line.cut(self.columns);
+        }
         let end = to.min(line.len());
         if from < end {
             line[from..end].fill(blank);
@@ -598,7 +656,9 @@ impl Terminal {
             }
             2 => (0..self.rows).for_each(|r| self.clear(r, 0, self.columns)),
             3 => {
+                self.dropped += self.scrollback.len() as u64;
                 self.scrollback.clear();
+                self.selection = None;
                 self.view = 0;
             }
             _ => {}
@@ -617,6 +677,7 @@ impl Terminal {
 
     fn insert_lines(&mut self, count: usize) {
         let row = self.cursor.row;
+        self.disturb(row..self.bottom + 1);
         if !(self.top..=self.bottom).contains(&row) {
             return;
         }
@@ -629,6 +690,7 @@ impl Terminal {
 
     fn delete_lines(&mut self, count: usize) {
         let row = self.cursor.row;
+        self.disturb(row..self.bottom + 1);
         if !(self.top..=self.bottom).contains(&row) {
             return;
         }
@@ -641,7 +703,9 @@ impl Terminal {
 
     fn insert_chars(&mut self, count: usize) {
         let Position { row, column } = self.cursor;
-        let blank = blank_cell(self.attributes);
+        self.disturb(row..row + 1);
+        self.grid[row].cut(self.columns);
+        let blank = Cell::blank(self.attributes);
         let tail = &mut self.grid[row][column..];
         let n = count.min(tail.len());
         tail.rotate_right(n);
@@ -651,7 +715,9 @@ impl Terminal {
 
     fn delete_chars(&mut self, count: usize) {
         let Position { row, column } = self.cursor;
-        let blank = blank_cell(self.attributes);
+        self.disturb(row..row + 1);
+        self.grid[row].cut(self.columns);
+        let blank = Cell::blank(self.attributes);
         let tail = &mut self.grid[row][column..];
         let n = count.min(tail.len());
         tail.rotate_left(n);
@@ -707,16 +773,18 @@ impl Terminal {
     fn enter_alternate(&mut self) {
         if self.primary.is_none() {
             let fresh = (0..self.rows)
-                .map(|_| blank_line(self.columns, Attributes::default()))
+                .map(|_| Line::blank(self.columns, Attributes::default()))
                 .collect();
             self.primary = Some(core::mem::replace(&mut self.grid, fresh));
             self.view = 0;
+            self.selection = None;
         }
     }
 
     fn leave_alternate(&mut self) {
         if let Some(primary) = self.primary.take() {
             self.grid = primary;
+            self.selection = None;
         }
     }
 
@@ -810,6 +878,7 @@ impl Terminal {
                 3 => a.italic = true,
                 4 => a.underline = true,
                 7 => a.inverse = true,
+                9 => a.struck = true,
                 22 => {
                     a.bold = false;
                     a.dim = false;
@@ -817,6 +886,7 @@ impl Terminal {
                 23 => a.italic = false,
                 24 => a.underline = false,
                 27 => a.inverse = false,
+                29 => a.struck = false,
                 30..=37 => a.foreground = Shade::Indexed((p - 30) as u8),
                 39 => a.foreground = Shade::Default,
                 40..=47 => a.background = Shade::Indexed((p - 40) as u8),

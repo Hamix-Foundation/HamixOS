@@ -9,9 +9,11 @@ use crate::effects::{WHOLE, between, blend_rects, progress};
 use crate::tiles::{Surfaces, Tile};
 
 const ZOOM_NS: u64 = 260_000_000;
+const LEAST_ZOOM_NS: u64 = 80_000_000;
 const STEP_NS: u64 = 4_000_000;
 const MOST_STEPS: u64 = 60;
 const STEP_SHARE: i32 = 18;
+const PULL_STEP_SHARE: i32 = 5;
 const GAP_SHARE: u32 = 20;
 const BORDER: u32 = 3;
 const PULL_SHARE: i32 = 3;
@@ -26,9 +28,37 @@ const LOOK_NS: u64 = 500_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    Opening(u64),
+    Opening(Zoom),
     Open,
-    Closing(u64),
+    Pulled { shown: i32, aim: i32 },
+    Closing(Zoom),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Zoom {
+    from: i32,
+    to: i32,
+    started: u64,
+}
+
+impl Zoom {
+    const fn span(&self) -> u64 {
+        let far = (self.to - self.from).unsigned_abs() as u64;
+        let span = ZOOM_NS * far / WHOLE as u64;
+        if span > LEAST_ZOOM_NS { span } else { LEAST_ZOOM_NS }
+    }
+
+    fn passed(&self, now: u64) -> i32 {
+        progress(self.started, self.span(), now)
+    }
+
+    fn openness(&self, now: u64) -> i32 {
+        between(self.from, self.to, self.passed(now))
+    }
+
+    const fn is_over(&self, now: u64) -> bool {
+        now.saturating_sub(self.started) >= self.span()
+    }
 }
 
 struct Press {
@@ -90,10 +120,10 @@ pub struct Overview {
     carried: Option<Carried>,
 }
 
-const fn approach(left: i32) -> i32 {
+const fn approach(left: i32, share: i32) -> i32 {
     match left.abs() {
         0..=2 => left,
-        _ => left / STEP_SHARE + left.signum() * 2,
+        _ => left / share + left.signum() * 2,
     }
 }
 
@@ -108,7 +138,14 @@ impl Overview {
             position: current as i32 * WHOLE,
             departed: current as i32 * WHOLE,
             target: current as i32 * WHOLE,
-            phase: if is_animated { Phase::Opening(now) } else { Phase::Open },
+            phase: match is_animated {
+                true => Phase::Opening(Zoom {
+                    from: 0,
+                    to: WHOLE,
+                    started: now,
+                }),
+                false => Phase::Open,
+            },
             stepped: now,
             opened: now,
             is_used: false,
@@ -196,6 +233,38 @@ impl Overview {
         self.target = i32::from(self.marked()) * WHOLE;
     }
 
+    pub fn grab(&mut self, now: u64) -> i32 {
+        let shown = self.openness(now);
+        if self.phase == Phase::Open {
+            self.focus = self.marked().into();
+        }
+        self.let_go(now);
+        self.phase = Phase::Pulled { shown, aim: shown };
+        shown
+    }
+
+    pub fn pull(&mut self, openness: i32, now: u64) {
+        let is_still = !self.is_moving();
+        if let Phase::Pulled { aim, .. } = &mut self.phase {
+            *aim = openness;
+            if is_still {
+                self.stepped = now;
+            }
+        }
+    }
+
+    pub const fn is_pulled(&self) -> bool {
+        matches!(self.phase, Phase::Pulled { .. })
+    }
+
+    pub fn open_up(&mut self, now: u64) {
+        self.phase = Phase::Opening(Zoom {
+            from: self.openness(now),
+            to: WHOLE,
+            started: now,
+        });
+    }
+
     pub const fn stays_open(&self, now: u64) -> bool {
         self.is_carrying() || (!self.is_used && now.saturating_sub(self.opened) < KEEPS_OPEN_NS)
     }
@@ -206,7 +275,11 @@ impl Overview {
         self.focus = chosen;
         self.departed = self.position;
         self.target = chosen as i32 * WHOLE;
-        self.phase = Phase::Closing(now);
+        self.phase = Phase::Closing(Zoom {
+            from: self.openness(now),
+            to: 0,
+            started: now,
+        });
         let tiles = self.cards.get_mut(chosen).and_then(Option::as_mut);
         if let Some(tiles) = tiles
             && let Some(at) = tiles.iter().position(|tile| Some(tile.window) == window)
@@ -415,8 +488,8 @@ impl Overview {
     fn openness(&self, now: u64) -> i32 {
         match self.phase {
             Phase::Open => WHOLE,
-            Phase::Opening(since) => progress(since, ZOOM_NS, now),
-            Phase::Closing(since) => WHOLE - progress(since, ZOOM_NS, now),
+            Phase::Opening(zoom) | Phase::Closing(zoom) => zoom.openness(now),
+            Phase::Pulled { shown, .. } => shown,
         }
     }
 
@@ -453,19 +526,26 @@ impl Overview {
         let steps = due.min(MOST_STEPS);
         self.stepped += due * STEP_NS;
         let before = self.position;
-        if let Phase::Closing(since) = self.phase {
-            self.position = between(self.departed, self.target, progress(since, ZOOM_NS, now));
+        if let Phase::Closing(zoom) = self.phase {
+            self.position = between(self.departed, self.target, zoom.passed(now));
         } else {
             for _ in 0..steps {
-                self.position += approach(self.target - self.position);
+                self.position += approach(self.target - self.position, STEP_SHARE);
             }
         }
-        match self.phase {
-            Phase::Opening(since) if now.saturating_sub(since) >= ZOOM_NS => {
+        match &mut self.phase {
+            Phase::Opening(zoom) if zoom.is_over(now) => {
                 self.phase = Phase::Open;
                 Some(whole)
             }
             Phase::Opening(_) | Phase::Closing(_) => Some(whole),
+            Phase::Pulled { shown, aim } => {
+                let shown_before = *shown;
+                for _ in 0..steps {
+                    *shown += approach(*aim - *shown, PULL_STEP_SHARE);
+                }
+                (*shown != shown_before || self.position != before).then_some(whole)
+            }
             Phase::Open if before != self.position => Some(self.strip()),
             Phase::Open => self.tiles_moving(),
         }
@@ -498,11 +578,14 @@ impl Overview {
             Some((false, _)) => self.target > 0,
             None => false,
         };
+        if let Phase::Pulled { shown, aim } = self.phase {
+            return shown != aim || self.position != self.target;
+        }
         !self.is_still() || self.tiles_moving().is_some() || self.carried.as_ref().is_some_and(can_turn)
     }
 
     pub fn is_closed(&self, now: u64) -> bool {
-        matches!(self.phase, Phase::Closing(since) if now.saturating_sub(since) >= ZOOM_NS)
+        matches!(self.phase, Phase::Closing(zoom) if zoom.is_over(now))
     }
 
     fn draw_wallpaper(&self, target: &mut ImageMut, place: Rect, is_sharp: bool) {

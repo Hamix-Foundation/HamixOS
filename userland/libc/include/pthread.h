@@ -166,6 +166,7 @@ int pthread_main_np(void);
 int pthread_getthreadid_np(void);
 int pthread_peekjoin_np(pthread_t thread, void **value);
 int pthread_tryjoin_np(pthread_t thread, void **value);
+int pthread_clockjoin_np(pthread_t thread, void **value, clockid_t clock, const struct timespec *until);
 int pthread_timedjoin_np(pthread_t thread, void **value, const struct timespec *until);
 int pthread_mutex_clocklock(pthread_mutex_t *__restrict mutex, clockid_t clock, const struct timespec *__restrict until);
 int pthread_cond_clockwait(pthread_cond_t *__restrict cond, pthread_mutex_t *__restrict mutex, clockid_t clock,

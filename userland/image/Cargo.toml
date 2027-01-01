@@ -8,5 +8,8 @@ publish = false
 [dependencies]
 hxinflate = { path = "../inflate" }
 
+[dev-dependencies]
+hxfuzz = { path = "../fuzz" }
+
 [lints]
 workspace = true

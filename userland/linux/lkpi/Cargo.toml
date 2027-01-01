@@ -1,0 +1,27 @@
+[package]
+name = "hxlkpi"
+license = "GPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "hxlkpi-test"
+path = "check/main.rs"
+test = false
+bench = false
+
+[features]
+linux-sources = []
+
+[dependencies]
+hxdriver = { path = "../../drivers/lib" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+
+[lints]
+workspace = true

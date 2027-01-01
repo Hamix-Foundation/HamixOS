@@ -118,7 +118,7 @@ pub unsafe extern "C" fn regexec(
         not_bol: flags & REG_NOTBOL != 0,
         not_eol: flags & REG_NOTEOL != 0,
     };
-    match regex.find(bytes, options) {
+    match regex.find_groups(bytes, wanted, options) {
         Ok(Some(groups)) => {
             for i in 0..wanted {
                 let span = match groups.get(i).copied().flatten() {

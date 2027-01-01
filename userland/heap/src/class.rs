@@ -7,8 +7,8 @@ const DOUBLINGS: usize = 4;
 const LINEAR_LIMIT: usize = LINEAR_CLASSES * SMALL_ALIGN;
 const SINGLE_PAGE_LIMIT: usize = 256;
 const WIDE_SLAB_PAGES: usize = 4;
-const MAGAZINE_BYTES: usize = 8192;
-const MIN_MAGAZINE: usize = 4;
+const MAGAZINE_BYTES: usize = 16384;
+const MIN_MAGAZINE: usize = 8;
 const RECIPROCAL_SHIFT: u32 = 32;
 
 pub const CLASSES: usize = LINEAR_CLASSES + DOUBLINGS * STEPS_PER_DOUBLING;

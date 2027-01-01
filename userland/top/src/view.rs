@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use crate::draw::{bar, bytes, duration, spark};
 use crate::screen::{Rect, Screen, Style};
-use crate::stats::{Process, Stats};
+use crate::stats::{Gpu, Process, Stats};
 use crate::theme;
 
 const MIN_WIDTH: usize = 40;
@@ -10,6 +10,7 @@ const MIN_HEIGHT: usize = 12;
 const LABEL: usize = 5;
 const CORE_LABEL: usize = 4;
 const PERCENT: usize = 5;
+const MIN_GPU_BAR: usize = 6;
 const MIN_CPU_ROWS: usize = 3;
 const DELAY_STEP_MS: u64 = 250;
 const MIN_DELAY_MS: u64 = 250;
@@ -287,6 +288,10 @@ impl View {
         let mut y = 2 + cpu_rows + 1;
         self.draw_memory(screen, y, split, stats);
         y += 1;
+        for gpu in &stats.gpus {
+            Self::draw_gpu(screen, y, split, gpu);
+            y += 1;
+        }
         self.draw_network(screen, y, split, stats);
         y += 2;
         let table = Rect::new(0, y, width, height.saturating_sub(y + 1));
@@ -337,11 +342,15 @@ impl View {
         let graph_width = area.width.saturating_sub(graph_x + 1);
         let total = format!("{:.0}%", stats.cpu * 100.0);
         let total_style = Style::fg(theme::level(stats.cpu)).bold();
+        let about = match stats.watts {
+            Some(watts) => format!("all cores  {watts:.1} W"),
+            None => String::from("all cores"),
+        };
         let used = screen.text(graph_x, area.y, &total, total_style, graph_width);
         screen.text(
             graph_x + used + 1,
             area.y,
-            "all cores",
+            &about,
             Style::fg(theme::DIM),
             graph_width.saturating_sub(used + 1),
         );
@@ -363,6 +372,31 @@ impl View {
         let graph_x = split + 2;
         let graph = Rect::new(graph_x, y, screen.width.saturating_sub(graph_x + 1), 1);
         let history: Vec<f32> = stats.memory_history.iter().copied().collect();
+        spark(screen, graph, &history, None);
+    }
+
+    fn draw_gpu(screen: &mut Screen, y: usize, split: usize, gpu: &Gpu) {
+        Self::label(screen, y, "gpu");
+        let Some(load) = gpu.load else {
+            let room = screen.width.saturating_sub(LABEL + 1);
+            let used = screen.text(LABEL, y, &gpu.name, Style::PLAIN, room) + 2;
+            let quiet = Style::fg(theme::DIM);
+            screen.text(LABEL + used, y, "load unknown", quiet, room.saturating_sub(used));
+            return;
+        };
+        let room = split - LABEL;
+        let name_width = gpu
+            .name
+            .chars()
+            .count()
+            .min(room.saturating_sub(PERCENT + MIN_GPU_BAR + 2));
+        let bar_width = room.saturating_sub(name_width + PERCENT + 2);
+        bar(screen, LABEL, y, bar_width, load);
+        screen.text(LABEL + bar_width + 1, y, &gpu.name, Style::PLAIN, name_width);
+        screen.text_right(split, y, &percent(load), Style::fg(theme::level(load)).bold());
+        let graph_x = split + 2;
+        let graph = Rect::new(graph_x, y, screen.width.saturating_sub(graph_x + 1), 1);
+        let history: Vec<f32> = gpu.history.iter().copied().collect();
         spark(screen, graph, &history, None);
     }
 

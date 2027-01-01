@@ -115,7 +115,7 @@ protocol hxinitrd 3.0
   error 1 NotFound
   error 2 BadOffset
   error 3 NoWindow
-protocol hxproc 2.16
+protocol hxproc 2.17
   struct Exit { pid: u64, how: u8, code: i64 }
   struct Credentials { uid: u32, euid: u32, suid: u32, gid: u32, egid: u32, sgid: u32, groups_len: u8, groups: [u32; 16] }
   struct Inherited { fd: u32, status: u32 }
@@ -193,6 +193,7 @@ protocol hxproc 2.16
   message 81 lend_memory(size_bits: u8, id: u64, urgent: bool) -> cap
   message 82 reclaim_memory(id: u64) -> ()
   message 83 memory_state() -> u8
+  message 84 energy() -> option<u64>
   message 66 watch_exit(pid: u64, waiter: u64, signal: option<cap>) -> option<Exit>
   error 1 NotFound
   error 2 BadImage
@@ -270,6 +271,12 @@ protocol hxbattery 1.0
   error 1 NotFound
   error 2 Invalid
   error 3 NoMemory
+protocol hxgpuinfo 1.0
+  message 16 count() -> u8
+  message 17 name(index: u8) -> bytes<64>
+  message 18 load(index: u8) -> u16
+  error 1 NotFound
+  error 2 Unsupported
 protocol hxcon 1.3
   struct Size { columns: u16, rows: u16 }
   message 16 write(data: bytes<768>) -> ()

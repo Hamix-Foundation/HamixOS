@@ -22,6 +22,9 @@ __BEGIN_DECLS
 #define HW_PHYSMEM 5
 #define HW_USERMEM 6
 #define HW_REALMEM 25
+#define HW_GPU_NAMES 256
+#define HW_GPU_LOADS 257
+#define HW_ENERGY 258
 #define CTL_VM 2
 #define CTL_NET 4
 #define NET_SOCKETS 256

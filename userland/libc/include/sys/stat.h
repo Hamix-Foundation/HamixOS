@@ -40,6 +40,10 @@ struct stat {
 #define S_IFLNK 0120000
 #define S_IFSOCK 0140000
 
+#define S_TYPEISMQ(buf) ((buf) - (buf))
+#define S_TYPEISSEM(buf) ((buf) - (buf))
+#define S_TYPEISSHM(buf) ((buf) - (buf))
+
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
 #define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
 #define S_ISBLK(m) (((m) & S_IFMT) == S_IFBLK)

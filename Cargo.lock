@@ -134,6 +134,9 @@ dependencies = [
 [[package]]
 name = "hxfont"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxfs"
@@ -148,12 +151,20 @@ dependencies = [
 [[package]]
 name = "hxfs-volume"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
+
+[[package]]
+name = "hxfuzz"
+version = "0.1.0"
 
 [[package]]
 name = "hxgpu"
 version = "0.1.0"
 dependencies = [
  "hxdriver",
+ "hxpci-names",
  "hxproto",
  "hxrt",
 ]
@@ -170,6 +181,7 @@ version = "0.1.0"
 name = "hxhid"
 version = "0.1.0"
 dependencies = [
+ "hxfuzz",
  "hxproto",
 ]
 
@@ -177,12 +189,16 @@ dependencies = [
 name = "hximage"
 version = "0.1.0"
 dependencies = [
+ "hxfuzz",
  "hxinflate",
 ]
 
 [[package]]
 name = "hxinflate"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxinit"
@@ -211,6 +227,9 @@ dependencies = [
 [[package]]
 name = "hxip"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxkeymap"
@@ -228,6 +247,15 @@ dependencies = [
  "hxregex",
  "hxrt",
  "hxzone",
+]
+
+[[package]]
+name = "hxlkpi"
+version = "0.1.0"
+dependencies = [
+ "hxdriver",
+ "hxproto",
+ "hxrt",
 ]
 
 [[package]]
@@ -278,8 +306,13 @@ dependencies = [
 name = "hxpantry"
 version = "0.1.0"
 dependencies = [
+ "hxfuzz",
  "hxsign",
 ]
+
+[[package]]
+name = "hxpci-names"
+version = "0.1.0"
 
 [[package]]
 name = "hxproc"
@@ -301,6 +334,9 @@ dependencies = [
 [[package]]
 name = "hxregex"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxroot"
@@ -433,10 +469,16 @@ dependencies = [
 [[package]]
 name = "hxwayland-wire"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxwlan"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "hxzone"
@@ -461,6 +503,9 @@ version = "0.1.0"
 [[package]]
 name = "microhx-boot"
 version = "0.1.0"
+dependencies = [
+ "hxfuzz",
+]
 
 [[package]]
 name = "microhx-model"
@@ -536,6 +581,7 @@ dependencies = [
  "hxdraw",
  "hxproto",
  "hxrt",
+ "nook-pictures-view",
  "nook-ui-framework",
 ]
 
@@ -549,6 +595,22 @@ dependencies = [
  "hxrt",
  "nook-ui-framework",
 ]
+
+[[package]]
+name = "nook-pictures"
+version = "0.1.0"
+dependencies = [
+ "hxdisplay",
+ "hxdraw",
+ "hximage",
+ "hxrt",
+ "nook-pictures-view",
+ "nook-ui-framework",
+]
+
+[[package]]
+name = "nook-pictures-view"
+version = "0.1.0"
 
 [[package]]
 name = "nook-settings"

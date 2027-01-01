@@ -124,3 +124,58 @@ fn pathological_patterns_stay_linear() {
         Err(Error::TooManySteps) | Ok(None)
     ));
 }
+
+#[test]
+fn skipping_to_a_first_byte_keeps_every_match() {
+    let extended = Syntax {
+        extended: true,
+        ..Syntax::default()
+    };
+    assert_eq!(whole("needle", extended, "hay hay needle hay"), Some((8, 14)));
+    assert_eq!(whole("[0-9]+", extended, "abc 4567 x"), Some((4, 8)));
+    assert_eq!(whole("ї+", extended, "abcїї!"), Some((3, 7)));
+    assert_eq!(whole("(cat|dog)s?", extended, "two dogs and a cat"), Some((4, 8)));
+    assert_eq!(whole("x*", extended, "abc"), Some((0, 0)));
+    assert_eq!(whole("$", extended, "abc"), Some((3, 3)));
+    assert_eq!(whole("^b", extended, "ab"), None);
+    let folded = Syntax {
+        ignore_case: true,
+        ..extended
+    };
+    assert_eq!(whole("Ї", folded, "aaї"), Some((2, 4)));
+    assert_eq!(whole("abc", folded, "xxABC"), Some((2, 5)));
+}
+
+#[test]
+fn asking_for_fewer_groups_reports_the_same_positions() {
+    let syntax = Syntax {
+        extended: true,
+        ..Syntax::default()
+    };
+    let regex = Regex::new(b"([a-z]+)@([a-z]+)\\.org", syntax).unwrap();
+    let text = b"write to someone@example.org today";
+    let all = regex.find(text, Options::default()).unwrap().unwrap();
+    for wanted in 0..=4 {
+        let some = regex.find_groups(text, wanted, Options::default()).unwrap().unwrap();
+        assert_eq!(some, all[..some.len()]);
+        assert!(!some.is_empty());
+    }
+}
+
+#[test]
+fn backreferences_exist_only_in_basic_syntax_and_take_the_longest_match() {
+    let extended = Syntax {
+        extended: true,
+        ..Syntax::default()
+    };
+    assert_eq!(whole("(a)\\1", extended, "aa"), None);
+    assert_eq!(whole("(a)\\1", extended, "a1"), Some((0, 2)));
+    assert_eq!(
+        whole("\\(a\\|ab\\)\\(c*\\)\\2", Syntax::default(), "abcc"),
+        Some((0, 4))
+    );
+    assert_eq!(
+        Regex::new(b"\\\xfc", Syntax::default()).map(|_| ()),
+        Err(Error::BadPattern)
+    );
+}

@@ -63,6 +63,38 @@ pub fn firmware_path(device: u16) -> Option<&'static str> {
     CARDS.iter().find(|(id, _)| *id == device).map(|(_, path)| *path)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Firmware,
+    Waking,
+    Memory,
+    Attaching,
+    Loading { processor: usize, section: usize },
+    Starting,
+    Paging,
+    Calibrating,
+    Configuring,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    pub fault: Fault,
+    pub stage: Stage,
+    pub order: u16,
+    pub causes: u32,
+}
+
+impl Trouble {
+    const fn early(stage: Stage, fault: Fault) -> Self {
+        Self {
+            fault,
+            stage,
+            order: 0,
+            causes: 0,
+        }
+    }
+}
+
 struct Paged<M> {
     blocks: Vec<M>,
     pages_in_last: usize,
@@ -88,6 +120,9 @@ pub struct IntelWireless<B: Board> {
     step: u32,
     channel: u8,
     is_up: bool,
+    stage: Stage,
+    order: u16,
+    trouble: Option<Trouble>,
 }
 
 fn is_usable(station: Station) -> bool {
@@ -115,13 +150,22 @@ fn paged<B: Board>(board: &B, firmware: &Firmware) -> Result<Option<Paged<B::Mem
 }
 
 impl<B: Board> IntelWireless<B> {
-    pub fn open(board: B, signal: Signal, firmware: Vec<u8>, fallback: Station) -> Result<Self, Fault> {
-        let firmware = Firmware::parse(firmware).map_err(|_| Fault::Unsupported)?;
+    pub fn open(board: B, signal: Signal, firmware: Vec<u8>, fallback: Station) -> Result<Self, Trouble> {
+        let firmware = Firmware::parse(firmware).map_err(|_| Trouble::early(Stage::Firmware, Fault::Unsupported))?;
         let chip = Chip { board };
-        chip.reset()?;
-        let step = chip.step()?;
+        let step = chip.reset().and_then(|()| chip.step());
+        let step = step.map_err(|fault| Trouble::early(Stage::Waking, fault))?;
+        let mut card =
+            Self::with(chip, step, signal, firmware, fallback).map_err(|fault| Trouble::early(Stage::Memory, fault))?;
+        let started = card.run(Kind::Start).and_then(|()| card.read_stored(fallback));
+        started.map_err(|fault| card.describe(fault))?;
+        card.bring_up();
+        Ok(card)
+    }
+
+    fn with(chip: Chip<B>, step: u32, signal: Signal, firmware: Firmware, fallback: Station) -> Result<Self, Fault> {
         let board = &chip.board;
-        let mut card = Self {
+        Ok(Self {
             is_announced: signal != Signal::Polled,
             commands: Queue::new(board, orders::COMMAND_QUEUE, COMMAND_BLOCKS)?,
             scans: Queue::new(board, orders::SCAN_QUEUE, COMMAND_BLOCKS)?,
@@ -142,13 +186,25 @@ impl<B: Board> IntelWireless<B> {
             step,
             channel: FIRST_CHANNEL,
             is_up: false,
+            stage: Stage::Attaching,
+            order: 0,
+            trouble: None,
             firmware,
             chip,
-        };
-        card.run(Kind::Start)?;
-        card.read_stored(fallback)?;
-        card.bring_up();
-        Ok(card)
+        })
+    }
+
+    fn describe(&self, fault: Fault) -> Trouble {
+        Trouble {
+            fault,
+            stage: self.stage,
+            order: self.order,
+            causes: self.chip.causes(),
+        }
+    }
+
+    pub const fn trouble(&self) -> Option<Trouble> {
+        self.trouble
     }
 
     pub fn is_radio_allowed(&self) -> bool {
@@ -156,7 +212,12 @@ impl<B: Board> IntelWireless<B> {
     }
 
     fn bring_up(&mut self) {
-        self.is_up = self.chip.is_radio_allowed() && self.start().is_ok();
+        let started = self.chip.is_radio_allowed().then(|| self.start());
+        self.trouble = match started {
+            Some(Err(fault)) => Some(self.describe(fault)),
+            _ => None,
+        };
+        self.is_up = started.is_some_and(|started| started.is_ok());
         match self.is_up {
             true if self.is_announced => self.chip.listen(),
             true => {}
@@ -171,7 +232,9 @@ impl<B: Board> IntelWireless<B> {
         self.chip.stop();
         self.chip.reset()?;
         self.run(Kind::Runtime)?;
+        self.stage = Stage::Paging;
         self.send_paging()?;
+        self.stage = Stage::Configuring;
         self.configure()
     }
 
@@ -179,6 +242,7 @@ impl<B: Board> IntelWireless<B> {
         self.chip.stop();
         self.chip.reset()?;
         self.run(Kind::Start)?;
+        self.stage = Stage::Calibrating;
         self.command(orders::SMART_FIFO, &orders::smart_fifo(false))?;
         self.command(orders::TRANSMITTERS, &orders::word(self.chains.transmitters.into()))?;
         self.configure_radio(Kind::Start)?;
@@ -193,6 +257,7 @@ impl<B: Board> IntelWireless<B> {
     }
 
     fn run(&mut self, kind: Kind) -> Result<(), Fault> {
+        self.stage = Stage::Attaching;
         self.news.restart();
         self.receiver.rewind();
         let radio = self.firmware.radio;
@@ -212,6 +277,10 @@ impl<B: Board> IntelWireless<B> {
         self.chip.allow_loading()?;
         for (processor, sections) in self.firmware.processors(kind).iter().enumerate() {
             for (index, section) in sections.iter().enumerate() {
+                self.stage = Stage::Loading {
+                    processor,
+                    section: index,
+                };
                 for (part, bytes) in section.data.chunks(LOAD_BYTES).enumerate() {
                     self.load.bytes_mut(0, bytes.len()).copy_from_slice(bytes);
                     B::Memory::settle();
@@ -222,6 +291,7 @@ impl<B: Board> IntelWireless<B> {
             }
             self.chip.finish_processor(processor)?;
         }
+        self.stage = Stage::Starting;
         self.wait_for(START_POLLS, |card| card.news.scheduler.is_some())?;
         let base = self.news.scheduler.filter(|_| !self.news.is_refused);
         let base = base.ok_or(Fault::Unresponsive)?;
@@ -313,6 +383,7 @@ impl<B: Board> IntelWireless<B> {
         if payload.len() > COMMAND_BYTES_MAX {
             return Err(Fault::Unsupported);
         }
+        self.order = code;
         let [opcode, group] = code.to_le_bytes();
         let index = self.commands.next();
         let [low, high] = (payload.len() as u16).to_le_bytes();

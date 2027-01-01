@@ -39,6 +39,31 @@ impl Rules {
     }
 }
 
+fn other_case(c: u8) -> u8 {
+    match c.is_ascii_lowercase() {
+        true => c.to_ascii_uppercase(),
+        false => c.to_ascii_lowercase(),
+    }
+}
+
+fn class_holds(name: &[u8], c: u8) -> bool {
+    match name {
+        b"alnum" => c.is_ascii_alphanumeric(),
+        b"alpha" => c.is_ascii_alphabetic(),
+        b"blank" => c == b' ' || c == b'\t',
+        b"cntrl" => c.is_ascii_control(),
+        b"digit" => c.is_ascii_digit(),
+        b"graph" => c.is_ascii_graphic(),
+        b"lower" => c.is_ascii_lowercase(),
+        b"print" => c.is_ascii_graphic() || c == b' ',
+        b"punct" => c.is_ascii_punctuation(),
+        b"space" => c.is_ascii_whitespace() || c == 0x0b,
+        b"upper" => c.is_ascii_uppercase(),
+        b"xdigit" => c.is_ascii_hexdigit(),
+        _ => false,
+    }
+}
+
 fn bracket(pattern: &[u8], c: u8, rules: &Rules) -> Option<(bool, usize)> {
     let mut at = 0;
     let negate = matches!(pattern.first(), Some(b'!' | b'^'));
@@ -53,6 +78,19 @@ fn bracket(pattern: &[u8], c: u8, rules: &Rules) -> Option<(bool, usize)> {
             return Some((matched != negate, at + 1));
         }
         first = false;
+        if low == b'['
+            && let Some(&kind @ (b':' | b'=' | b'.')) = pattern.get(at + 1)
+        {
+            let inner = pattern.get(at + 2..)?;
+            let length = inner.windows(2).position(|w| w == [kind, b']'])?;
+            let name = &inner[..length];
+            matched |= match kind {
+                b':' => class_holds(name, c) || (rules.casefold && class_holds(name, other_case(c))),
+                _ => name.len() == 1 && rules.same(name[0], c),
+            };
+            at += length + 4;
+            continue;
+        }
         if low == b'\\' && rules.escape {
             at += 1;
             low = *pattern.get(at)?;

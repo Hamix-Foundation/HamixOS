@@ -144,6 +144,14 @@ impl Function {
         Ok(Self { address, index, config })
     }
 
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub fn is_wide(&self, bar: u8) -> bool {
+        self.config.is_wide(bar)
+    }
+
     pub fn ids(&self) -> (u16, u16) {
         self.config.ids()
     }

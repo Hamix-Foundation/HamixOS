@@ -109,6 +109,9 @@ int *__error(void);
 #define EWOULDBLOCK EAGAIN
 #define ELAST 97
 
+extern char *program_invocation_name;
+extern char *program_invocation_short_name;
+
 __END_DECLS
 
 #endif

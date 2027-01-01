@@ -48,7 +48,7 @@ impl Ui {
             Role::Editor => Kind::TextField,
             Role::Toggle => Kind::CheckBox,
             Role::Radio => Kind::RadioButton,
-            Role::Slider => Kind::Slider,
+            Role::Slider | Role::Field => Kind::Slider,
             Role::Dropdown => Kind::DropDown,
             Role::Spin => Kind::SpinBox,
             Role::Plain if self.nodes[id].parent.is_none() => Kind::Window,

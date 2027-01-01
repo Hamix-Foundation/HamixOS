@@ -80,6 +80,8 @@ pub enum Problem {
     WritableCode,
     SharedPage,
     NoExecute,
+    ThreadStorage,
+    NoEntry,
 }
 
 impl Problem {
@@ -95,6 +97,8 @@ impl Problem {
             Self::WritableCode => "a segment is both writable and executable",
             Self::SharedPage => "two segments with different access share a page",
             Self::NoExecute => "the file system is mounted noexec",
+            Self::ThreadStorage => "the thread-local data of the program does not fit",
+            Self::NoEntry => "not an executable: no entry point",
         }
     }
 }
@@ -115,6 +119,7 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Header {
+    pub entry: u64,
     pub segments_at: u64,
     pub segment_count: usize,
 }
@@ -135,6 +140,7 @@ impl Header {
             return Err(Problem::BadLayout);
         }
         Ok(Self {
+            entry: u64_at(bytes, 24),
             segments_at: u64_at(bytes, 32),
             segment_count: count,
         })

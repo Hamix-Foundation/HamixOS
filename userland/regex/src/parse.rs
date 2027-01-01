@@ -5,6 +5,7 @@ use crate::class::{Named, Set, decode};
 use crate::{Error, MAX_GROUPS, Syntax};
 
 pub const DUP_MAX: u32 = 255;
+const MOST_STACKED_REPEATS: usize = 32;
 
 #[derive(Clone, Debug)]
 pub enum Node {
@@ -78,13 +79,16 @@ impl Parser<'_> {
     }
 
     fn at_bar(&self) -> bool {
-        self.extended && self.peek() == Some(b'|')
+        match self.extended {
+            true => self.peek() == Some(b'|'),
+            false => self.peek() == Some(b'\\') && self.peek2() == Some(b'|'),
+        }
     }
 
     fn alternation(&mut self) -> Result<Node, Error> {
         let mut branches = Vec::from([self.concatenation()?]);
         while self.at_bar() {
-            self.at += 1;
+            self.at += if self.extended { 1 } else { 2 };
             branches.push(self.concatenation()?);
         }
         Ok(match branches.len() {
@@ -106,7 +110,9 @@ impl Parser<'_> {
 
     fn at_end_of_branch(&self, after: usize) -> bool {
         let rest = &self.text[after..];
-        rest.is_empty() || (!self.extended && rest.starts_with(b"\\)")) || (self.extended && rest[0] == b'|')
+        rest.is_empty()
+            || (!self.extended && (rest.starts_with(b"\\)") || rest.starts_with(b"\\|")))
+            || (self.extended && rest[0] == b'|')
     }
 
     fn atom(&mut self, first: bool) -> Result<Node, Error> {
@@ -175,7 +181,7 @@ impl Parser<'_> {
                 self.group()
             }
             b')' | b'{' | b'}' if !self.extended => Err(Error::UnbalancedParen),
-            b'1'..=b'9' => {
+            b'1'..=b'9' if !self.extended => {
                 self.at += 1;
                 let n = usize::from(b - b'0');
                 match n < MAX_GROUPS && self.closed[n] {
@@ -183,6 +189,7 @@ impl Parser<'_> {
                     false => Err(Error::BadBackref),
                 }
             }
+            _ if decode(self.text, self.at).is_some_and(|(c, _)| char::from_u32(c).is_none()) => Err(Error::BadPattern),
             _ => self.literal(),
         }
     }
@@ -220,7 +227,7 @@ impl Parser<'_> {
         if matches!(atom, Node::Bol) && !self.extended {
             return Ok(atom);
         }
-        loop {
+        for _ in 0..MOST_STACKED_REPEATS {
             let (min, max) = match (self.peek(), self.peek2()) {
                 (Some(b'*'), _) => (0, None),
                 (Some(b'+'), _) if self.extended => (1, None),
@@ -242,6 +249,7 @@ impl Parser<'_> {
             self.at += 1;
             atom = repeat(atom, (min, max))?;
         }
+        Err(Error::TooComplex)
     }
 
     fn bracket(&mut self) -> Result<Set, Error> {

@@ -82,6 +82,21 @@ struct ipv6_mreq {
 
 extern const struct in6_addr in6addr_any;
 extern const struct in6_addr in6addr_loopback;
+
+#define IPPORT_RESERVED 1024
+
+#define IN6_IS_ADDR_UNSPECIFIED(a) (((const unsigned char *)(a))[0] == 0 && ((const unsigned char *)(a))[1] == 0 && ((const unsigned char *)(a))[2] == 0 && ((const unsigned char *)(a))[3] == 0 && ((const unsigned char *)(a))[4] == 0 && ((const unsigned char *)(a))[5] == 0 && ((const unsigned char *)(a))[6] == 0 && ((const unsigned char *)(a))[7] == 0 && ((const unsigned char *)(a))[8] == 0 && ((const unsigned char *)(a))[9] == 0 && ((const unsigned char *)(a))[10] == 0 && ((const unsigned char *)(a))[11] == 0 && ((const unsigned char *)(a))[12] == 0 && ((const unsigned char *)(a))[13] == 0 && ((const unsigned char *)(a))[14] == 0 && ((const unsigned char *)(a))[15] == 0)
+#define IN6_IS_ADDR_LOOPBACK(a) (((const unsigned char *)(a))[0] == 0 && ((const unsigned char *)(a))[1] == 0 && ((const unsigned char *)(a))[2] == 0 && ((const unsigned char *)(a))[3] == 0 && ((const unsigned char *)(a))[4] == 0 && ((const unsigned char *)(a))[5] == 0 && ((const unsigned char *)(a))[6] == 0 && ((const unsigned char *)(a))[7] == 0 && ((const unsigned char *)(a))[8] == 0 && ((const unsigned char *)(a))[9] == 0 && ((const unsigned char *)(a))[10] == 0 && ((const unsigned char *)(a))[11] == 0 && ((const unsigned char *)(a))[12] == 0 && ((const unsigned char *)(a))[13] == 0 && ((const unsigned char *)(a))[14] == 0 && ((const unsigned char *)(a))[15] == 1)
+#define IN6_IS_ADDR_MULTICAST(a) (((const unsigned char *)(a))[0] == 0xff)
+#define IN6_IS_ADDR_LINKLOCAL(a) (((const unsigned char *)(a))[0] == 0xfe && (((const unsigned char *)(a))[1] & 0xc0) == 0x80)
+#define IN6_IS_ADDR_SITELOCAL(a) (((const unsigned char *)(a))[0] == 0xfe && (((const unsigned char *)(a))[1] & 0xc0) == 0xc0)
+#define IN6_IS_ADDR_V4MAPPED(a) (((const unsigned char *)(a))[0] == 0 && ((const unsigned char *)(a))[1] == 0 && ((const unsigned char *)(a))[2] == 0 && ((const unsigned char *)(a))[3] == 0 && ((const unsigned char *)(a))[4] == 0 && ((const unsigned char *)(a))[5] == 0 && ((const unsigned char *)(a))[6] == 0 && ((const unsigned char *)(a))[7] == 0 && ((const unsigned char *)(a))[8] == 0 && ((const unsigned char *)(a))[9] == 0 && ((const unsigned char *)(a))[10] == 0xff && ((const unsigned char *)(a))[11] == 0xff)
+#define IN6_IS_ADDR_V4COMPAT(a) (((const unsigned char *)(a))[0] == 0 && ((const unsigned char *)(a))[1] == 0 && ((const unsigned char *)(a))[2] == 0 && ((const unsigned char *)(a))[3] == 0 && ((const unsigned char *)(a))[4] == 0 && ((const unsigned char *)(a))[5] == 0 && ((const unsigned char *)(a))[6] == 0 && ((const unsigned char *)(a))[7] == 0 && ((const unsigned char *)(a))[8] == 0 && ((const unsigned char *)(a))[9] == 0 && ((const unsigned char *)(a))[10] == 0 && ((const unsigned char *)(a))[11] == 0 && (((const unsigned char *)(a))[12] != 0 || ((const unsigned char *)(a))[13] != 0 || ((const unsigned char *)(a))[14] != 0 || ((const unsigned char *)(a))[15] > 1))
+#define IN6_IS_ADDR_MC_NODELOCAL(a) (IN6_IS_ADDR_MULTICAST(a) && (((const unsigned char *)(a))[1] & 0x0f) == 0x01)
+#define IN6_IS_ADDR_MC_LINKLOCAL(a) (IN6_IS_ADDR_MULTICAST(a) && (((const unsigned char *)(a))[1] & 0x0f) == 0x02)
+#define IN6_IS_ADDR_MC_SITELOCAL(a) (IN6_IS_ADDR_MULTICAST(a) && (((const unsigned char *)(a))[1] & 0x0f) == 0x05)
+#define IN6_IS_ADDR_MC_ORGLOCAL(a) (IN6_IS_ADDR_MULTICAST(a) && (((const unsigned char *)(a))[1] & 0x0f) == 0x08)
+#define IN6_IS_ADDR_MC_GLOBAL(a) (IN6_IS_ADDR_MULTICAST(a) && (((const unsigned char *)(a))[1] & 0x0f) == 0x0e)
 #define IN6ADDR_ANY_INIT {{{0}}}
 #define IN6ADDR_LOOPBACK_INIT {{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}}
 

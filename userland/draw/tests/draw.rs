@@ -1,4 +1,4 @@
-use hxdraw::{Color, Damage, Font, Image, ImageMut, Radii, Rect, Shape, text_width};
+use hxdraw::{Axis, Color, Damage, Font, Image, ImageMut, Radii, Rect, Shape, text_width};
 
 #[test]
 fn blending_is_premultiplied_source_over() {
@@ -322,4 +322,29 @@ fn bands_cover_the_clip_and_nothing_else() {
     }
     let is_filled = |i: usize| (3..13).contains(&(i % 20)) && (2..15).contains(&(i / 20));
     assert!((0..20 * 17).all(|i| (pixels[i] != 0) == is_filled(i)));
+}
+
+#[test]
+fn strips_paint_the_same_picture() {
+    let paint = |target: &mut ImageMut| {
+        target.fill(Rect::new(3, 2, 30, 40), Color::rgb(10, 200, 30));
+        target.outline(Rect::new(5, 4, 20, 30), 2, Color::rgb(200, 20, 30));
+        target.gradient(
+            Rect::new(0, 20, 40, 20),
+            Color::BLACK,
+            Color::rgb(250, 250, 250),
+            Axis::Vertical,
+        );
+    };
+    let clip = Rect::new(1, 3, 34, 39);
+    let (mut whole, mut pieces) = (vec![0; 40 * 50], vec![0; 40 * 50]);
+    let mut target = ImageMut::new(&mut whole, 40, 50, 40).unwrap();
+    target.set_clip(clip);
+    paint(&mut target);
+    let mut target = ImageMut::new(&mut pieces, 40, 50, 40).unwrap();
+    target.set_clip(clip);
+    let mut strips = target.strips(7);
+    assert_eq!(strips.len(), 6);
+    strips.iter_mut().for_each(paint);
+    assert_eq!(whole, pieces);
 }

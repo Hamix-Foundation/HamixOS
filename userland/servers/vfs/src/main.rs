@@ -78,6 +78,7 @@ const SHM: &[u8] = b"/dev/shm";
 const PTS: &[u8] = b"/dev/pts";
 const VOLUME: &[u8] = b"/mnt";
 const BASE_DIRECTORIES: [&[u8]; 2] = [b"/bin", b"/usr"];
+const RUN: &[u8] = b"/var/run";
 const LOCAL: &[u8] = b"/usr/local";
 const UNRELEASED: i32 = 2;
 
@@ -136,6 +137,10 @@ fn mount(config: &Config, registry: &Registry) -> Result<(Namespace, Devices), &
     namespace
         .mount(SHM, Box::new(shm), MountOptions::NO_PROGRAMS)
         .map_err(|_| "cannot mount /dev/shm")?;
+    let run = TmpFs::new(config.shm_bytes, config.tmp_files, ROOT_MODE).map_err(|_| "cannot create /var/run")?;
+    if namespace.mount(RUN, Box::new(run), MountOptions::NO_PROGRAMS).is_err() {
+        println!("hxvfs: no /var/run to mount, its files stay on the disk");
+    }
     if config.root != Root::Volume
         && let Some(volume) = Remote::connect()
     {

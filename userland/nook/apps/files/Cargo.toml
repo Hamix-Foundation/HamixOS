@@ -16,6 +16,7 @@ hxdraw = { path = "../../../draw" }
 hxproto = { path = "../../../proto" }
 hxdisplay = { path = "../../../servers/display" }
 hxrt = { path = "../../../rt" }
+nook-pictures-view = { path = "../pictures/view" }
 nook-ui-framework = { path = "../../ui" }
 
 [lints]

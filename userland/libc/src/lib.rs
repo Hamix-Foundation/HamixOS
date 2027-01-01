@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod accounts;
+mod adopted;
 pub mod aio;
 mod aliases;
 pub mod arith;

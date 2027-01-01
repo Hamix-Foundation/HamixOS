@@ -8,7 +8,9 @@ use hxkeymap::Pass;
 
 use hxgpu::{Buffer, Canvas, Pool};
 use hxproto::holder::Holder;
-use hxproto::input::{self, ABSOLUTE_MAX, KeyEvent, LOGO, PRESSED, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED};
+use hxproto::input::{
+    self, ABSOLUTE_MAX, KeyEvent, LOGO, PRESSED, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED, TOUCH_SWIPE,
+};
 use hxproto::window::{
     ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CLOSE_ASKED, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE,
     CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
@@ -25,8 +27,9 @@ use hxrt::sync::Mutex;
 use hxrt::sys::abi::Rights;
 use hxrt::sys::abi::bootinfo::extra::pixel;
 
+use crate::crew::Crew;
 use crate::cursor;
-use crate::effects::{Change, Effect, Style};
+use crate::effects::{Change, Effect, Style, WHOLE};
 use crate::layouts::Layouts;
 use crate::outline;
 use crate::overview::{Overview, Pictures, Release};
@@ -35,9 +38,11 @@ use crate::rest::{Rest, Touch};
 use crate::scene::{Act, Scene, arranged};
 use crate::shortcuts::{Mode, Shortcuts, Wish, is_special};
 use crate::slide::Slide;
+use crate::swipe::Swipe;
 use crate::tiles::{Tile, solid_bounds};
 
 const BAND_ROWS: u32 = 32;
+const MOST_PAINTERS: usize = 4;
 const SESSION_BASE: usize = 1 << 40;
 const QUEUE_LIMIT: usize = 256;
 const SCREENS_PER_SESSION: u64 = 4;
@@ -201,6 +206,7 @@ pub struct Display {
     size: Size,
     swap: bool,
     screen: Option<Screen>,
+    crew: Crew,
     sessions: BTreeMap<usize, Session>,
     surfaces: BTreeMap<u32, Surface>,
     stack: Vec<u32>,
@@ -212,6 +218,7 @@ pub struct Display {
     acts: Vec<Act>,
     slide: Option<Slide>,
     overview: Option<Overview>,
+    swipe: Option<Swipe>,
     asked: Option<(usize, u32)>,
     switcher: Option<Switcher>,
     clock: u64,
@@ -245,17 +252,6 @@ fn scale(value: i32, extent: u32) -> i32 {
     ((i64::from(value.clamp(0, ABSOLUTE_MAX)) * span + whole / 2) / whole) as i32
 }
 
-fn bands(area: Rect) -> impl Iterator<Item = Rect> {
-    (0..area.height).step_by(BAND_ROWS as usize).map(move |top| {
-        Rect::new(
-            area.x,
-            area.y + top as i32,
-            area.width,
-            BAND_ROWS.min(area.height - top),
-        )
-    })
-}
-
 impl Display {
     pub fn new(
         gpu: hxrt::sys::abi::CPtr,
@@ -281,6 +277,8 @@ impl Display {
             },
             swap,
             screen: None,
+            crew: Crew::new(hxrt::space::cpus().clamp(1, MOST_PAINTERS) - 1)
+                .map_err(|_| "cannot start the painters")?,
             sessions: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             stack: Vec::new(),
@@ -292,6 +290,7 @@ impl Display {
             acts: Vec::new(),
             slide: None,
             overview: None,
+            swipe: None,
             asked: None,
             switcher: None,
             clock: 0,
@@ -430,27 +429,27 @@ impl Display {
         };
         let (everything, raised) = (scene(&self.stack), scene(&raised));
         let accent = Color(self.effects.accent);
-        for band in bands(area) {
-            target.set_clip(band);
+        let paint = |target: &mut ImageMut| {
+            let band = target.clip();
             match (&self.overview, &self.slide) {
                 (Some(overview), _) => {
-                    overview.draw(&mut target, &self.surfaces, accent, band, self.clock);
-                    raised.draw(&mut target, None, band);
+                    overview.draw(target, &self.surfaces, accent, band, self.clock);
+                    raised.draw(target, None, band);
                 }
                 (None, Some(slide)) => {
                     if slide.area.intersect(&band) != band {
-                        everything.draw(&mut target, Some(&background), band);
+                        everything.draw(target, Some(&background), band);
                     }
-                    slide.draw(&mut target, band, self.clock);
-                    raised.draw(&mut target, None, band);
+                    slide.draw(target, band, self.clock);
+                    raised.draw(target, None, band);
                 }
-                (None, None) => everything.draw(&mut target, Some(&background), band),
+                (None, None) => everything.draw(target, Some(&background), band),
             }
             if let (Some((_, frame)), Some(_)) = (self.outline, pointer) {
-                outline::draw(&mut target, frame, band);
+                outline::draw(target, frame, band);
             }
             if let Some(shape) = pointer {
-                cursor::draw(&mut target, shape, self.cursor.0, self.cursor.1, band);
+                cursor::draw(target, shape, self.cursor.0, self.cursor.1, band);
             }
             match (alpha == OPAQUE, self.swap) {
                 (true, false) => {}
@@ -458,7 +457,9 @@ impl Display {
                 (false, false) => target.map(band, |c| c.fade(alpha)),
                 (false, true) => target.map(band, |c| c.fade(alpha).swap_red_blue()),
             }
-        }
+        };
+        target.set_clip(area);
+        self.crew.each(&mut target.strips(BAND_ROWS), paint);
         let _ = screen
             .canvas
             .flush_rect(area.x as u32, area.y as u32, area.width, area.height);
@@ -754,6 +755,9 @@ impl Display {
         let Some(event) = self.pointers.adjust(event) else {
             return;
         };
+        if event.touch & TOUCH_SWIPE != 0 {
+            return self.swipe(&event);
+        }
         if event.buttons != 0 || event.wheel != 0 {
             self.shortcuts.spoil_tap();
         }
@@ -860,6 +864,61 @@ impl Display {
         }
     }
 
+    fn swipe(&mut self, event: &PointerEvent) {
+        let now = hxrt::time::monotonic_ns();
+        if event.touch & TOUCH_ENDED != 0 {
+            return self.end_swipe(now);
+        }
+        if event.touch & TOUCH_BEGAN != 0 {
+            let openness = match &mut self.overview {
+                Some(overview) if overview.is_carrying() => return,
+                Some(overview) if self.style != Style::None => overview.grab(now),
+                Some(_) => WHOLE,
+                None => 0,
+            };
+            self.swipe = Some(Swipe::new(openness, now));
+        }
+        let Some(swipe) = &mut self.swipe else {
+            return;
+        };
+        let openness = swipe.climb(event.scroll_y, now);
+        if self.style == Style::None {
+            return;
+        }
+        if self.overview.is_none() && openness > 0 {
+            self.open_overview();
+            match &mut self.overview {
+                Some(overview) => overview.grab(now),
+                None => return self.swipe = None,
+            };
+            self.tell_manager(DESKTOP);
+        }
+        if let Some(overview) = &mut self.overview {
+            overview.pull(openness, now);
+            self.animator.signal();
+        }
+    }
+
+    fn end_swipe(&mut self, now: u64) {
+        let Some(swipe) = self.swipe.take() else {
+            return;
+        };
+        let is_calm = self.style == Style::None;
+        match (&mut self.overview, swipe.opens(now)) {
+            (Some(overview), true) if overview.is_pulled() => overview.open_up(now),
+            (Some(overview), false) if is_calm || overview.is_pulled() => {
+                let marked = overview.marked();
+                self.leave_overview(Some(marked), None);
+            }
+            (None, true) if is_calm => {
+                self.open_overview();
+                self.tell_manager(DESKTOP);
+            }
+            _ => return,
+        }
+        self.wake_animator();
+    }
+
     fn point_overview(&mut self, event: &PointerEvent) {
         let (was_held, is_held) = (self.buttons != 0, event.buttons != 0);
         self.buttons = event.buttons;
@@ -962,9 +1021,15 @@ impl Display {
 
     fn grant(&mut self, wish: Wish) {
         let is_open = self.overview.is_some();
+        let is_leaving = self.overview.as_ref().is_some_and(Overview::is_closing);
         match wish {
-            Wish::Visit(desktop) if is_open => self.close_overview(Some(desktop)),
-            Wish::Visit(desktop) => self.visit(desktop, &[]),
+            Wish::Visit(desktop) if is_open && !is_leaving => self.close_overview(Some(desktop)),
+            Wish::Visit(desktop) => {
+                if is_leaving {
+                    self.end_overview();
+                }
+                self.visit(desktop, &[]);
+            }
             Wish::Carry(desktop) => self.carry(desktop),
             Wish::Next | Wish::Previous => {
                 let is_forward = wish == Wish::Next;

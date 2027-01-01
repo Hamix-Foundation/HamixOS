@@ -9,6 +9,8 @@ const CPU_STATES: usize = 5;
 const IDLE_STATE: usize = 4;
 const LONG_BYTES: usize = 8;
 const US_PER_MS: u64 = 1000;
+const MICROWATTS_PER_MILLIWATT: f32 = 1000.0;
+const PERMILLE: f32 = 1000.0;
 
 pub struct Sample {
     at_ms: u64,
@@ -17,6 +19,8 @@ pub struct Sample {
     memory_free: u64,
     processes: Vec<ProcessEntry>,
     interfaces: Vec<Interface>,
+    energy_uj: Option<u64>,
+    gpu_loads: Vec<i64>,
 }
 
 fn longs(name: &str) -> Vec<i64> {
@@ -66,6 +70,8 @@ impl Sample {
             memory_free: long("hw.usermem"),
             processes: system::processes().unwrap_or_default(),
             interfaces: network::interfaces().unwrap_or_default(),
+            energy_uj: longs("hw.energy").first().and_then(|&uj| u64::try_from(uj).ok()),
+            gpu_loads: longs("hw.gpu.loads"),
         }
     }
 }
@@ -90,6 +96,12 @@ pub struct Network {
     pub up_history: VecDeque<f32>,
 }
 
+pub struct Gpu {
+    pub name: String,
+    pub load: Option<f32>,
+    pub history: VecDeque<f32>,
+}
+
 pub struct Stats {
     pub model: String,
     pub host: String,
@@ -101,6 +113,8 @@ pub struct Stats {
     pub memory_used: u64,
     pub memory_history: VecDeque<f32>,
     pub network: Option<Network>,
+    pub watts: Option<f32>,
+    pub gpus: Vec<Gpu>,
     pub processes: Vec<Process>,
     users: HashMap<u32, String>,
 }
@@ -145,6 +159,14 @@ impl Stats {
     pub fn new() -> Self {
         let host = system::uname().map(|u| u.nodename).unwrap_or_default();
         let model = shorter_model(&text("hw.model"));
+        let gpus = text("hw.gpu.names")
+            .lines()
+            .map(|name| Gpu {
+                name: String::from(name),
+                load: None,
+                history: VecDeque::new(),
+            })
+            .collect();
         Self {
             model,
             host,
@@ -156,6 +178,8 @@ impl Stats {
             memory_used: 0,
             memory_history: VecDeque::new(),
             network: None,
+            watts: None,
+            gpus,
             processes: Vec::new(),
             users: HashMap::new(),
         }
@@ -184,6 +208,16 @@ impl Stats {
         let elapsed_ms = now.at_ms.saturating_sub(before.at_ms).max(1);
         self.update_processes(before, now, elapsed_ms);
         self.update_network(before, now, elapsed_ms);
+        self.watts = before
+            .energy_uj
+            .zip(now.energy_uj)
+            .map(|(then, now)| now.saturating_sub(then) as f32 / elapsed_ms as f32 / MICROWATTS_PER_MILLIWATT);
+        for (gpu, &load) in self.gpus.iter_mut().zip(&now.gpu_loads) {
+            gpu.load = u16::try_from(load).ok().map(|permille| f32::from(permille) / PERMILLE);
+            if let Some(load) = gpu.load {
+                push(&mut gpu.history, load);
+            }
+        }
     }
 
     fn update_processes(&mut self, before: &Sample, now: &Sample, elapsed_ms: u64) {

@@ -2,12 +2,17 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use hxdraw::{Color, ImageMut, Rect};
+use nook_ui::colors::readable;
 use nook_ui::fonts::Text;
-use nook_ui::style::Fill;
-use nook_ui::terminal::{Cell, Position, Shade, Terminal, palette};
+use nook_ui::terminal::{Cell, Position, Shade, Terminal, columns_of, palette, shapes};
 use nook_ui::{Fonts, Style};
 
-const UNDERLINE: u32 = 1;
+use crate::looks::background_of;
+
+const LEAST_CONTRAST: u32 = 60;
+const DIM_WEIGHT: u32 = 96;
+const SELECTION_WEIGHT: u32 = 72;
+const LINE_SHARE: u32 = 16;
 
 #[derive(Clone, Copy)]
 pub struct Metrics {
@@ -26,13 +31,6 @@ fn shade(s: Shade, default: Color) -> Color {
     }
 }
 
-pub fn background_of(style: &Style) -> Color {
-    match style.fill {
-        Fill::Solid(c) => c,
-        _ => Color::WHITE,
-    }
-}
-
 pub fn inner(frame: Rect, style: &Style) -> Rect {
     let p = style.padding;
     Rect::new(
@@ -46,43 +44,62 @@ pub fn inner(frame: Rect, style: &Style) -> Rect {
 pub fn metrics(fonts: &Fonts, style: &Style) -> Metrics {
     let text = Text::of(fonts, style, "");
     Metrics {
-        width: text.width_of("M").max(1),
+        width: text.column_width().max(1),
         height: text.line_height().max(1),
     }
 }
 
 pub struct Painter<'a> {
-    pub regular: Text<'a>,
-    pub bold: Text<'a>,
-    pub foreground: Color,
-    pub background: Color,
-    pub metrics: Metrics,
-    pub origin: (i32, i32),
+    regular: Text<'a>,
+    bold: Text<'a>,
+    foreground: Color,
+    background: Color,
+    metrics: Metrics,
+    origin: (i32, i32),
 }
 
-impl Painter<'_> {
+impl<'a> Painter<'a> {
+    pub fn new(fonts: &'a Fonts, style: &Style, metrics: Metrics, origin: (i32, i32)) -> Self {
+        let mut bold = style.clone();
+        bold.bold = true;
+        Self {
+            regular: Text::of(fonts, style, ""),
+            bold: Text::of(fonts, &bold, ""),
+            foreground: style.color,
+            background: background_of(style),
+            metrics,
+            origin,
+        }
+    }
+
     fn colors(&self, cell: &Cell) -> (Color, Color) {
         let a = cell.attributes;
-        let fg = shade(a.foreground, self.foreground);
+        let mut fg = shade(a.foreground, self.foreground);
         let bg = shade(a.background, self.background);
+        if matches!(a.foreground, Shade::Indexed(_)) && a.background == Shade::Default {
+            fg = readable(fg, bg, LEAST_CONTRAST);
+        }
+        if a.dim {
+            fg = fg.mix(bg, DIM_WEIGHT);
+        }
         match a.inverse {
             true => (bg, fg),
             false => (fg, bg),
         }
     }
 
-    fn cell_rect(&self, row: usize, column: usize) -> Rect {
+    fn cell_rect(&self, row: usize, column: usize, columns: usize) -> Rect {
         let m = self.metrics;
         Rect::new(
             self.origin.0 + (column as u32 * m.width) as i32,
             self.origin.1 + (row as u32 * m.height) as i32,
-            m.width,
+            columns as u32 * m.width,
             m.height,
         )
     }
 
     fn glyph(&self, image: &mut ImageMut, cell: &Cell, at: Rect, color: Color) {
-        if cell.ch == ' ' {
+        if matches!(cell.ch, ' ' | Cell::REST) || shapes::draw(image, cell.ch, at, color) {
             return;
         }
         let mut buf = [0u8; 4];
@@ -93,15 +110,33 @@ impl Painter<'_> {
         text.draw(image, at.x, at.y, cell.ch.encode_utf8(&mut buf), color);
     }
 
-    fn paint_cell(&self, image: &mut ImageMut, cell: &Cell, at: Rect) {
-        let (fg, bg) = self.colors(cell);
-        if bg != self.background {
-            image.fill(at, bg);
+    fn paint_line(&self, image: &mut ImageMut, line: &[Cell], row: usize, selected: Range<usize>) {
+        let look = |column: usize, cell: &Cell| {
+            let (fg, bg) = self.colors(cell);
+            match selected.contains(&column) {
+                true => (fg, bg.mix(self.foreground, SELECTION_WEIGHT)),
+                false => (fg, bg),
+            }
+        };
+        for (column, cell) in line.iter().enumerate() {
+            let (_, bg) = look(column, cell);
+            if bg != self.background {
+                image.fill(self.cell_rect(row, column, 1), bg);
+            }
         }
-        self.glyph(image, cell, at, fg);
-        if cell.attributes.underline {
-            let line = Rect::new(at.x, at.y + at.height as i32 - 2, at.width, UNDERLINE);
-            image.fill(line, fg);
+        for (column, cell) in line.iter().enumerate() {
+            let (fg, _) = look(column, cell);
+            let at = self.cell_rect(row, column, columns_of(cell.ch).max(1));
+            self.glyph(image, cell, at, fg);
+            let thickness = (at.height / LINE_SHARE).max(1);
+            if cell.attributes.underline {
+                let y = at.y + (at.height - 2 * thickness) as i32;
+                image.fill(Rect::new(at.x, y, at.width, thickness), fg);
+            }
+            if cell.attributes.struck {
+                let y = at.y + (at.height / 2) as i32;
+                image.fill(Rect::new(at.x, y, at.width, thickness), fg);
+            }
         }
     }
 
@@ -109,16 +144,14 @@ impl Painter<'_> {
         let (_, columns) = term.size();
         for row in rows.clone() {
             let line = term.line(row);
-            for column in 0..columns {
-                let cell = line.get(column).copied().unwrap_or(Cell::BLANK);
-                self.paint_cell(image, &cell, self.cell_rect(row, column));
-            }
+            let selected = term.selected_columns(row).unwrap_or(0..0);
+            self.paint_line(image, &line[..line.len().min(columns)], row, selected);
         }
         let Some(at) = term.cursor().filter(|c| rows.contains(&c.row)) else {
             return;
         };
         let cell = term.line(at.row).get(at.column).copied().unwrap_or(Cell::BLANK);
-        let place = self.cell_rect(at.row, at.column);
+        let place = self.cell_rect(at.row, at.column, columns_of(cell.ch).max(1));
         let (fg, bg) = self.colors(&cell);
         match focused {
             true => {
@@ -131,8 +164,14 @@ impl Painter<'_> {
 }
 
 #[derive(Default)]
+struct ShownLine {
+    cells: Vec<Cell>,
+    selected: Option<Range<usize>>,
+}
+
+#[derive(Default)]
 pub struct Shown {
-    lines: Vec<Vec<Cell>>,
+    lines: Vec<ShownLine>,
     cursor: Option<Position>,
     focused: bool,
 }
@@ -142,7 +181,7 @@ impl Shown {
         let (rows, _) = term.size();
         let cursor = term.cursor();
         let whole = self.lines.len() != rows || self.focused != focused;
-        self.lines.resize(rows, Vec::new());
+        self.lines.resize_with(rows, ShownLine::default);
         let mut changed: Option<Range<usize>> = None;
         let mut include = |row: usize| {
             changed = Some(
@@ -153,9 +192,11 @@ impl Shown {
         };
         for (row, shown) in self.lines.iter_mut().enumerate() {
             let line = term.line(row);
-            if whole || shown.as_slice() != line {
-                shown.clear();
-                shown.extend_from_slice(line);
+            let selected = term.selected_columns(row);
+            if whole || shown.cells != line || shown.selected != selected {
+                shown.cells.clear();
+                shown.cells.extend_from_slice(line);
+                shown.selected = selected;
                 include(row);
             }
         }

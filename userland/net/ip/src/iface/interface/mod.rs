@@ -711,7 +711,10 @@ impl InterfaceInner {
         frag: &mut Fragmenter,
     ) -> Result<(), DispatchError> {
         let mut ip_repr = packet.ip_repr();
-        assert!(!ip_repr.dst_addr().is_unspecified());
+        if ip_repr.dst_addr().is_unspecified() {
+            net_debug!("nobody to answer: unspecified destination address");
+            return Ok(());
+        }
 
         let caps = self.caps.clone();
 

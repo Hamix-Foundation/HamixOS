@@ -710,7 +710,7 @@ enum Kind {
     Time,
 }
 
-const SYSCTLS: [(&str, Kind); 16] = [
+const SYSCTLS: [(&str, Kind); 19] = [
     ("kern.ostype", Kind::Text),
     ("kern.osrelease", Kind::Text),
     ("kern.hostname", Kind::Text),
@@ -725,6 +725,9 @@ const SYSCTLS: [(&str, Kind); 16] = [
     ("hw.physmem", Kind::Long),
     ("hw.usermem", Kind::Long),
     ("hw.realmem", Kind::Long),
+    ("hw.gpu.names", Kind::Text),
+    ("hw.gpu.loads", Kind::Longs),
+    ("hw.energy", Kind::Long),
     ("vm.stats.vm.v_page_count", Kind::Int),
     ("vm.stats.vm.v_free_count", Kind::Int),
 ];

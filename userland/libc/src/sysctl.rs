@@ -4,8 +4,9 @@ use core::ptr;
 use crate::errno::{self, EINVAL, ENOENT, ENOMEM, ENOTDIR, EPERM, Errno};
 use crate::random::GETENTROPY_MAX;
 use crate::time::Timeval;
-use hxproto::Bytes;
 use hxproto::proc::{LOAD_SCALE, STAGE_BYTES};
+use hxproto::{Bytes, gpu_info};
+use hxrt::ipc::Endpoint;
 
 pub const CTL_KERN: c_int = 1;
 pub const CTL_HW: c_int = 6;
@@ -21,6 +22,9 @@ pub const HW_MODEL: c_int = 2;
 pub const HW_PHYSMEM: c_int = 5;
 pub const HW_USERMEM: c_int = 6;
 pub const HW_REALMEM: c_int = 25;
+pub const HW_GPU_NAMES: c_int = 256;
+pub const HW_GPU_LOADS: c_int = 257;
+pub const HW_ENERGY: c_int = 258;
 pub const CTL_VM: c_int = 2;
 pub const CTL_NET: c_int = 4;
 pub const NET_SOCKETS: c_int = 256;
@@ -37,6 +41,7 @@ pub const KERN_PROC_PROC: c_int = 8;
 pub const KERN_PROC_ARGS: c_int = 7;
 pub const KERN_PROC_PATHNAME: c_int = 12;
 const SELF: c_int = -1;
+const UNKNOWN_LOAD: i64 = -1;
 pub const COMMLEN: usize = 19;
 pub const SRUN: c_char = 2;
 pub const P_SYSTEM: c_int = 0x200;
@@ -201,6 +206,33 @@ fn process_id(pid: c_int) -> u64 {
     }
 }
 
+fn gpus() -> Result<(gpu_info::Client, u8), Errno> {
+    let service = hxrt::lookup(gpu_info::SERVICE).ok_or(Errno(ENOENT))?;
+    let client = gpu_info::Client::connect(Endpoint(service)).map_err(|_| Errno(ENOENT))?;
+    let count = client.count().map_err(|_| Errno(ENOENT))?;
+    Ok((client, count))
+}
+
+fn gpu_names() -> Result<alloc::vec::Vec<alloc::string::String>, Errno> {
+    let (client, count) = gpus()?;
+    let names = (0..count).filter_map(|index| client.name(index).ok());
+    Ok(names
+        .map(|name| alloc::string::String::from_utf8_lossy(name.as_slice()).into_owned())
+        .collect())
+}
+
+fn gpu_loads() -> Result<alloc::vec::Vec<i64>, Errno> {
+    let (client, count) = gpus()?;
+    Ok((0..count)
+        .map(|index| client.load(index).map_or(UNKNOWN_LOAD, i64::from))
+        .collect())
+}
+
+fn energy() -> Result<i64, Errno> {
+    let spent = crate::job::processes()?.energy()?.ok_or(Errno(ENOENT))?;
+    Ok(i64::try_from(spent).unwrap_or(i64::MAX))
+}
+
 fn command_line(pid: c_int) -> Result<alloc::vec::Vec<u8>, Errno> {
     let (client, pid) = (crate::job::processes()?, process_id(pid));
     let mut line = alloc::vec::Vec::new();
@@ -243,6 +275,9 @@ fn value(mib: &[c_int]) -> Result<Value, Errno> {
             let s = system()?;
             Value::Long(s.memory_total.saturating_sub(s.memory_used) as i64)
         }
+        [CTL_HW, HW_GPU_NAMES] => Value::Owned(gpu_names()?.join("\n")),
+        [CTL_HW, HW_GPU_LOADS] => Value::Longs(gpu_loads()?),
+        [CTL_HW, HW_ENERGY] => Value::Long(energy()?),
         [CTL_VM, VM_PAGE_COUNT] => Value::Int(page_count(system()?.memory_total)),
         [CTL_VM, VM_FREE_COUNT] => {
             let s = system()?;
@@ -411,6 +446,9 @@ fn mib_of(name: &[u8]) -> Option<&'static [c_int]> {
         b"hw.physmem" => &[CTL_HW, HW_PHYSMEM],
         b"hw.usermem" => &[CTL_HW, HW_USERMEM],
         b"hw.realmem" => &[CTL_HW, HW_REALMEM],
+        b"hw.gpu.names" => &[CTL_HW, HW_GPU_NAMES],
+        b"hw.gpu.loads" => &[CTL_HW, HW_GPU_LOADS],
+        b"hw.energy" => &[CTL_HW, HW_ENERGY],
         b"vm.stats.vm.v_page_count" => &[CTL_VM, VM_PAGE_COUNT],
         b"vm.stats.vm.v_free_count" => &[CTL_VM, VM_FREE_COUNT],
         b"net.sockets" => &[CTL_NET, NET_SOCKETS],

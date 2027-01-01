@@ -22,6 +22,7 @@ pub const TOUCHPAD: u8 = 1;
 pub const TOUCH_TAP: u8 = 2;
 pub const TOUCH_BEGAN: u8 = 4;
 pub const TOUCH_ENDED: u8 = 8;
+pub const TOUCH_SWIPE: u8 = 16;
 
 pub const SCROLL_UNIT: i32 = 16;
 

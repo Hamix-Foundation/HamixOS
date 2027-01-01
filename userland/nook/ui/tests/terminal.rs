@@ -1,6 +1,8 @@
+use hxdraw::{Color, ImageMut, Rect};
 use nook_ui::Key;
 use nook_ui::terminal::{
-    MouseAction, MouseButton, MouseEvent, MouseTracking, Position, Shade, Terminal, key_bytes, palette,
+    Cell, Grain, MouseAction, MouseButton, MouseEvent, MouseTracking, Position, Shade, Terminal, columns_of, key_bytes,
+    palette, shapes,
 };
 
 fn text(t: &Terminal, row: usize) -> String {
@@ -31,7 +33,7 @@ fn scrolls_into_history() {
     assert_eq!(text(&t, 0), "one");
     assert_eq!(t.cursor(), None);
     t.feed(b"!");
-    assert_eq!(t.view(), 0);
+    assert_eq!(t.view(), 1);
 }
 
 #[test]
@@ -174,4 +176,117 @@ fn mouse_is_reported_only_when_tracking() {
     assert_eq!(t.encode_mouse(drag).as_deref(), Some(&b"\x1b[<32;1;1M"[..]));
     t.feed(b"\x1b[?1002l");
     assert_eq!(t.mouse_tracking(), MouseTracking::Off);
+}
+
+const fn at(row: usize, column: usize) -> Position {
+    Position { row, column }
+}
+
+fn picked(t: &mut Terminal, from: Position, to: Position, grain: Grain) -> Option<String> {
+    t.begin_selection(from, grain);
+    t.extend_selection(to);
+    t.selected_text()
+}
+
+#[test]
+fn a_selection_joins_wrapped_lines_and_drops_padding() {
+    let mut t = Terminal::new(4, 5);
+    t.feed(b"hello world\r\nab");
+    let whole = picked(&mut t, at(0, 0), at(3, 5), Grain::Character);
+    assert_eq!(whole.as_deref(), Some("hello world\nab"));
+    assert_eq!(t.selected_columns(1), Some(0..5));
+    let part = picked(&mut t, at(1, 3), at(0, 1), Grain::Character);
+    assert_eq!(part.as_deref(), Some("ello wo"));
+    assert_eq!(picked(&mut t, at(0, 2), at(0, 2), Grain::Character), None);
+}
+
+#[test]
+fn words_and_lines_are_taken_whole() {
+    let mut t = Terminal::new(2, 30);
+    t.feed(b"open /usr/share/nook-a.txt now");
+    let word = picked(&mut t, at(0, 9), at(0, 9), Grain::Word);
+    assert_eq!(word.as_deref(), Some("/usr/share/nook-a.txt"));
+    let line = picked(&mut t, at(0, 9), at(0, 9), Grain::Line);
+    assert_eq!(line.as_deref(), Some("open /usr/share/nook-a.txt now"));
+}
+
+#[test]
+fn a_selection_follows_its_text_until_it_is_overwritten() {
+    let mut t = Terminal::new(2, 8);
+    t.feed(b"one\r\ntwo");
+    t.begin_selection(at(0, 0), Grain::Line);
+    t.feed(b"\r\nthree");
+    assert_eq!(t.selected_text().as_deref(), Some("one"));
+    assert_eq!(t.selected_columns(0), None);
+    t.scroll_view(1);
+    assert_eq!(t.selected_columns(0), Some(0..8));
+    t.scroll_view(-1);
+    t.begin_selection(at(1, 0), Grain::Line);
+    t.feed(b"\rTHREE");
+    assert_eq!(t.selected_text(), None);
+    t.select_all();
+    assert_eq!(t.selected_text().as_deref(), Some("one\ntwo\nTHREE"));
+}
+
+#[test]
+fn new_output_leaves_the_history_in_place() {
+    let mut t = Terminal::new(2, 8);
+    t.feed(b"a\r\nb\r\nc\r\nd");
+    t.scroll_view(2);
+    assert_eq!(text(&t, 0), "a");
+    t.feed(b"\r\ne\r\nf");
+    assert_eq!(text(&t, 0), "a");
+}
+
+#[test]
+fn a_narrow_window_does_not_lose_text() {
+    let mut t = Terminal::new(2, 10);
+    t.feed(b"0123456789");
+    t.resize(2, 4);
+    t.resize(2, 10);
+    assert_eq!(text(&t, 0), "0123456789");
+}
+
+#[test]
+fn line_drawing_wide_and_struck_characters() {
+    let mut t = Terminal::new(2, 6);
+    t.feed(b"\x1b(0lqk\x1b(Bq");
+    assert_eq!(text(&t, 0), "┌─┐q");
+    t.feed("\r\n\x1b[9m漢e\u{301}\x1b[29mя".as_bytes());
+    let line = t.line(1);
+    assert_eq!(
+        (line[0].ch, line[1].ch, line[2].ch, line[3].ch),
+        ('漢', Cell::REST, 'e', 'я')
+    );
+    assert!(line[0].attributes.struck && !line[3].attributes.struck);
+    assert_eq!((columns_of('漢'), columns_of('\u{301}'), columns_of('ї')), (2, 0, 1));
+    t.feed(b"\x1b[2;2Hx");
+    assert_eq!((t.line(1)[0].ch, t.line(1)[1].ch), (' ', 'x'));
+}
+
+fn drawn(c: char) -> Vec<bool> {
+    let mut pixels = vec![0u32; 11 * 21];
+    let mut image = ImageMut::new(&mut pixels, 11, 21, 11).unwrap();
+    assert!(shapes::draw(&mut image, c, Rect::sized(11, 21), Color::WHITE), "{c}");
+    pixels.iter().map(|&p| p != 0).collect()
+}
+
+#[test]
+fn frames_reach_the_edges_of_their_cells() {
+    let lit = |c: char, x: usize, y: usize| drawn(c)[y * 11 + x];
+    assert!(lit('│', 5, 0) && lit('│', 5, 20) && !lit('│', 0, 10));
+    assert!(lit('┼', 0, 10) && lit('┼', 10, 10) && lit('┼', 5, 0) && lit('┼', 5, 20));
+    assert!(lit('╭', 10, 10) && lit('╭', 5, 20) && !lit('╭', 0, 10) && !lit('╭', 5, 0));
+    assert!(lit('╔', 3, 8) && lit('╔', 7, 12) && !lit('╔', 5, 10));
+    assert!(drawn('█').iter().all(|&p| p));
+    assert_eq!(
+        drawn('▀').iter().filter(|&&p| p).count() + drawn('▄').iter().filter(|&&p| p).count(),
+        11 * 21
+    );
+    for code in 0x2550..=0x259f {
+        let c = char::from_u32(code).unwrap();
+        if !('╱'..='╳').contains(&c) {
+            assert!(drawn(c).contains(&true), "{c}");
+        }
+    }
 }
