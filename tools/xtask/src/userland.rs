@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 41] = [
+pub const PROGRAMS: [Program; 42] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -35,6 +35,11 @@ pub const PROGRAMS: [Program; 41] = [
         package: "hxswap",
         bin: "hxswap",
         path: "bin/hxswap",
+    },
+    Program {
+        package: "hxunlock",
+        bin: "hxunlock",
+        path: "bin/hxunlock",
     },
     Program {
         package: "hxfs",
@@ -672,8 +677,9 @@ pub const NOOK_THEMES: [(&str, [&str; 3]); 5] = [
     theme!("Nook-Slate"),
     theme!("Nook-Paper"),
 ];
-pub const ASSET_DIRECTORIES: [&str; 10] = [
+pub const ASSET_DIRECTORIES: [&str; 11] = [
     "etc/ssl",
+    "usr/share/hwdata",
     "usr/share/X11",
     "usr/share/X11/xkb",
     "usr/share/X11/xkb/keymap",
@@ -800,7 +806,8 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 45] = [
+pub const PACKAGES: [&str; 46] = [
+    "hxunlock",
     "hxacpi",
     "hxdev",
     "hxslot",
@@ -1220,5 +1227,18 @@ pub fn strip_debug(elf: &Path, out: &Path) -> Result<PathBuf, String> {
     match status.success() {
         true => Ok(out.to_path_buf()),
         false => Err(format!("llvm-objcopy --strip-debug {} failed", elf.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_asset_has_its_directory_in_the_image() {
+        for (_, _, target) in ASSET_SOURCES.iter().chain(&nook_browser::ASSET_SOURCES) {
+            let mut known = ASSET_DIRECTORIES.iter().chain(&NOOK_DIRECTORIES);
+            assert!(known.any(|dir| dir == target), "{target}");
+        }
     }
 }

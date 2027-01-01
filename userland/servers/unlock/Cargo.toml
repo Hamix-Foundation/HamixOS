@@ -1,0 +1,21 @@
+[package]
+name = "hxunlock"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "hxunlock"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxcipher = { path = "../../cipher" }
+hxproto = { path = "../../proto" }
+hxrt = { path = "../../rt" }
+hxvault = { path = "../../vault" }
+
+[lints]
+workspace = true

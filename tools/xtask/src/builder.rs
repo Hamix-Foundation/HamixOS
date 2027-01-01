@@ -14,6 +14,7 @@ use crate::{Arch, Boot, IsoStart, Medium, Options, pantry, root, userland};
 const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 const DEFAULT_IMAGE_MIB: u64 = 2048;
 const LEAST_IMAGE_MIB: u64 = 256;
+const DISK_PASSWORD_MOST: usize = 256;
 const PASSWORD_LEAST: usize = 6;
 const NAME_MOST: usize = 31;
 const FIRST_UID: u32 = 1000;
@@ -70,6 +71,7 @@ pub struct Plan {
     pub software: Software,
     pub account: Option<Account>,
     pub autologin: bool,
+    pub disk_password: Option<String>,
     pub mebibytes: u64,
     pub firmware: Option<PathBuf>,
     pub repository: Option<String>,
@@ -88,6 +90,7 @@ impl Plan {
             software,
             account: None,
             autologin: false,
+            disk_password: None,
             mebibytes: DEFAULT_IMAGE_MIB,
             firmware: None,
             repository: None,
@@ -109,6 +112,7 @@ impl Plan {
         if self.autologin && self.account.is_none() {
             return Err("--autologin needs an account: --user <name> --password-file <file>".into());
         }
+        self.disk_password.as_deref().map_or(Ok(()), check_disk_password)?;
         if self.mebibytes < LEAST_IMAGE_MIB {
             return Err(format!("the image must be at least {LEAST_IMAGE_MIB} MiB"));
         }
@@ -271,6 +275,17 @@ fn check_password(password: &str) -> Result<(), String> {
     }
 }
 
+fn check_disk_password(password: &str) -> Result<(), String> {
+    check_password(password)?;
+    let is_typable = password.len() <= DISK_PASSWORD_MOST && password.bytes().all(|b| (b' '..=b'~').contains(&b));
+    match is_typable {
+        true => Ok(()),
+        false => Err(format!(
+            "the disk password is typed before the system starts: use at most {DISK_PASSWORD_MOST} English letters, digits and signs"
+        )),
+    }
+}
+
 fn build_options(plan: &Plan, base: &Options) -> Options {
     Options {
         arch: plan.arch,
@@ -423,6 +438,7 @@ pub fn installed(plan: &Plan, base: &Options, out: &Path) -> Result<(), String> 
         layout,
         &System {
             uuid,
+            disk_password: plan.disk_password.as_deref(),
             records: &tree.records(),
         },
     );
@@ -530,10 +546,10 @@ impl Console {
         answer
     }
 
-    fn password(&self) -> Result<String, String> {
+    fn password(&self, check: impl Fn(&str) -> Result<(), String>) -> Result<String, String> {
         loop {
             let first = self.secret("Password: ")?;
-            if let Err(e) = check_password(&first) {
+            if let Err(e) = check(&first) {
                 println!("{e}");
                 continue;
             }
@@ -590,11 +606,15 @@ impl Console {
             board == Board::Generic,
         )? {
             let name = self.valid("User name: ", check_name)?;
-            let password = self.password()?;
+            let password = self.password(check_password)?;
             plan.account = Some(Account { name, password });
         }
         if plan.account.is_some() && plan.software.has(DESKTOP) {
             plan.autologin = self.confirm("Start the desktop without asking for the password?", false)?;
+        }
+        println!("\nDisk encryption (without the password nobody can read the disk, and it cannot be recovered)");
+        if self.confirm("Encrypt the system disk? It asks for a password on every start", false)? {
+            plan.disk_password = Some(self.password(check_disk_password)?);
         }
         let size = self.valid(
             &format!("Image size in MiB [{DEFAULT_IMAGE_MIB}]: "),
@@ -638,6 +658,12 @@ fn summary(plan: &Plan) {
     if plan.product == Product::Installed {
         let account = plan.account.as_ref().map_or("created on the first start", |a| &a.name);
         println!("Account       {account}");
+        let encryption = if plan.disk_password.is_some() {
+            "password on every start"
+        } else {
+            "none"
+        };
+        println!("Encryption    {encryption}");
         println!("Size          {} MiB", plan.mebibytes);
     }
 }
@@ -659,6 +685,7 @@ Without options the builder asks about everything.
   --user <name>                     account of the installed system; without it the first start asks for one
   --password-file <file>            file with its password on the first line
   --autologin                       start the desktop without asking for the password
+  --disk-password-file <file>       encrypt the system disk with the password on the first line of the file
   --size <MiB>                      size of the installed image, default 2048
   --firmware <file>                 board boot loader, default target/firmware/<board>/u-boot-sunxi-with-spl.bin
   --repository <url>                pantry repository of the system, for example http://192.168.1.10:5000/hamixos/pantry
@@ -670,7 +697,7 @@ struct Given {
 }
 
 impl Given {
-    const VALUES: [&'static str; 10] = [
+    const VALUES: [&'static str; 11] = [
         "--arch",
         "--board",
         "--result",
@@ -678,6 +705,7 @@ impl Given {
         "--without",
         "--user",
         "--password-file",
+        "--disk-password-file",
         "--size",
         "--firmware",
         "--repository",
@@ -742,6 +770,7 @@ impl Given {
                 password: read_password(file)?,
             });
         }
+        plan.disk_password = self.get("--disk-password-file").map(read_password).transpose()?;
         if let Some(size) = self.get("--size") {
             plan.mebibytes = size.parse().map_err(|_| "--size must be a number of MiB")?;
         }
@@ -836,6 +865,10 @@ mod tests {
         }
         assert!(check_name("oleh_2").is_ok());
         assert!(check_password("short").is_err());
+        for password in ["short", "пароль на диск", &"a".repeat(DISK_PASSWORD_MOST + 1)] {
+            assert!(check_disk_password(password).is_err(), "{password:?}");
+        }
+        assert!(check_disk_password("correct horse, 42").is_ok());
     }
 
     #[test]

@@ -234,7 +234,10 @@ pub fn on_volume(cmdline: &str, volume: &str, version: &str) -> Result<String, S
     for (from, to) in [
         (
             "bin/hxfs@2<",
-            format!("bin/hxslot@2:volume={volume}</svc/blk>/svc/slot,bin/hxfs@2:volume={volume}<"),
+            format!(
+                "bin/hxunlock@2</svc/console>/svc/disk-key,bin/hxslot@2:volume={volume}</svc/blk>/svc/slot,\
+                 bin/hxfs@2:volume={volume}</svc/disk-key<"
+            ),
         ),
         (":overlay=64<", format!(":root=volume:base={version}<")),
         ("!/cap/asid>/svc/proc<", "!/cap/asid>/svc/proc</svc/slot<".to_string()),
@@ -306,7 +309,8 @@ mod tests {
     fn an_installed_system_names_its_volume() {
         let volume = "ab".repeat(16);
         let line = on_volume(SYSTEM_CMDLINE, &volume, "1.2").unwrap();
-        assert!(line.contains(&format!("bin/hxfs@2:volume={volume}</svc/blk")));
+        assert!(line.contains(&format!("bin/hxfs@2:volume={volume}</svc/disk-key</svc/blk")));
+        assert!(line.contains("bin/hxunlock@2</svc/console>/svc/disk-key,"));
         assert!(line.contains(&format!("bin/hxslot@2:volume={volume}</svc/blk>/svc/slot,")));
         assert!(line.contains(">/svc/proc</svc/slot<"));
         assert!(line.contains(":tmp=32:root=volume:base=1.2</svc/initrd"));

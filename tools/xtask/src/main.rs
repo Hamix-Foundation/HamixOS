@@ -483,6 +483,7 @@ struct Options {
     cpu: ArmCpu,
     serial_only: bool,
     first_start: bool,
+    encrypted: bool,
     u_boot: Option<PathBuf>,
     ports: bool,
     system: bool,
@@ -1534,7 +1535,9 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 29] = [
+const HOST_LINTED: [&str; 31] = [
+    "hxcipher",
+    "hxvault",
     "xtask",
     "microhx-model",
     "hxcrypt",
@@ -1566,7 +1569,9 @@ const HOST_LINTED: [&str; 29] = [
     "hxfuzz",
 ];
 
-const HOST_TESTED: [&str; 27] = [
+const HOST_TESTED: [&str; 29] = [
+    "hxcipher",
+    "hxvault",
     "xtask",
     "hxheap",
     "hxmem",
@@ -1824,6 +1829,7 @@ fn usage() -> ExitCode {
          --kvm                             x86_64: run under KVM with the host CPU (needed for VMX guests)\n  \
          --cpu <max|cortex-a53>            aarch64: cortex-a53 also means GICv2, like small boards\n  \
          --first-start                     installed: an image without an account, made in the first start\n  \
+         --encrypted                       installed: a system disk behind a password\n  \
          --serial                          installed: no screen and no keyboard, log in over the serial port\n  \
          --u-boot <u-boot.bin>             aarch64: start through this qemu_arm64 U-Boot instead of EDK2\n  \
          --tcg                             run: stay on TCG even when /dev/kvm is usable\n  \
@@ -1878,6 +1884,7 @@ fn main() -> ExitCode {
         cpu: ArmCpu::Max,
         serial_only: false,
         first_start: false,
+        encrypted: false,
         u_boot: None,
         ports: false,
         system: false,
@@ -1954,6 +1961,7 @@ fn main() -> ExitCode {
             },
             "--kvm" => opts.kvm = true,
             "--first-start" => opts.first_start = true,
+            "--encrypted" => opts.encrypted = true,
             "--serial" => opts.serial_only = true,
             "--cpu" => match args.next().as_deref().and_then(ArmCpu::parse) {
                 Some(cpu) => opts.cpu = cpu,

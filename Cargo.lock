@@ -71,6 +71,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxcipher"
+version = "0.1.0"
+
+[[package]]
 name = "hxcon"
 version = "0.1.0"
 dependencies = [
@@ -146,6 +150,7 @@ dependencies = [
  "hxfs-volume",
  "hxproto",
  "hxrt",
+ "hxvault",
 ]
 
 [[package]]
@@ -399,6 +404,7 @@ name = "hxswap"
 version = "0.1.0"
 dependencies = [
  "hxblk-disk",
+ "hxcipher",
  "hxfs-volume",
  "hxproto",
  "hxrt",
@@ -408,6 +414,9 @@ dependencies = [
 [[package]]
 name = "hxswap-store"
 version = "0.1.0"
+dependencies = [
+ "hxcipher",
+]
 
 [[package]]
 name = "hxtime"
@@ -423,6 +432,16 @@ name = "hxtty"
 version = "0.1.0"
 dependencies = [
  "hxproto",
+]
+
+[[package]]
+name = "hxunlock"
+version = "0.1.0"
+dependencies = [
+ "hxcipher",
+ "hxproto",
+ "hxrt",
+ "hxvault",
 ]
 
 [[package]]
@@ -442,6 +461,14 @@ name = "hxusbhost"
 version = "0.1.0"
 dependencies = [
  "hxhid",
+]
+
+[[package]]
+name = "hxvault"
+version = "0.1.0"
+dependencies = [
+ "hxcipher",
+ "hxfs-volume",
 ]
 
 [[package]]
@@ -661,6 +688,7 @@ dependencies = [
  "hxpantry",
  "hxproto",
  "hxsign",
+ "hxvault",
  "hxwlan",
  "microhx-abi",
  "microhx-boot",

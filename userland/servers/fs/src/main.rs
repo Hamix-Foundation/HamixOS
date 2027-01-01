@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod service;
+mod storage;
 
 use alloc::sync::Arc;
 
@@ -12,13 +13,15 @@ use hxfs_volume::{BLOCK, Disk, FsError, Volume, assume_accelerated, is_accelerat
 use hxproto::blk;
 use hxproto::fs::{self, Service};
 use hxproto::transport::{Bulk, Listener};
-use hxrt::cpu::ARM_CRC32;
+use hxrt::cpu::{ARM_AES, ARM_CRC32};
 use hxrt::ipc::Endpoint;
 use hxrt::sync::Mutex;
 use hxrt::{println, thread};
 
 use hxblk_disk::{Device, Port};
+use hxvault::lock_of;
 use service::{Files, Mounted, now};
+use storage::{Storage, Unlocker};
 
 hxrt::main!(main);
 
@@ -47,11 +50,16 @@ fn wanted_volume() -> Result<Option<Uuid>, &'static str> {
     })
 }
 
-fn mount(device: Device, disk: u32, wanted: Option<Uuid>) -> Option<Volume<Device>> {
-    let identity = probe(&mut device.clone()).ok()?;
-    if wanted.is_some_and(|uuid| uuid != identity.uuid) {
-        return None;
+fn open(device: Device, wanted: Option<Uuid>, unlocker: &Unlocker) -> Option<Storage> {
+    let is_wanted = |found: Uuid| wanted.is_none_or(|uuid| uuid == found);
+    if let Some(lock) = lock_of(&mut device.clone()) {
+        return is_wanted(lock.uuid()).then(|| unlocker.open(device, &lock)).flatten();
     }
+    let identity = probe(&mut device.clone()).ok()?;
+    is_wanted(identity.uuid).then_some(Storage::Open(device))
+}
+
+fn mount(device: Storage, disk: u32) -> Option<Volume<Storage>> {
     let mebibytes = device.blocks() * BLOCK as u64 / MIB;
     match Volume::mount(device) {
         Ok(mut volume) => {
@@ -70,7 +78,7 @@ fn mount(device: Device, disk: u32, wanted: Option<Uuid>) -> Option<Volume<Devic
     }
 }
 
-fn find(wanted: Option<Uuid>) -> Option<Volume<Device>> {
+fn find(wanted: Option<Uuid>, unlocker: &Unlocker) -> Option<Volume<Storage>> {
     let client = blk::Client::connect(Endpoint(hxrt::lookup(blk::SERVICE)?)).ok()?;
     let window = Bulk::receive_shared(|index| client.window_page(index)).ok()?;
     let disks = client.disks().ok()?;
@@ -81,7 +89,7 @@ fn find(wanted: Option<Uuid>) -> Option<Volume<Device>> {
         let parts = partitions(&mut whole).unwrap_or_default();
         core::iter::once(whole.clone())
             .chain(parts.into_iter().map(|range| whole.part(range)))
-            .find_map(|device| mount(device, disk, wanted))
+            .find_map(|device| mount(open(device, wanted, unlocker)?, disk))
     })
 }
 
@@ -106,6 +114,9 @@ fn main() -> i32 {
     if hxrt::cpu::features() & ARM_CRC32 != 0 {
         unsafe { assume_accelerated() };
     }
+    if hxrt::cpu::features() & ARM_AES != 0 {
+        unsafe { hxvault::assume_accelerated() };
+    }
     println!(
         "hxfs: checksums by {}",
         if is_accelerated() { "cpu instructions" } else { "tables" }
@@ -117,7 +128,7 @@ fn main() -> i32 {
             return 1;
         }
     };
-    let volume = find(wanted);
+    let volume = find(wanted, &Unlocker::connect());
     let mounted = volume.is_some();
     if !mounted {
         println!("hxfs: no volume");

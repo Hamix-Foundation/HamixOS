@@ -534,6 +534,12 @@ protocol hxslot 1.0
   error 11 Invalid
   error 15 Io
   error 20 NotPermitted
+protocol hxunlock 1.0
+  message 16 unlock(lock: bytes<256>) -> bytes<64>
+  message 17 dismiss() -> ()
+  error 11 Invalid
+  error 12 NoMemory
+  error 15 Io
 protocol hxswap 1.0
   struct Usage { held_bytes: u64, memory_bytes: u64, memory_limit: u64, disk_used: u64, disk_limit: u64 }
   message 16 session() -> cap

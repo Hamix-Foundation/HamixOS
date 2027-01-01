@@ -7,6 +7,7 @@ mod disk;
 
 use alloc::vec::Vec;
 
+use hxcipher::seal::KEY_BYTES;
 use hxproto::holder::Holder;
 use hxproto::swap::{self, Error, SEGMENT_BYTES, Server, Service, Usage};
 use hxproto::transport::{Bulk, Listener};
@@ -15,7 +16,6 @@ use hxrt::ipc::Endpoint;
 use hxrt::println;
 use hxrt::sys::abi::Rights;
 use hxswap_store::partition::CreateError;
-use hxswap_store::seal::KEY_BYTES;
 use hxswap_store::store::{BLOCK, HEADER_BLOCKS, Name, SEGMENT, Store, StoreError};
 
 use disk::Drive;

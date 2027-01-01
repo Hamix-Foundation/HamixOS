@@ -2,8 +2,9 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
+use hxcipher::seal::{KEY_BYTES, Key, TAG_BYTES};
+
 use crate::compress::{Compressor, decompress};
-use crate::seal::{KEY_BYTES, Key, TAG_BYTES};
 
 pub const SEGMENT: usize = 64 * 1024;
 pub const BLOCK: usize = 4096;

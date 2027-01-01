@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxfs_volume::{BLOCK, Disk, DiskError, FsError, Identity, Kind, LABEL_BYTES, Owner, ROOT, Time, Volume};
+use hxvault::{Lock, Locked, TYPICAL_COST};
 
 use crate::cpio::{self, Record};
 use crate::root;
@@ -103,15 +104,27 @@ pub fn new_uuid() -> Result<Uuid, String> {
 
 pub struct System<'a> {
     pub uuid: Uuid,
+    pub disk_password: Option<&'a str>,
     pub records: &'a [Record<'a>],
 }
 
 pub fn install(file: File, start: u64, bytes: u64, system: &System) -> Result<(), String> {
-    let image = Image {
+    let mut image = Image {
         file,
         start,
         blocks: bytes / BLOCK as u64,
     };
+    let Some(password) = system.disk_password else {
+        return fill(image, system);
+    };
+    let master = random()?;
+    let lock = Lock::create(system.uuid, &master, password.as_bytes(), &random()?, TYPICAL_COST)
+        .map_err(|e| format!("cannot lock the disk: {e:?}"))?;
+    hxvault::write_lock(&mut image, &lock).map_err(|e| format!("cannot write the disk lock: {e:?}"))?;
+    fill(Locked::new(image, &master), system)
+}
+
+fn fill(image: impl Disk, system: &System) -> Result<(), String> {
     let identity = identity(system.uuid, RUN_LABEL)?;
     let mut volume = Volume::format(image, identity, now()).map_err(failure)?;
     let mut placed = BTreeMap::new();
@@ -125,7 +138,7 @@ pub fn install(file: File, start: u64, bytes: u64, system: &System) -> Result<()
     }
 }
 
-fn place(volume: &mut Volume<Image>, record: &Record, placed: &mut BTreeMap<u32, u64>) -> Result<(), FsError> {
+fn place(volume: &mut Volume<impl Disk>, record: &Record, placed: &mut BTreeMap<u32, u64>) -> Result<(), FsError> {
     let (parents, name) = record.name.rsplit_once('/').unwrap_or(("", record.name));
     let dir = parents
         .split('/')

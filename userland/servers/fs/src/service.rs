@@ -8,10 +8,10 @@ use hxproto::{Bytes, Caller, Cap, time};
 use hxrt::println;
 use hxrt::sync::Mutex;
 
-use hxblk_disk::Device;
+use crate::storage::Storage;
 
 type Name = Bytes<NAME_BYTES>;
-pub type Mounted = Arc<Mutex<Option<Volume<Device>>>>;
+pub type Mounted = Arc<Mutex<Option<Volume<Storage>>>>;
 
 const SECTORS_PER_BLOCK: u64 = BLOCK as u64 / vfs::BLOCK_BYTES;
 
@@ -56,7 +56,7 @@ fn wire(t: Time) -> vfs::Time {
 }
 
 impl Files {
-    fn with<R>(&self, action: impl FnOnce(&mut Volume<Device>) -> Result<R, FsError>) -> Result<R, Error> {
+    fn with<R>(&self, action: impl FnOnce(&mut Volume<Storage>) -> Result<R, FsError>) -> Result<R, Error> {
         let mut guard = self.volume.lock();
         let volume = guard.as_mut().ok_or(Error::Absent)?;
         volume.set_time(now());

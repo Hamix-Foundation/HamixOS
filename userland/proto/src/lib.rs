@@ -9,6 +9,7 @@ pub mod console;
 pub mod cred;
 mod describe;
 pub mod device;
+pub mod disk_key;
 pub mod drafts;
 pub mod fs;
 #[cfg(target_os = "hamixos")]
@@ -70,6 +71,7 @@ pub const PROTOCOLS: &[&Protocol] = &[
     &time::PROTOCOL,
     &selftest::PROTOCOL,
     &slot::PROTOCOL,
+    &disk_key::PROTOCOL,
     &swap::PROTOCOL,
     &window::PROTOCOL,
     &net::PROTOCOL,

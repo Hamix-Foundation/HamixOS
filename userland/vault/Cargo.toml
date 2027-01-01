@@ -1,0 +1,16 @@
+[package]
+name = "hxvault"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+bench = false
+
+[dependencies]
+hxcipher = { path = "../cipher" }
+hxfs-volume = { path = "../fs" }
+
+[lints]
+workspace = true

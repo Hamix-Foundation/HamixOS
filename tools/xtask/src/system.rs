@@ -421,7 +421,21 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
         serial,
     };
     machine.qmp("{\"execute\":\"qmp_capabilities\"}")?;
+    if opts.encrypted {
+        open_disk(&mut machine, !opts.serial_only)?;
+    }
     Ok(machine)
+}
+
+fn open_disk(machine: &mut Machine, has_screen: bool) -> Result<(), String> {
+    machine.expect(DISK_PROMPT, BOOT_BUDGET)?;
+    machine.type_secret("wrong")?;
+    machine.expect("Wrong password", STEP_BUDGET)?;
+    if has_screen {
+        machine.snapshot("disk-password")?;
+    }
+    machine.answer_secret(DISK_PROMPT, DISK_PASSWORD)?;
+    machine.expect("The disk is open", STEP_BUDGET)
 }
 
 fn dump_screen(machine: &mut Machine, dump: &Path, device: Option<&str>) -> Result<Image, String> {
@@ -2132,6 +2146,8 @@ pub fn installed_volume(arch: Arch) -> PathBuf {
 
 const INSTALLED_USER: &str = "oleh";
 const INSTALLED_PASSWORD: &str = "installed-secret";
+const DISK_PASSWORD: &str = "disk-secret";
+const DISK_PROMPT: &str = "Disk password: ";
 const INSTALLED_HOST: &str = "test-board";
 const INSTALLED_MIB: u64 = 512;
 const ROOM_FOR_SWAP_MIB: u64 = 256;
@@ -2144,6 +2160,7 @@ pub fn installed(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         password: INSTALLED_PASSWORD.into(),
     });
     plan.mebibytes = INSTALLED_MIB;
+    plan.disk_password = opts.encrypted.then(|| DISK_PASSWORD.into());
     let image = installed_volume(opts.arch);
     let newer = format!("{}.1", release::version());
     let repository = crate::pantry::build(opts, &newer, &crate::root().join("target/pantry/system"))?
