@@ -13,7 +13,7 @@ use hxproto::proc::{
 use hxproto::proc::{LoadAverage, msg};
 use hxproto::time;
 use hxproto::{Bytes, Caller, Cap, Dispatch, Protocol, Reader, Response, Status, rule};
-use hxproto::{audio, initrd, net, proc, role, vfs};
+use hxproto::{audio, battery, gpu_info, initrd, net, proc, role, swap, vfs, window};
 use hxrt::ipc::{Endpoint, Msg};
 use hxrt::space;
 use hxrt::sync::Mutex;
@@ -23,6 +23,8 @@ use hxrt::sys::abi::{CPtr, Rights};
 use hxrt::sys::invoke::cnode_describe;
 
 use hxrt::hxabi::start::{FillError, Inheritance, Limit, Limits};
+
+const TIME: &str = "/svc/time";
 
 const _: () = assert!(LAUNCH_BYTES == hxrt::hxabi::start::LAUNCH_BYTES);
 const SCRIPT_MARK: &[u8] = b"#!";
@@ -288,9 +290,12 @@ impl Processes {
 
     fn names_for(&self, pid: u64, credentials: &Credentials, promises: Promises) -> Vec<NameGrant<'static>> {
         let promised = |name: &str| match name {
+            swap::SERVICE | TIME => true,
             net::SERVICE => promises.meets(Promises::INTERNET.or(Promises::NAMES)),
             audio::SERVICE => promises.meets(Promises::SOUND),
-            _ => true,
+            window::SERVICE => promises.meets(Promises::LOCAL_SOCKETS),
+            battery::SERVICE | gpu_info::SERVICE => promises.meets(Promises::STATISTICS),
+            _ => !promises.is_limited(),
         };
         let allowed =
             |n: &&NameGrant| n.name != CLOCK && (pid == INIT_PID || !FOR_INIT.contains(&n.name)) && promised(n.name);

@@ -379,8 +379,11 @@ impl Vfs {
     }
 
     pub fn promises_of(&self, badge: usize) -> Promises {
-        let known = self.table.resolve(badge).and_then(|h| self.table.promises(h));
-        known.unwrap_or(Promises::ALL)
+        match self.table.resolve(badge).and_then(|h| self.table.promises(h)) {
+            Ok(promises) => promises,
+            Err(_) if badge & HANDLE_BADGE == 0 => Promises::ALL,
+            Err(_) => Promises::NONE,
+        }
     }
 
     fn may_open(&self, caller: &Caller, (base, path): (Vnode, &[u8]), flags: u32) -> Result<(), Error> {

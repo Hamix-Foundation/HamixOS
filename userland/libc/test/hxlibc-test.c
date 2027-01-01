@@ -8144,6 +8144,7 @@ static void only_stdio(void)
 	int fds[2], fd = open("/etc/passwd", O_RDONLY);
 
 	expect(fd >= 0 && pledge("stdio", NULL) == 0);
+	expect(hxseat_give(getuid()) == -1 && errno == EIO);
 	expect(read(fd, &byte, 1) == 1 && close(fd) == 0);
 	expect(pipe(fds) == 0 && write(fds[1], "a", 1) == 1 && read(fds[0], &byte, 1) == 1);
 	expect(open("/etc/passwd", O_RDONLY) == -1 && errno == EPERM);
