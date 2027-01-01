@@ -197,8 +197,9 @@ pub mod ioport {
 pub mod features {
     use core::arch::asm;
 
-    use microhx_abi::bootinfo::extra::cpu::{ARM_CRC32, ARM_RANDOM};
+    use microhx_abi::bootinfo::extra::cpu::{ARM_AES, ARM_CRC32, ARM_RANDOM};
 
+    const AES: u32 = 4;
     const CRC32: u32 = 16;
     const RANDOM: u32 = 60;
 
@@ -213,7 +214,7 @@ pub mod features {
     }
 
     pub fn for_user() -> u64 {
-        [(CRC32, ARM_CRC32), (RANDOM, ARM_RANDOM)]
+        [(AES, ARM_AES), (CRC32, ARM_CRC32), (RANDOM, ARM_RANDOM)]
             .into_iter()
             .filter(|&(field, _)| implements(field))
             .fold(0, |all, (_, bit)| all | bit)

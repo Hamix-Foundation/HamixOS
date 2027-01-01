@@ -266,7 +266,7 @@ pub fn body(out: &mut impl Write) -> Result {
         );
         {
             use crate::bootinfo::extra::cpu::*;
-            consts!(out, "cpu", ARM_CRC32, ARM_RANDOM);
+            consts!(out, "cpu", ARM_CRC32, ARM_RANDOM, ARM_AES);
         }
         {
             use crate::bootinfo::extra::pixel::*;

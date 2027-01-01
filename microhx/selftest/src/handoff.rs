@@ -152,7 +152,7 @@ pub fn test_records(env: &mut Env) {
             ),
             extra::CPU_FEATURES => {
                 let known = match cfg!(target_arch = "aarch64") {
-                    true => extra::cpu::ARM_CRC32 | extra::cpu::ARM_RANDOM,
+                    true => extra::cpu::ARM_AES | extra::cpu::ARM_CRC32 | extra::cpu::ARM_RANDOM,
                     false => 0,
                 };
                 check!(

@@ -93,6 +93,7 @@ pub mod extra {
     pub mod cpu {
         pub const ARM_CRC32: u64 = 1 << 0;
         pub const ARM_RANDOM: u64 = 1 << 1;
+        pub const ARM_AES: u64 = 1 << 2;
     }
 
     pub mod pixel {
