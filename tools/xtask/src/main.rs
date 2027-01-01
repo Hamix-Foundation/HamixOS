@@ -456,6 +456,7 @@ impl ArmCpu {
 
 #[derive(Clone)]
 struct Options {
+    single_screen: bool,
     needs_messages: bool,
     arch: Arch,
     board: Board,
@@ -1271,7 +1272,11 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
                 .arg(format!("sig=SSDT,rev=2,data={}", battery::table()?.display()));
         }
         if !opts.serial_only {
-            cmd.args(["-device", "virtio-gpu-pci,id=vgpu"]);
+            let card = match opts.single_screen && opts.arch == Arch::X86_64 {
+                true => "virtio-vga,id=vgpu",
+                false => "virtio-gpu-pci,id=vgpu",
+            };
+            cmd.args(["-device", card]);
         }
         match opts.net {
             NetCard::Radio => cmd.args(radio::start(opts.arch, "net0")?),
@@ -1861,6 +1866,7 @@ fn main() -> ExitCode {
         menu_timeout: 3,
         iommu: Iommu::Auto,
         needs_messages: false,
+        single_screen: false,
         disk: DiskBus::Virtio,
         sound: SoundCard::Virtio,
         net: NetCard::Virtio,
@@ -2038,6 +2044,7 @@ fn main() -> ExitCode {
                 },
                 menu_timeout: 1,
                 system,
+                single_screen: true,
                 desktop: system && !nographic,
                 graphics: !nographic,
                 commands: opts.commands.clone(),

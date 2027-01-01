@@ -1541,6 +1541,7 @@ fn pictures(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
     machine.snapshot("pictures-zoomed")?;
     machine.press("ctrl-q")?;
     machine.expect("nook-pictures: closed", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
     machine.press("ctrl-q")?;
     machine.expect("nook-files: closed", STEP_BUDGET)?;
     std::thread::sleep(HOVER_SETTLE);

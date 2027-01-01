@@ -87,6 +87,14 @@ fn framebuffer(devices: &device::Client, pool: &Arc<Pool>) -> Result<Output, &'s
     ))
 }
 
+fn belongs_to_virtio(devices: &device::Client) -> bool {
+    let Ok(screen) = devices.framebuffer() else {
+        return false;
+    };
+    let found = pci::find_all(devices, |f| f.ids() == (virtio::VENDOR, virtio_gpu::DEVICE));
+    found.is_ok_and(|functions| functions.iter().any(|f| f.bar(0) == Ok(screen.base)))
+}
+
 fn virtio_outputs(devices: &device::Client, pool: &Arc<Pool>) -> Vec<Output> {
     let found = pci::find_all(devices, |f| f.ids() == (virtio::VENDOR, virtio_gpu::DEVICE));
     let functions = found.unwrap_or_default();
@@ -413,18 +421,19 @@ fn main() -> i32 {
         return 1;
     };
     Adapters::find(&devices).serve();
-    let mut outputs = Vec::new();
-    match framebuffer(&devices, &pool) {
-        Ok(mut screen) => {
-            screen.backlight = Backlight::find(&devices);
-            if let Some(backlight) = &screen.backlight {
-                println!("hxgpu: backlight at {}%", backlight.percent());
+    let mut outputs = virtio_outputs(&devices, &pool);
+    if outputs.is_empty() || !belongs_to_virtio(&devices) {
+        match framebuffer(&devices, &pool) {
+            Ok(mut screen) => {
+                screen.backlight = Backlight::find(&devices);
+                if let Some(backlight) = &screen.backlight {
+                    println!("hxgpu: backlight at {}%", backlight.percent());
+                }
+                outputs.insert(0, screen);
             }
-            outputs.push(screen);
+            Err(e) => println!("hxgpu: {e}"),
         }
-        Err(e) => println!("hxgpu: {e}"),
     }
-    outputs.extend(virtio_outputs(&devices, &pool));
     for (i, o) in outputs.iter().enumerate() {
         println!("hxgpu: output {i}: {} {}x{}", o.name, o.width, o.height);
     }
