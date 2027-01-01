@@ -3,8 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hxpantry::index::render_public_key;
-use hxpantry::{INDEX_FILE, Index, Package, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature, tar};
+use hxpantry::{Index, ListFiles, PACKAGE_LIST, Package, SYSTEM_LIST, SecretKey, Signature, tar};
 
 use crate::board::Board;
 use crate::{Arch, Options, builder, ports, release, root, userland};
@@ -98,7 +97,7 @@ pub fn check_url(url: &str) -> Result<(), String> {
 }
 
 pub fn public_key_text() -> Result<String, String> {
-    Ok(render_public_key(&hxsign::public_key(&signing_seed()?)))
+    Ok(SecretKey::new(&signing_seed()?).public().render())
 }
 
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -208,7 +207,7 @@ pub fn default_output() -> PathBuf {
 
 pub fn build(base: &Options, version: &str, out: &Path) -> Result<PathBuf, String> {
     let (arch, with_ports) = (base.arch, base.ports);
-    let seed = signing_seed()?;
+    let key = SecretKey::new(&signing_seed()?);
     let programs = stripped_programs(arch)?;
     let mut recipes = vec![clicker(&programs)];
     if with_ports {
@@ -226,7 +225,7 @@ pub fn build(base: &Options, version: &str, out: &Path) -> Result<PathBuf, Strin
         let (bytes, installed_size) = archive(recipe)?;
         packages.push(publish(&dir, recipe, arch, &bytes, installed_size)?);
     }
-    write_index(&dir, arch, &seed, (INDEX_FILE, SIGNATURE_FILE), packages)?;
+    write_index(&dir, arch, &key, PACKAGE_LIST, packages)?;
     let mut systems = Vec::new();
     for &board in Board::on(arch) {
         let bytes = builder::update(version, board, base)?;
@@ -239,7 +238,7 @@ pub fn build(base: &Options, version: &str, out: &Path) -> Result<PathBuf, Strin
         };
         systems.push(publish(&dir, &recipe, arch, &bytes, bytes.len() as u64)?);
     }
-    write_index(&dir, arch, &seed, (SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE), systems)?;
+    write_index(&dir, arch, &key, SYSTEM_LIST, systems)?;
     println!("pantry: signed lists in {}", dir.display());
     Ok(dir)
 }
@@ -270,8 +269,8 @@ fn publish(dir: &Path, recipe: &Recipe, arch: Arch, bytes: &[u8], installed_size
 fn write_index(
     dir: &Path,
     arch: Arch,
-    seed: &[u8; SEED_BYTES],
-    (index_file, signature_file): (&str, &str),
+    key: &SecretKey,
+    files: ListFiles,
     packages: Vec<Package>,
 ) -> Result<(), String> {
     let serial = SystemTime::now()
@@ -286,7 +285,10 @@ fn write_index(
     };
     let text = index.render();
     Index::parse(&text).map_err(|e| format!("generated index does not parse: {e:?}"))?;
-    let signature = Signature::create(REPOSITORY, seed, text.as_bytes());
-    std::fs::write(dir.join(index_file), &text).map_err(|e| format!("{index_file}: {e}"))?;
-    std::fs::write(dir.join(signature_file), signature.render()).map_err(|e| format!("{signature_file}: {e}"))
+    let signature = Signature::create(REPOSITORY, key, text.as_bytes()).render();
+    files
+        .all()
+        .into_iter()
+        .zip([text, signature.classic, signature.lasting])
+        .try_for_each(|(file, data)| std::fs::write(dir.join(file), data).map_err(|e| format!("{file}: {e}")))
 }

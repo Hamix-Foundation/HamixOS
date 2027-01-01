@@ -4,10 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hxpantry::index::parse_public_key;
-use hxpantry::{
-    INDEX_FILE, Index, IndexError, Package, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature,
-};
+use hxpantry::{Index, IndexError, ListFiles, PACKAGE_LIST, Package, PublicKey, SYSTEM_LIST, Signature};
 
 use crate::fetch;
 use crate::http::{HttpError, Url};
@@ -17,7 +14,7 @@ pub const KEYS: &str = "/etc/pantry/keys";
 pub const CACHE: &str = "/var/cache/pantry";
 const NOT_FOUND: u16 = 404;
 const INDEX_LIMIT: u64 = 16 * 1024 * 1024;
-const SIGNATURE_LIMIT: u64 = 4096;
+const SIGNATURE_LIMIT: u64 = 32 * 1024;
 const SECONDS_PER_DAY: u64 = 86_400;
 const STALE_AFTER_DAYS: u64 = 60;
 
@@ -93,10 +90,10 @@ enum List {
 }
 
 impl List {
-    const fn files(self) -> (&'static str, &'static str) {
+    const fn files(self) -> ListFiles {
         match self {
-            Self::Packages => (INDEX_FILE, SIGNATURE_FILE),
-            Self::System => (SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE),
+            Self::Packages => PACKAGE_LIST,
+            Self::System => SYSTEM_LIST,
         }
     }
 
@@ -188,19 +185,26 @@ pub fn drop_repository(name: &str) -> Result<(), RepoError> {
     replace_file(Path::new(REPOSITORIES), kept.as_bytes())
 }
 
-fn verified(repository: &Repository, list: List, index: &[u8], signature: &[u8]) -> Result<Index, RepoError> {
-    let name = &repository.name;
-    let text = std::str::from_utf8(signature).map_err(|_| RepoError::BadSignature(name.clone()))?;
-    let signature = Signature::parse(text).map_err(|e| RepoError::Index(name.clone(), e))?;
+struct Signed {
+    index: Vec<u8>,
+    signature: Vec<u8>,
+    lasting_signature: Option<Vec<u8>>,
+}
+
+fn verified(repository: &Repository, list: List, signed: &Signed) -> Result<Index, RepoError> {
+    let (name, index) = (&repository.name, &signed.index);
+    let text = |bytes| std::str::from_utf8(bytes).map_err(|_| RepoError::BadSignature(name.clone()));
+    let lasting = signed.lasting_signature.as_deref().map(text).transpose()?;
+    let signature =
+        Signature::parse(text(&signed.signature)?, lasting).map_err(|e| RepoError::Index(name.clone(), e))?;
     let key_path = Path::new(KEYS).join(format!("{}.pub", signature.key));
     let key_text =
         fs::read_to_string(&key_path).map_err(|_| RepoError::Untrusted(name.clone(), signature.key.clone()))?;
-    let key = parse_public_key(&key_text).map_err(|e| RepoError::Index(name.clone(), e))?;
+    let key = PublicKey::parse(&key_text).map_err(|e| RepoError::Index(name.clone(), e))?;
     if !signature.verifies(&key, index) {
         return Err(RepoError::BadSignature(name.clone()));
     }
-    let text = std::str::from_utf8(index).map_err(|_| RepoError::BadSignature(name.clone()))?;
-    let parsed = Index::parse(text).map_err(|e| RepoError::Index(name.clone(), e))?;
+    let parsed = Index::parse(text(index)?).map_err(|e| RepoError::Index(name.clone(), e))?;
     match parsed.repository == *name && parsed.arch == ARCH && list.holds(&parsed) {
         true => Ok(parsed),
         false => Err(RepoError::Mismatch(name.clone())),
@@ -209,11 +213,16 @@ fn verified(repository: &Repository, list: List, index: &[u8], signature: &[u8])
 
 fn cached(repository: &Repository, list: List) -> Result<Option<Index>, RepoError> {
     let dir = repository.cache_dir();
-    let (index_file, signature_file) = list.files();
-    let (Ok(index), Ok(signature)) = (fs::read(dir.join(index_file)), fs::read(dir.join(signature_file))) else {
+    let files = list.files();
+    let (Ok(index), Ok(signature)) = (fs::read(dir.join(files.index)), fs::read(dir.join(files.signature))) else {
         return Ok(None);
     };
-    verified(repository, list, &index, &signature).map(Some)
+    let signed = Signed {
+        index,
+        signature,
+        lasting_signature: fs::read(dir.join(files.lasting_signature)).ok(),
+    };
+    verified(repository, list, &signed).map(Some)
 }
 
 pub fn days_since_signed(index: &Index) -> Option<u64> {
@@ -233,14 +242,20 @@ pub fn update(repository: &Repository) -> Result<Index, RepoError> {
 }
 
 fn update_list(repository: &Repository, list: List) -> Result<Index, RepoError> {
-    let (index_file, signature_file) = list.files();
+    let files = list.files();
     let fetch = |file: &str, limit| {
         let url = repository.arch_url().join(file);
         fetch::get(&url, limit).map_err(|e| RepoError::Http(url.to_string(), e))
     };
-    let index = fetch(index_file, INDEX_LIMIT)?;
-    let signature = fetch(signature_file, SIGNATURE_LIMIT)?;
-    let fresh = verified(repository, list, &index, &signature)?;
+    let signed = Signed {
+        index: fetch(files.index, INDEX_LIMIT)?,
+        signature: fetch(files.signature, SIGNATURE_LIMIT)?,
+        lasting_signature: match fetch(files.lasting_signature, SIGNATURE_LIMIT) {
+            Err(RepoError::Http(_, HttpError::Status(NOT_FOUND))) => None,
+            found => Some(found?),
+        },
+    };
+    let fresh = verified(repository, list, &signed)?;
     if let Ok(Some(old)) = cached(repository, list)
         && old.serial > fresh.serial
     {
@@ -248,7 +263,13 @@ fn update_list(repository: &Repository, list: List) -> Result<Index, RepoError> 
     }
     let dir = repository.cache_dir();
     fs::create_dir_all(&dir).map_err(|e| RepoError::Io(dir.clone(), e))?;
-    for (file, data) in [(signature_file, &signature), (index_file, &index)] {
+    let lasting_signature = signed.lasting_signature.unwrap_or_default();
+    for (file, data) in files
+        .all()
+        .into_iter()
+        .zip([&signed.index, &signed.signature, &lasting_signature])
+        .rev()
+    {
         replace_file(&dir.join(file), data)?;
     }
     Ok(fresh)

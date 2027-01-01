@@ -16,6 +16,7 @@ pub const MENU_TIMEOUT: u32 = 30;
 const MENU_COUNTDOWN: &str = "Booting the selected entry in";
 const BOOT_BUDGET: Duration = Duration::from_secs(300);
 const STEP_BUDGET: Duration = Duration::from_secs(90);
+const DOWNLOAD_BUDGET: Duration = Duration::from_secs(900);
 const SWAP_BUDGET: Duration = Duration::from_secs(600);
 const SWAP_HELD: &str = "hxlibc-test: swap held";
 const VULKAN_BUDGET: Duration = Duration::from_secs(300);
@@ -2269,6 +2270,11 @@ fn as_administrator(machine: &mut Machine, command: &str, answer: &str) -> Resul
     machine.expect(answer, STEP_BUDGET)
 }
 
+fn upgrade_as_administrator(machine: &mut Machine, answer: &str) -> Result<(), String> {
+    as_administrator(machine, "pantry upgrade", "to download)")?;
+    machine.expect(answer, DOWNLOAD_BUDGET)
+}
+
 fn shut_down(machine: &mut Machine) -> Result<(), String> {
     as_administrator(machine, "poweroff", "\n")?;
     stops(machine)
@@ -2364,7 +2370,7 @@ fn upgrade_system(opts: &Options, scratch: &Path, repository: PathBuf, newer: &s
     as_administrator(&mut machine, "pantry system rollback", "there is no other system")?;
     as_administrator(&mut machine, &at("damaged"), "run `pantry update`")?;
     as_administrator(&mut machine, "pantry update", "signature verified)")?;
-    as_administrator(&mut machine, "pantry upgrade", "does not match the signed index")?;
+    upgrade_as_administrator(&mut machine, "does not match the signed index")?;
     as_administrator(&mut machine, &at("good"), "run `pantry update`")?;
     as_administrator(&mut machine, "pantry update", "signature verified)")?;
     as_administrator(
@@ -2372,11 +2378,7 @@ fn upgrade_system(opts: &Options, scratch: &Path, repository: PathBuf, newer: &s
         "pantry system",
         &format!("offered:     HamixOS {newer} from main"),
     )?;
-    as_administrator(
-        &mut machine,
-        "pantry upgrade",
-        &format!("HamixOS {newer} is ready, restart to use it"),
-    )?;
+    upgrade_as_administrator(&mut machine, &format!("HamixOS {newer} is ready, restart to use it"))?;
     as_administrator(&mut machine, "pantry upgrade", "waits for a restart")?;
     machine.run_at(USER_PROMPT, "cat /usr/release", &format!("\nversion {current}"))?;
     shut_down(&mut machine)

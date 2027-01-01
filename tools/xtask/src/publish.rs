@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hxpantry::index::parse_public_key;
-use hxpantry::{INDEX_FILE, Index, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature};
+use hxpantry::{Index, ListFiles, PACKAGE_LIST, PublicKey, SYSTEM_LIST, Signature};
 
 use crate::{Arch, Options, pantry, release, run_step};
 
-const LISTS: [(&str, &str); 2] = [(INDEX_FILE, SIGNATURE_FILE), (SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE)];
+const LISTS: [ListFiles; 2] = [PACKAGE_LIST, SYSTEM_LIST];
 const DESTINATION_FILE: &str = "destination";
 const PUBLIC_MODES: &str = "--chmod=D755,F644";
 const ANSWER_SECONDS: &str = "20";
@@ -56,10 +55,12 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn verify_list(dir: &Path, arch: &str, key: &[u8; 32], (index, signature): (&str, &str)) -> Result<Index, String> {
+fn verify_list(dir: &Path, arch: &str, key: &PublicKey, files: ListFiles) -> Result<Index, String> {
+    let index = files.index;
     let bytes = read(&dir.join(index))?;
-    let signature = String::from_utf8(read(&dir.join(signature))?).map_err(|e| format!("{signature}: {e}"))?;
-    let signature = Signature::parse(&signature).map_err(|e| format!("{index}: bad signature: {e:?}"))?;
+    let text = |file: &str| String::from_utf8(read(&dir.join(file))?).map_err(|e| format!("{file}: {e}"));
+    let signature = Signature::parse(&text(files.signature)?, Some(&text(files.lasting_signature)?))
+        .map_err(|e| format!("{index}: bad signature: {e:?}"))?;
     if signature.key != pantry::REPOSITORY || !signature.verifies(key, &bytes) {
         return Err(format!("{index}: the signature does not belong to this key"));
     }
@@ -78,7 +79,7 @@ fn verify_list(dir: &Path, arch: &str, key: &[u8; 32], (index, signature): (&str
     Ok(list)
 }
 
-fn verify(dir: &Path, arch: &str, key: &[u8; 32]) -> Result<(), String> {
+fn verify(dir: &Path, arch: &str, key: &PublicKey) -> Result<(), String> {
     LISTS
         .into_iter()
         .try_for_each(|list| verify_list(dir, arch, key, list).map(drop))
@@ -97,8 +98,8 @@ fn copy(dir: &Path, to: &str, dry_run: bool, rules: &[&str]) -> Command {
 
 fn upload(dir: &Path, to: &str, choices: Choices) -> Result<(), String> {
     let without_lists: Vec<String> = LISTS
-        .iter()
-        .flat_map(|(index, signature)| [index, signature])
+        .into_iter()
+        .flat_map(ListFiles::all)
         .map(|file| format!("--exclude=/{file}"))
         .collect();
     let without_lists: Vec<&str> = without_lists.iter().map(String::as_str).collect();
@@ -112,7 +113,7 @@ fn upload(dir: &Path, to: &str, choices: Choices) -> Result<(), String> {
 }
 
 fn check_site(dir: &Path, arch: Arch) -> Result<(), String> {
-    for file in LISTS.into_iter().flat_map(|(index, signature)| [index, signature]) {
+    for file in LISTS.into_iter().flat_map(ListFiles::all) {
         let url = format!("{}/{}/{file}", pantry::DEFAULT_URL, arch.name());
         let answer = Command::new("curl")
             .args(["-sS", "--fail", "--max-time", ANSWER_SECONDS, "--", &url])
@@ -146,7 +147,7 @@ pub fn command(arches: &[Arch], base: &Options, choices: Choices) -> Result<(), 
         }
     }
     let key = pantry::public_key_text()?;
-    let key = parse_public_key(&key).map_err(|e| format!("the public key: {e:?}"))?;
+    let key = PublicKey::parse(&key).map_err(|e| format!("the public key: {e:?}"))?;
     for arch in arches {
         verify(&repository.join(arch.name()), arch.name(), &key)?;
     }
@@ -164,7 +165,7 @@ pub fn command(arches: &[Arch], base: &Options, choices: Choices) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hxpantry::Package;
+    use hxpantry::{Package, SecretKey};
 
     const SEED: [u8; 32] = [7; 32];
 
@@ -176,7 +177,8 @@ mod tests {
 
     fn repository(name: &str) -> PathBuf {
         let dir = scratch(name);
-        for (index, signature) in LISTS {
+        for files in LISTS {
+            let index = files.index;
             let archive = format!("{}-1.0-x86_64.tar", index.to_lowercase());
             std::fs::write(dir.join(&archive), b"archive").unwrap();
             let text = Index {
@@ -196,9 +198,10 @@ mod tests {
                 }],
             }
             .render();
-            let signed = Signature::create(pantry::REPOSITORY, &SEED, text.as_bytes());
+            let signed = Signature::create(pantry::REPOSITORY, &SecretKey::new(&SEED), text.as_bytes()).render();
             std::fs::write(dir.join(index), &text).unwrap();
-            std::fs::write(dir.join(signature), signed.render()).unwrap();
+            std::fs::write(dir.join(files.signature), signed.classic).unwrap();
+            std::fs::write(dir.join(files.lasting_signature), signed.lasting).unwrap();
         }
         dir
     }
@@ -217,11 +220,11 @@ mod tests {
 
     #[test]
     fn only_intact_repositories_are_published() {
-        let key = hxsign::public_key(&SEED);
+        let key = SecretKey::new(&SEED).public();
         let dir = repository("intact");
         assert_eq!(verify(&dir, "x86_64", &key), Ok(()));
         assert!(verify(&dir, "aarch64", &key).is_err());
-        assert!(verify(&dir, "x86_64", &hxsign::public_key(&[8; 32])).is_err());
+        assert!(verify(&dir, "x86_64", &SecretKey::new(&[8; 32]).public()).is_err());
         std::fs::write(dir.join("index-1.0-x86_64.tar"), b"changed").unwrap();
         assert!(verify(&dir, "x86_64", &key).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -240,7 +243,7 @@ mod tests {
         assert!(!site.join("x86_64/INDEX").exists());
         upload(&dir, &to, Choices::default()).unwrap();
         assert_eq!(
-            verify(&site.join("x86_64"), "x86_64", &hxsign::public_key(&SEED)),
+            verify(&site.join("x86_64"), "x86_64", &SecretKey::new(&SEED).public()),
             Ok(())
         );
         std::fs::write(&old, b"old").unwrap();

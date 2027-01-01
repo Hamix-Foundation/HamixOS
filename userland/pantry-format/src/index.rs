@@ -2,12 +2,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use hxsign::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
-
 use crate::{archive_name, valid_name, valid_version};
 
 const MAGIC: &str = "pantry-index 1";
-const SIGNATURE_SCHEME: &str = "ed25519";
 const MAX_SUMMARY: usize = 200;
 const MAX_PACKAGES: usize = 4096;
 
@@ -47,12 +44,6 @@ pub struct Index {
     pub arch: String,
     pub serial: u64,
     pub packages: Vec<Package>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signature {
-    pub key: String,
-    pub bytes: [u8; SIGNATURE_BYTES],
 }
 
 #[derive(Default)]
@@ -219,60 +210,4 @@ fn push(packages: &mut Vec<Package>, package: Package, line: usize) -> Result<()
     }
     packages.push(package);
     Ok(())
-}
-
-impl Signature {
-    pub fn parse(text: &str) -> Result<Self, IndexError> {
-        let mut words = text.split_ascii_whitespace();
-        let (Some(SIGNATURE_SCHEME), Some(key), Some(hex), None) =
-            (words.next(), words.next(), words.next(), words.next())
-        else {
-            return Err(IndexError::Signature);
-        };
-        if !valid_name(key) {
-            return Err(IndexError::Key);
-        }
-        Ok(Self {
-            key: key.to_string(),
-            bytes: hxsign::from_hex(hex.as_bytes()).ok_or(IndexError::Signature)?,
-        })
-    }
-
-    pub fn create(key: &str, secret: &[u8; hxsign::SECRET_KEY_BYTES], index: &[u8]) -> Self {
-        Self {
-            key: key.to_string(),
-            bytes: hxsign::sign(secret, index),
-        }
-    }
-
-    pub fn render(&self) -> String {
-        let mut hex = [0u8; 2 * SIGNATURE_BYTES];
-        let digits = hxsign::to_hex(&self.bytes, &mut hex).unwrap_or(0);
-        alloc::format!(
-            "{SIGNATURE_SCHEME} {} {}\n",
-            self.key,
-            core::str::from_utf8(&hex[..digits]).unwrap_or_default()
-        )
-    }
-
-    pub fn verifies(&self, public: &[u8; PUBLIC_KEY_BYTES], index: &[u8]) -> bool {
-        hxsign::verify(public, index, &self.bytes)
-    }
-}
-
-pub fn parse_public_key(text: &str) -> Result<[u8; PUBLIC_KEY_BYTES], IndexError> {
-    let mut words = text.split_ascii_whitespace();
-    match (words.next(), words.next(), words.next()) {
-        (Some(SIGNATURE_SCHEME), Some(hex), None) => hxsign::from_hex(hex.as_bytes()).ok_or(IndexError::Key),
-        _ => Err(IndexError::Key),
-    }
-}
-
-pub fn render_public_key(public: &[u8; PUBLIC_KEY_BYTES]) -> String {
-    let mut hex = [0u8; 2 * PUBLIC_KEY_BYTES];
-    let digits = hxsign::to_hex(public, &mut hex).unwrap_or(0);
-    alloc::format!(
-        "{SIGNATURE_SCHEME} {}\n",
-        core::str::from_utf8(&hex[..digits]).unwrap_or_default()
-    )
 }

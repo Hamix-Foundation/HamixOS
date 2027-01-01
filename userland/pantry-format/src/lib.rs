@@ -5,19 +5,40 @@ extern crate alloc;
 pub mod cpio;
 pub mod index;
 pub mod release;
+mod signature;
 pub mod tar;
 pub mod version;
 
-pub use index::{Index, IndexError, Package, Signature};
+pub use index::{Index, IndexError, Package};
+pub use signature::{PublicKey, SecretKey, Signature, SignatureFiles};
 pub use version::compare_versions;
 
 pub const INSTALL_PREFIX: &str = "usr/local/";
-pub const INDEX_FILE: &str = "INDEX";
-pub const SIGNATURE_FILE: &str = "INDEX.sig";
-pub const SYSTEM_INDEX_FILE: &str = "SYSTEM";
-pub const SYSTEM_SIGNATURE_FILE: &str = "SYSTEM.sig";
+pub const PACKAGE_LIST: ListFiles = ListFiles {
+    index: "INDEX",
+    signature: "INDEX.sig",
+    lasting_signature: "INDEX.slh",
+};
+pub const SYSTEM_LIST: ListFiles = ListFiles {
+    index: "SYSTEM",
+    signature: "SYSTEM.sig",
+    lasting_signature: "SYSTEM.slh",
+};
 const SYSTEM_PACKAGE: &str = "hamixos";
 const PATH_MAX: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ListFiles {
+    pub index: &'static str,
+    pub signature: &'static str,
+    pub lasting_signature: &'static str,
+}
+
+impl ListFiles {
+    pub const fn all(self) -> [&'static str; 3] {
+        [self.index, self.signature, self.lasting_signature]
+    }
+}
 
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();

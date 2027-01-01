@@ -5,7 +5,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use super::index::{parse_public_key, render_public_key};
 use super::tar::{self, Kind, TarError};
 use super::*;
 
@@ -76,15 +75,36 @@ fn index_rejects_bad_input() {
 
 #[test]
 fn signatures_cover_the_index() {
-    let secret = [9u8; 32];
-    let public = hxsign::public_key(&secret);
+    let secret = SecretKey::new(&[9; 32]);
+    let public = secret.public();
     let text = sample().render();
-    let signature = Signature::create("main", &secret, text.as_bytes());
-    let parsed = Signature::parse(&signature.render()).unwrap();
+    let files = Signature::create("main", &secret, text.as_bytes()).render();
+    let parsed = Signature::parse(&files.classic, Some(&files.lasting)).unwrap();
     assert!(parsed.verifies(&public, text.as_bytes()));
     assert!(!parsed.verifies(&public, text.replace("1.0.0", "1.0.1").as_bytes()));
-    assert_eq!(parse_public_key(&render_public_key(&public)), Ok(public));
-    assert_eq!(Signature::parse("rsa main 00"), Err(IndexError::Signature));
+    assert_eq!(PublicKey::parse(&public.render()), Ok(public));
+    assert_eq!(Signature::parse("rsa main 00", None), Err(IndexError::Signature));
+}
+
+#[test]
+fn one_broken_algorithm_is_not_enough() {
+    let (ours, theirs) = (SecretKey::new(&[9; 32]), SecretKey::new(&[8; 32]));
+    let text = sample().render();
+    let files = |secret| Signature::create("main", secret, text.as_bytes()).render();
+    let (good, forged) = (files(&ours), files(&theirs));
+    let verifies = |classic: &str, lasting: Option<&str>, key: &PublicKey| {
+        Signature::parse(classic, lasting)
+            .unwrap()
+            .verifies(key, text.as_bytes())
+    };
+    let key = ours.public();
+    assert!(verifies(&good.classic, Some(&good.lasting), &key));
+    assert!(!verifies(&good.classic, Some(&forged.lasting), &key));
+    assert!(!verifies(&forged.classic, Some(&good.lasting), &key));
+    assert!(!verifies(&good.classic, None, &key));
+    let rendered = key.render();
+    let old_key = PublicKey::parse(rendered.lines().next().unwrap()).unwrap();
+    assert!(verifies(&good.classic, None, &old_key));
 }
 
 #[test]
