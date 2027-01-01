@@ -251,4 +251,23 @@ e 'a\nb\nc\n' 'g/b/d\nu' 'a|b|c|#'
 e 'a/b\n' 's/\\//-/' 'a-b|#'
 e 'abc\n' 's/x*/-/g' '-a-b-c-|#'
 e '' '0a\nnew\n.' 'new|#'
+mkdir -p /tmp/confined/inner
+echo word > /tmp/confined/inner/file
+check "confined find" "$(find /tmp/confined -name file)" "/tmp/confined/inner/file"
+check "confined find exec" "$(find /tmp/confined -name file -exec cat {} \;)" "word"
+check "confined xargs" "$(echo /tmp/confined/inner/file | xargs cat)" "word"
+check "confined awk pipe" "$(echo 2 | awk '{ print $1 | "cat" }')" "2"
+check "confined mkfifo" "$(mkfifo /tmp/confined/pipe && test -p /tmp/confined/pipe && echo made)" "made"
+check "confined logger" "$(logger confined; echo $?)" "0"
+check "confined uptime" "$(uptime | cut -d' ' -f1)" "up"
+check "confined uptime load" "$(uptime | grep -c 'load averages')" "1"
+check "confined sysctl" "$(sysctl kern.ostype | cut -d: -f1)" "kern.ostype"
+check "confined sysctl list" "$(sysctl -a >/dev/null 2>&1; echo $?)" "0"
+check "confined df" "$(df / >/dev/null 2>&1; echo $?)" "0"
+check "confined date" "$(date +%Y | grep -cE '^[0-9]{4}$')" "1"
+check "confined tty" "$(tty </dev/null)" "not a tty"
+check "confined time" "$(time true 2>/dev/null; echo $?)" "0"
+find /tmp/confined -type p -exec rm {} \;
+check "confined find rm" "$(find /tmp/confined -type p)" ""
+rm -r /tmp/confined
 if [ $failed = 0 ]; then echo "hxutils-test: PASS"; else echo "hxutils-test: FAIL"; fi

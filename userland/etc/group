@@ -1,6 +1,7 @@
 wheel:*:0:root,live
 daemon:*:1:
 _dm:*:35:
+_pantry:*:36:
 operator:*:5:root
 user:*:1000:
 live:*:1001:

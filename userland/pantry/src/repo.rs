@@ -9,7 +9,8 @@ use hxpantry::{
     INDEX_FILE, Index, IndexError, Package, SIGNATURE_FILE, SYSTEM_INDEX_FILE, SYSTEM_SIGNATURE_FILE, Signature,
 };
 
-use crate::http::{self, HttpError, Url};
+use crate::fetch;
+use crate::http::{HttpError, Url};
 
 pub const REPOSITORIES: &str = "/etc/pantry/repositories";
 pub const KEYS: &str = "/etc/pantry/keys";
@@ -235,7 +236,7 @@ fn update_list(repository: &Repository, list: List) -> Result<Index, RepoError> 
     let (index_file, signature_file) = list.files();
     let fetch = |file: &str, limit| {
         let url = repository.arch_url().join(file);
-        http::get(&url, limit).map_err(|e| RepoError::Http(url.to_string(), e))
+        fetch::get(&url, limit).map_err(|e| RepoError::Http(url.to_string(), e))
     };
     let index = fetch(index_file, INDEX_LIMIT)?;
     let signature = fetch(signature_file, SIGNATURE_LIMIT)?;

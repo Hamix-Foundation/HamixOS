@@ -9,16 +9,25 @@ use hxauth::ticket::Ticket;
 use hxauth::{accounts, attempt, password, session, tty};
 use hxposix::system::{Severity, log_authentication};
 use hxposix::user::User;
-use hxposix::{process, user};
+use hxposix::{confine, process, user};
 
 const FAILURE_DELAY: Duration = Duration::from_secs(1);
 const ROOT: &str = "root";
 const DOAS_CONFIG: &str = "/etc/doas.conf";
 const SAFE_PATH: &str = "/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin";
 const DOAS_KEPT: [&str; 2] = ["DISPLAY", "TERM"];
+const SETTINGS_PROMISES: &str = "stdio rpath wpath cpath fattr chown flock getpw tty unix";
+const IDENTITY_PROMISES: &str = "stdio rpath wpath cpath fattr chown flock getpw tty unix id proc exec";
+const CHECK_PROMISES: &str = "stdio rpath getpw";
 const SHARED_WRITE: u32 = 0o022;
 const LOGIN_MODE_USAGE: &str = "usage: loginmode [graphical | console | text]";
 const DOAS_USAGE: &str = "usage: doas [-Lns] [-C config] [-u user] command [args]";
+
+fn limit(program: &str, promises: &str) {
+    if let Err(e) = confine::pledge(promises) {
+        hxauth::fail(program, &format!("cannot give up privileges: {}", e.describe()));
+    }
+}
 
 fn su(args: &[String]) -> ! {
     let (login, rest) = match args.first().map(String::as_str) {
@@ -254,6 +263,7 @@ fn check_only(path: &str, options: &DoasOptions, me: &User, caller: &Caller) -> 
     if let Err(e) = user::become_user(me) {
         hxauth::fail("doas", &format!("cannot drop privileges: {}", e.describe()));
     }
+    limit("doas", CHECK_PROMISES);
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| hxauth::fail("doas", &format!("{path}: {e}")));
     let rules = parse_config(path, &text);
     let Some((command, args)) = options.command.split_first() else {
@@ -376,7 +386,13 @@ fn caller_of(program: &str) -> User {
 
 fn main() {
     let args: Vec<String> = hxposix::process::arguments();
-    match args.first().map_or("su", |a| hxauth::program_name(a)) {
+    let program = args.first().map_or("su", |a| hxauth::program_name(a));
+    let promises = match program {
+        "passwd" | "loginmode" => SETTINGS_PROMISES,
+        _ => IDENTITY_PROMISES,
+    };
+    limit(program, promises);
+    match program {
         "passwd" => passwd(&args[1..]),
         "loginmode" => login_mode(&args[1..]),
         "doas" => doas_main(&args[1..]),

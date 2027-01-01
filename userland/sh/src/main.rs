@@ -20,6 +20,7 @@ use parser::{ParseError, Parser};
 use shell::{Control, NAME, Shell, TerminalState};
 
 const PROFILE: &str = "/etc/profile";
+const PROMISES: &str = "stdio rpath wpath cpath fattr flock getpw tty proc exec";
 const DEFAULT_PATH: &str = "/bin:/usr/bin:/usr/local/bin";
 
 enum Input {
@@ -345,6 +346,10 @@ fn main() {
             process::exit_now(2);
         }
     };
+    if let Err(e) = hxposix::confine::pledge(PROMISES) {
+        shell.error(&format!("cannot give up privileges: {}", e.describe()));
+        process::exit_now(126);
+    }
     shell.name = arguments.name.clone();
     shell.positional = arguments.positional.clone();
     let _ = signal::ignore(signal::SIGPIPE);

@@ -1,6 +1,7 @@
 use hxlibc_link as _;
 
 mod etc;
+mod fetch;
 mod http;
 mod ops;
 mod repo;
@@ -370,6 +371,11 @@ fn run(args: &[String]) -> Outcome {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, url, limit] = args.as_slice()
+        && mode == fetch::MODE
+    {
+        return fetch::serve(url, limit);
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

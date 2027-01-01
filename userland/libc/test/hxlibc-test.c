@@ -2776,7 +2776,7 @@ static void users(void)
 	while (getpwent())
 		count++;
 	endpwent();
-	check(count == 5, "getpwent walks every user");
+	check(count == 6, "getpwent walks every user");
 	check(umask(077) == 022, "default umask");
 	fd = open("/tmp/hx-masked", O_CREAT | O_EXCL | O_WRONLY, 0666);
 	check(fd >= 0 && fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_uid == 0, "umask 077");

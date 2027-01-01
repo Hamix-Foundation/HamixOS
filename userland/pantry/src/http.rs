@@ -19,6 +19,7 @@ pub enum HttpError {
     Malformed(&'static str),
     TooLarge(u64),
     Redirects,
+    Downloader(String),
 }
 
 impl fmt::Display for HttpError {
@@ -31,6 +32,7 @@ impl fmt::Display for HttpError {
             Self::Malformed(what) => write!(f, "malformed reply: {what}"),
             Self::TooLarge(limit) => write!(f, "reply is larger than {limit} bytes"),
             Self::Redirects => write!(f, "too many redirects"),
+            Self::Downloader(what) => write!(f, "{what}"),
         }
     }
 }

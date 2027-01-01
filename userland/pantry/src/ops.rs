@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use hxpantry::tar::{self, Kind, TarError};
 use hxpantry::{Package, compare_versions};
 
-use crate::http::{self, HttpError};
+use crate::fetch;
+use crate::http::HttpError;
 use crate::repo::{self, Loaded};
 use crate::store::{self, Installed, StoreError};
 
@@ -97,7 +98,7 @@ pub fn plan<'a>(
 pub fn download(loaded: &Loaded, package: &Package) -> Result<Vec<u8>, OpError> {
     let url = loaded.repository.archive_url(package);
     let limit = package.size.min(ARCHIVE_LIMIT);
-    let data = http::get(&url, limit).map_err(|e| OpError::Download(package.name.clone(), e))?;
+    let data = fetch::get(&url, limit).map_err(|e| OpError::Download(package.name.clone(), e))?;
     if data.len() as u64 != package.size {
         return Err(OpError::Size(package.name.clone(), package.size, data.len() as u64));
     }

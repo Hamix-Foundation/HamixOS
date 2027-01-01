@@ -7,7 +7,7 @@ use hxauth::greeter::Ending;
 use hxauth::mode::Mode;
 use hxauth::{accounts, greeter, password, session, setup, tty};
 use hxposix::system::{Severity, ask_init, log_authentication};
-use hxposix::{fd, process, terminal, user};
+use hxposix::{confine, fd, process, terminal, user};
 
 const LOGIN: &str = "/bin/login";
 const ISSUE: &str = "/etc/issue";
@@ -15,6 +15,7 @@ const DEFAULT_ISSUE: &str = "\nHamixOS\n\n";
 const ATTEMPTS: usize = 5;
 const AUTOLOGIN_MARK: &str = "/var/run/autologin";
 const PRIVATE_FILE: u32 = 0o600;
+const PROMISES: &str = "stdio rpath wpath cpath fattr chown flock getpw tty unix id proc exec";
 const FAILURE_DELAY: Duration = Duration::from_secs(1);
 
 fn first_session_since_boot() -> bool {
@@ -169,6 +170,9 @@ fn main() {
     let name = args
         .first()
         .map_or("login", |a| hxauth::program_name(a.trim_start_matches('-')));
+    if let Err(e) = confine::pledge(PROMISES) {
+        hxauth::fail(name, &format!("cannot give up privileges: {}", e.describe()));
+    }
     match name {
         "getty" => getty(&args[1..]),
         "hxdm" => manage_display(&args[1..]),
