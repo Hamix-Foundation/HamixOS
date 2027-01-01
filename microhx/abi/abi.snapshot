@@ -1,4 +1,4 @@
-version 3.2
+version 3.3
 syscall 1 Call
 syscall 2 Send
 syscall 3 NbSend
@@ -297,6 +297,12 @@ extra HEADER_SIZE 8
 cpu ARM_CRC32 1
 cpu ARM_RANDOM 2
 cpu ARM_AES 4
+cpu ARM_PMULL 8
+cpu ARM_SHA1 16
+cpu ARM_SHA2 32
+cpu ARM_SHA512 64
+cpu ARM_SHA3 128
+cpu ARM_ATOMICS 256
 pixel RGBX8888 1
 pixel BGRX8888 2
 layout Header size 8 align 4

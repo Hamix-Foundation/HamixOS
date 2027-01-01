@@ -106,6 +106,35 @@ pub const AT_PHNUM: c_ulong = 5;
 pub const AT_PAGESZ: c_ulong = 6;
 pub const AT_BASE: c_ulong = 7;
 pub const AT_ENTRY: c_ulong = 9;
+pub const AT_HWCAP: c_ulong = 16;
+
+#[cfg(target_arch = "aarch64")]
+fn hardware_capabilities() -> usize {
+    use hxrt::cpu;
+
+    const FP: usize = 1 << 0;
+    const ASIMD: usize = 1 << 1;
+    const OPTIONAL: [(u64, usize); 8] = [
+        (cpu::ARM_AES, 1 << 3),
+        (cpu::ARM_PMULL, 1 << 4),
+        (cpu::ARM_SHA1, 1 << 5),
+        (cpu::ARM_SHA2, 1 << 6),
+        (cpu::ARM_CRC32, 1 << 7),
+        (cpu::ARM_ATOMICS, 1 << 8),
+        (cpu::ARM_SHA3, 1 << 17),
+        (cpu::ARM_SHA512, 1 << 21),
+    ];
+    let present = cpu::features();
+    OPTIONAL
+        .into_iter()
+        .filter(|(feature, _)| present & feature != 0)
+        .fold(FP | ASIMD, |all, (_, bit)| all | bit)
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn hardware_capabilities() -> usize {
+    0
+}
 
 fn auxiliary(kind: c_ulong) -> Option<usize> {
     let image = image();
@@ -115,6 +144,7 @@ fn auxiliary(kind: c_ulong) -> Option<usize> {
         AT_PHNUM => usize::from(image.header.program_header_count),
         AT_PAGESZ => PAGE_SIZE,
         AT_BASE => 0,
+        AT_HWCAP => hardware_capabilities(),
         AT_ENTRY => image.header.entry.wrapping_add(image.bias),
         _ => return None,
     })

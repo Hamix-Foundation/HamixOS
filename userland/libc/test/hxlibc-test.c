@@ -4221,6 +4221,12 @@ static void graphics_support(void)
 	      "getauxval describes the image");
 	errno = 0;
 	check(getauxval(AT_HWCAP2 + 1000) == 0 && errno == ENOENT, "getauxval reports unknown entries");
+#ifdef __aarch64__
+	unsigned long capabilities = getauxval(AT_HWCAP);
+	check((capabilities & HWCAP_ASIMD) != 0 && (!(capabilities & HWCAP_PMULL) || (capabilities & HWCAP_AES)),
+	      "getauxval describes the processor");
+#endif
+	check(crypt_checkpass("secret", NULL) == -1 && errno == EACCES, "a missing password hash never matches");
 	cpu_set_t set;
 	CPU_ZERO(&set);
 	check(sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_COUNT(&set) == get_nprocs() && CPU_ISSET(0, &set) &&

@@ -197,27 +197,44 @@ pub mod ioport {
 pub mod features {
     use core::arch::asm;
 
-    use microhx_abi::bootinfo::extra::cpu::{ARM_AES, ARM_CRC32, ARM_RANDOM};
+    use microhx_abi::bootinfo::extra::cpu::{
+        ARM_AES, ARM_ATOMICS, ARM_CRC32, ARM_PMULL, ARM_RANDOM, ARM_SHA1, ARM_SHA2, ARM_SHA3, ARM_SHA512,
+    };
 
     const AES: u32 = 4;
+    const SHA1: u32 = 8;
+    const SHA2: u32 = 12;
     const CRC32: u32 = 16;
+    const ATOMICS: u32 = 20;
+    const SHA3: u32 = 32;
     const RANDOM: u32 = 60;
+    const USER_FEATURES: [(u32, u64, u64); 9] = [
+        (AES, 1, ARM_AES),
+        (AES, 2, ARM_PMULL),
+        (SHA1, 1, ARM_SHA1),
+        (SHA2, 1, ARM_SHA2),
+        (SHA2, 2, ARM_SHA512),
+        (CRC32, 1, ARM_CRC32),
+        (ATOMICS, 2, ARM_ATOMICS),
+        (SHA3, 1, ARM_SHA3),
+        (RANDOM, 1, ARM_RANDOM),
+    ];
 
-    fn implements(field: u32) -> bool {
+    fn level(field: u32) -> u64 {
         let isar0: u64;
         unsafe { asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0, options(nostack, nomem)) };
-        isar0 >> field & 0xf != 0
+        isar0 >> field & 0xf
     }
 
     pub fn has_random() -> bool {
-        implements(RANDOM)
+        level(RANDOM) != 0
     }
 
     pub fn for_user() -> u64 {
-        [(AES, ARM_AES), (CRC32, ARM_CRC32), (RANDOM, ARM_RANDOM)]
+        USER_FEATURES
             .into_iter()
-            .filter(|&(field, _)| implements(field))
-            .fold(0, |all, (_, bit)| all | bit)
+            .filter(|&(field, needed, _)| level(field) >= needed)
+            .fold(0, |all, (_, _, bit)| all | bit)
     }
 }
 

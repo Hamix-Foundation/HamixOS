@@ -1,6 +1,8 @@
 use microhx_sys::abi::bootinfo::extra;
 
-pub use microhx_sys::abi::bootinfo::extra::cpu::{ARM_AES, ARM_CRC32, ARM_RANDOM};
+pub use microhx_sys::abi::bootinfo::extra::cpu::{
+    ARM_AES, ARM_ATOMICS, ARM_CRC32, ARM_PMULL, ARM_RANDOM, ARM_SHA1, ARM_SHA2, ARM_SHA3, ARM_SHA512,
+};
 
 pub fn features() -> u64 {
     if let Some(start) = crate::start_info() {

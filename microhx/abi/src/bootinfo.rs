@@ -94,6 +94,12 @@ pub mod extra {
         pub const ARM_CRC32: u64 = 1 << 0;
         pub const ARM_RANDOM: u64 = 1 << 1;
         pub const ARM_AES: u64 = 1 << 2;
+        pub const ARM_PMULL: u64 = 1 << 3;
+        pub const ARM_SHA1: u64 = 1 << 4;
+        pub const ARM_SHA2: u64 = 1 << 5;
+        pub const ARM_SHA512: u64 = 1 << 6;
+        pub const ARM_SHA3: u64 = 1 << 7;
+        pub const ARM_ATOMICS: u64 = 1 << 8;
     }
 
     pub mod pixel {
