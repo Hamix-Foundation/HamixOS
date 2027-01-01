@@ -1,4 +1,4 @@
-use hxpantry::{Index, PublicKey, Signature, cpio, tar};
+use hxpantry::{Index, KeyNotice, PublicKey, Signature, cpio, tar};
 
 const INDEX: &str = "pantry-index 1\nrepository main\narch x86_64\nserial 1765000000\n\npackage clicker\nversion 1.0.0\n\
     summary Click the button\nlicense GPL-3.0-or-later\ndepends hello-wayland\narchive clicker-1.0.0-x86_64.tar\n\
@@ -59,6 +59,7 @@ fn damaged_indexes_are_refused_without_panic() {
         }
         let _ = Signature::parse(&text, Some(&text));
         let _ = PublicKey::parse(&text);
+        let _ = KeyNotice::parse(&text);
         let _ = hxpantry::compare_versions(&text, "1.0.0");
     });
 }

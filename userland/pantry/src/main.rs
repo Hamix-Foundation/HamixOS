@@ -3,6 +3,7 @@ use hxlibc_link as _;
 mod etc;
 mod fetch;
 mod http;
+mod keys;
 mod ops;
 mod repo;
 mod store;

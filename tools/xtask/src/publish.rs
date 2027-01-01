@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hxpantry::{Index, ListFiles, PACKAGE_LIST, PublicKey, SYSTEM_LIST, Signature};
+use hxpantry::{Index, KEY_NOTICE, ListFiles, PACKAGE_LIST, PublicKey, SYSTEM_LIST, Signature};
 
 use crate::{Arch, Options, pantry, release, run_step};
 
 const LISTS: [ListFiles; 2] = [PACKAGE_LIST, SYSTEM_LIST];
+const SIGNED: [ListFiles; 3] = [KEY_NOTICE, PACKAGE_LIST, SYSTEM_LIST];
 const DESTINATION_FILE: &str = "destination";
 const PUBLIC_MODES: &str = "--chmod=D755,F644";
 const ANSWER_SECONDS: &str = "20";
@@ -97,7 +98,7 @@ fn copy(dir: &Path, to: &str, dry_run: bool, rules: &[&str]) -> Command {
 }
 
 fn upload(dir: &Path, to: &str, choices: Choices) -> Result<(), String> {
-    let without_lists: Vec<String> = LISTS
+    let without_lists: Vec<String> = SIGNED
         .into_iter()
         .flat_map(ListFiles::all)
         .map(|file| format!("--exclude=/{file}"))
@@ -113,7 +114,7 @@ fn upload(dir: &Path, to: &str, choices: Choices) -> Result<(), String> {
 }
 
 fn check_site(dir: &Path, arch: Arch) -> Result<(), String> {
-    for file in LISTS.into_iter().flat_map(ListFiles::all) {
+    for file in SIGNED.into_iter().flat_map(ListFiles::all) {
         let url = format!("{}/{}/{file}", pantry::DEFAULT_URL, arch.name());
         let answer = Command::new("curl")
             .args(["-sS", "--fail", "--max-time", ANSWER_SECONDS, "--", &url])
@@ -148,8 +149,13 @@ pub fn command(arches: &[Arch], base: &Options, choices: Choices) -> Result<(), 
     }
     let key = pantry::public_key_text()?;
     let key = PublicKey::parse(&key).map_err(|e| format!("the public key: {e:?}"))?;
+    let root = pantry::root_public_key()?;
     for arch in arches {
-        verify(&repository.join(arch.name()), arch.name(), &key)?;
+        let dir = repository.join(arch.name());
+        if pantry::read_notice(&dir, &root)?.key != key {
+            return Err(format!("{}: the key notice names another key", dir.display()));
+        }
+        verify(&dir, arch.name(), &key)?;
     }
     for &arch in arches {
         upload(&repository.join(arch.name()), &destination.of(arch), choices)?;

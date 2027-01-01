@@ -4,12 +4,14 @@ extern crate alloc;
 
 pub mod cpio;
 pub mod index;
+mod notice;
 pub mod release;
 mod signature;
 pub mod tar;
 pub mod version;
 
 pub use index::{Index, IndexError, Package};
+pub use notice::{KeyNotice, NoticeError};
 pub use signature::{PublicKey, SecretKey, Signature, SignatureFiles};
 pub use version::compare_versions;
 
@@ -24,6 +26,11 @@ pub const SYSTEM_LIST: ListFiles = ListFiles {
     index: "SYSTEM",
     signature: "SYSTEM.sig",
     lasting_signature: "SYSTEM.slh",
+};
+pub const KEY_NOTICE: ListFiles = ListFiles {
+    index: "KEY",
+    signature: "KEY.sig",
+    lasting_signature: "KEY.slh",
 };
 const SYSTEM_PACKAGE: &str = "hamixos";
 const PATH_MAX: usize = 256;

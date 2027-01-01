@@ -1794,6 +1794,8 @@ fn usage() -> ExitCode {
   \
          pantry   build the signed pantry repository for --arch (clicker; with --ports also packaged ports)\n           \
          into target/pantry/repo or the directory after --\n  \
+         pantry-key  replace the signing key of pantry and sign the new one with the root key
+  \
          publish  build the pantry repository, verify it and copy it with rsync to the site: a directory or\n           \
          user@host:directory after --, or in ~/.config/hamixos/pantry/destination\n  \
          clean    delete build outputs in target/, keep firmware, images, sources of ports and the pantry repository
@@ -2200,6 +2202,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(pantry::default_output);
             pantry::build(&opts, release::version(), &out).map(drop)
         }
+        "pantry-key" => pantry::replace_key(),
         "publish" => publish::command(&arches, &opts, publishing),
         "linux" => linux::import(),
         "port" => match opts.extra.first() {

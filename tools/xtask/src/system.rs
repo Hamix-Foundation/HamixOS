@@ -2895,6 +2895,7 @@ const GUEST_GATEWAY: &str = "10.0.2.2";
 enum Flavour {
     Good,
     ForgedIndex,
+    ForgedKey,
     DamagedArchives,
 }
 
@@ -2903,6 +2904,7 @@ fn flavour_of(path: &str) -> Option<(Flavour, &str)> {
     let flavour = match prefix {
         "good" => Flavour::Good,
         "forged" => Flavour::ForgedIndex,
+        "rekeyed" => Flavour::ForgedKey,
         "damaged" => Flavour::DamagedArchives,
         _ => return None,
     };
@@ -2921,6 +2923,11 @@ fn repository_file(repo: &Path, path: &str) -> Option<Vec<u8>> {
         Flavour::Good => {}
         Flavour::ForgedIndex if rest.ends_with("/INDEX") => {
             data = String::from_utf8_lossy(&data).replace("Spark", "Spork").into_bytes();
+        }
+        Flavour::ForgedKey if rest.ends_with("/KEY") => {
+            data = String::from_utf8_lossy(&data)
+                .replace("generation ", "generation 9")
+                .into_bytes();
         }
         Flavour::DamagedArchives if rest.ends_with(".tar") || rest.ends_with(".cpio") => {
             let middle = data.len() / 2;
@@ -2981,6 +2988,8 @@ fn pantry(machine: &mut Machine, repo: PathBuf, ports: bool) -> Result<(), Strin
     let port = serve_pantry(repo)?;
     use_repository(machine, port, "forged")?;
     machine.run("pantry update", "the index signature does not verify")?;
+    use_repository(machine, port, "rekeyed")?;
+    machine.run("pantry update", "the key notice is not signed by the root key")?;
     use_repository(machine, port, "damaged")?;
     machine.run("pantry update", "packages (serial ")?;
     machine.run("pantry install clicker", "the archive does not match the signed index")?;

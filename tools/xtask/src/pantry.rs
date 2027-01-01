@@ -3,7 +3,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hxpantry::{Index, ListFiles, PACKAGE_LIST, Package, SYSTEM_LIST, SecretKey, Signature, tar};
+use hxpantry::{
+    Index, KEY_NOTICE, KeyNotice, ListFiles, PACKAGE_LIST, Package, PublicKey, SYSTEM_LIST, SecretKey, Signature, tar,
+};
 
 use crate::board::Board;
 use crate::{Arch, Options, builder, ports, release, root, userland};
@@ -12,12 +14,15 @@ pub const REPOSITORY: &str = hxpantry::SYSTEM_REPOSITORY;
 pub const DEFAULT_URL: &str = "http://hamixfoundation.org/hamixos/pantry";
 pub const REPOSITORIES_PATH: &str = "etc/pantry/repositories";
 const KEY_VARIABLE: &str = "HAMIXOS_PANTRY_KEY";
+const ROOT_KEY_VARIABLE: &str = "HAMIXOS_PANTRY_ROOT_KEY";
+const ROOT_PUBLIC_KEY: &str = "ROOT.pub";
 const SEED_BYTES: usize = 32;
 const EXECUTABLE: u32 = 0o755;
 const DATA: u32 = 0o644;
-pub const IMAGE_DIRECTORIES: [&str; 6] = [
+pub const IMAGE_DIRECTORIES: [&str; 7] = [
     "etc/pantry",
     "etc/pantry/keys",
+    "etc/pantry/roots",
     "var/lib",
     "var/lib/pantry",
     "var/cache",
@@ -67,13 +72,139 @@ fn generate_seed(path: &Path) -> Result<[u8; SEED_BYTES], String> {
     Ok(seed)
 }
 
+fn root_key_path() -> PathBuf {
+    match std::env::var_os(ROOT_KEY_VARIABLE) {
+        Some(path) => PathBuf::from(path),
+        None => key_path().with_file_name(format!("{REPOSITORY}.root.key")),
+    }
+}
+
+fn notice_dir() -> PathBuf {
+    key_path().with_file_name(format!("{REPOSITORY}.notice"))
+}
+
+struct Notice {
+    notice: KeyNotice,
+    root: PublicKey,
+    files: Vec<(&'static str, String)>,
+}
+
+impl Notice {
+    fn load(dir: &Path) -> Result<Self, String> {
+        let text = |file: &str| {
+            let path = dir.join(file);
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let root = PublicKey::parse(&text(ROOT_PUBLIC_KEY)?).map_err(|e| format!("{ROOT_PUBLIC_KEY}: {e:?}"))?;
+        let files = KEY_NOTICE
+            .all()
+            .into_iter()
+            .map(|file| Ok((file, text(file)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let notice = read_notice(dir, &root)?;
+        Ok(Self { notice, root, files })
+    }
+
+    fn sign(dir: &Path, root: &SecretKey, generation: u64, key: PublicKey) -> Result<(), String> {
+        let text = KeyNotice {
+            repository: REPOSITORY.into(),
+            generation,
+            key,
+        }
+        .render();
+        let signature = Signature::create(REPOSITORY, root, text.as_bytes()).render();
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        write_text(dir, ROOT_PUBLIC_KEY, &root.public().render())?;
+        write_text(dir, KEY_NOTICE.signature, &signature.classic)?;
+        write_text(dir, KEY_NOTICE.lasting_signature, &signature.lasting)?;
+        write_text(dir, KEY_NOTICE.index, &text)
+    }
+
+    fn current() -> Result<Self, String> {
+        let dir = notice_dir();
+        if !dir.join(KEY_NOTICE.index).exists() {
+            let root = SecretKey::new(&seed_at(&root_key_path())?);
+            Self::sign(&dir, &root, 1, SecretKey::new(&signing_seed()?).public())?;
+            println!(
+                "pantry: keep {} on a medium that is not connected to this computer",
+                root_key_path().display()
+            );
+        }
+        let notice = Self::load(&dir)?;
+        match notice.notice.key == SecretKey::new(&signing_seed()?).public() {
+            true => Ok(notice),
+            false => Err(format!(
+                "{} names another signing key than {}; `cargo xtask pantry-key` replaces the key",
+                dir.display(),
+                key_path().display()
+            )),
+        }
+    }
+}
+
+fn write_text(dir: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = dir.join(file);
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn read_notice(dir: &Path, root: &PublicKey) -> Result<KeyNotice, String> {
+    let text = |file: &str| {
+        let path = dir.join(file);
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let signature = Signature::parse(&text(KEY_NOTICE.signature)?, Some(&text(KEY_NOTICE.lasting_signature)?))
+        .map_err(|e| format!("{}: {e:?}", KEY_NOTICE.signature))?;
+    KeyNotice::verified(REPOSITORY, &text(KEY_NOTICE.index)?, &signature, root)
+        .map_err(|e| format!("{}: {e:?}", KEY_NOTICE.index))
+}
+
+pub fn root_public_key() -> Result<PublicKey, String> {
+    Notice::current().map(|notice| notice.root)
+}
+
+pub fn replace_key() -> Result<(), String> {
+    let (path, root_path) = (key_path(), root_key_path());
+    if !root_path.exists() {
+        return Err(format!(
+            "{}: the root key is needed; connect its medium or set {ROOT_KEY_VARIABLE}",
+            root_path.display()
+        ));
+    }
+    let root = SecretKey::new(&seed_at(&root_path)?);
+    let old = Notice::load(&notice_dir())?;
+    if old.root != root.public() {
+        return Err(format!("{}: not the root key of this repository", root_path.display()));
+    }
+    let generation = old.notice.generation + 1;
+    let signs_now = path.exists() && SecretKey::new(&signing_seed()?).public() == old.notice.key;
+    if signs_now {
+        let retired = path.with_extension(format!("key.{}", old.notice.generation));
+        if retired.exists() {
+            return Err(format!("{}: already exists", retired.display()));
+        }
+        std::fs::rename(&path, &retired).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("pantry: the old key is now {}", retired.display());
+    }
+    Notice::sign(
+        &notice_dir(),
+        &root,
+        generation,
+        SecretKey::new(&signing_seed()?).public(),
+    )?;
+    println!("pantry: key {generation} signs from now on; `cargo xtask publish` tells it to installed systems");
+    Ok(())
+}
+
 fn signing_seed() -> Result<[u8; SEED_BYTES], String> {
-    let path = key_path();
-    match std::fs::read_to_string(&path) {
+    seed_at(&key_path())
+}
+
+fn seed_at(path: &Path) -> Result<[u8; SEED_BYTES], String> {
+    match std::fs::read_to_string(path) {
         Ok(text) => {
             hxsign::from_hex(text.trim().as_bytes()).ok_or_else(|| format!("{}: not a hex key", path.display()))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate_seed(&path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate_seed(path),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
@@ -101,11 +232,16 @@ pub fn public_key_text() -> Result<String, String> {
 }
 
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>, String> {
+    let current = Notice::current()?;
     Ok(vec![
         (REPOSITORIES_PATH.to_string(), repository_list(DEFAULT_URL).into_bytes()),
         (
-            format!("etc/pantry/keys/{REPOSITORY}.pub"),
-            public_key_text()?.into_bytes(),
+            format!("etc/pantry/roots/{REPOSITORY}.pub"),
+            current.root.render().into_bytes(),
+        ),
+        (
+            format!("etc/pantry/keys/{REPOSITORY}.key"),
+            current.notice.render().into_bytes(),
         ),
     ])
 }
@@ -220,6 +356,9 @@ pub fn build(base: &Options, version: &str, out: &Path) -> Result<PathBuf, Strin
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (file, text) in &Notice::current()?.files {
+        write_text(&dir, file, text)?;
+    }
     let mut packages = Vec::new();
     for recipe in &recipes {
         let (bytes, installed_size) = archive(recipe)?;
