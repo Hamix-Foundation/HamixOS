@@ -19,8 +19,16 @@ fn reaches_service(caller: &Caller) -> Result<(), Error> {
     }
 }
 
-fn may_configure(caller: &Caller) -> Result<(), Error> {
+fn may_connect(caller: &Caller) -> Result<(), Error> {
     reaches_service(caller)?;
+    match role::is_resolving_only(caller.badge) {
+        true => Err(Error::NotPermitted),
+        false => Ok(()),
+    }
+}
+
+fn may_configure(caller: &Caller) -> Result<(), Error> {
+    may_connect(caller)?;
     match role::is_operator(caller.badge) {
         true => Ok(()),
         false => Err(Error::NotPermitted),
@@ -28,7 +36,7 @@ fn may_configure(caller: &Caller) -> Result<(), Error> {
 }
 
 fn may_hold_secrets(caller: &Caller) -> Result<(), Error> {
-    reaches_service(caller)?;
+    may_connect(caller)?;
     match role::is_superuser(caller.badge) {
         true => Ok(()),
         false => Err(Error::NotPermitted),
@@ -127,7 +135,7 @@ impl Server for Service {
     }
 
     fn socket(&mut self, caller: &Caller, kind: u8, family: u8) -> Result<Cap, Error> {
-        reaches_service(caller)?;
+        may_connect(caller)?;
         let (superuser, user) = (role::is_superuser(caller.badge), role::user_of(caller.badge));
         self.net.lock().open(kind, family, superuser, user)
     }

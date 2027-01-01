@@ -8214,6 +8214,18 @@ static void limited_program(void)
 	expect(0);
 }
 
+static void names_only(void)
+{
+	struct addrinfo *found = NULL;
+	int answer;
+
+	expect(pledge("stdio dns", NULL) == 0);
+	expect(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EACCES);
+	expect(socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == EACCES);
+	answer = getaddrinfo("nowhere.invalid", NULL, NULL, &found);
+	expect(answer == EAI_NONAME || answer == EAI_AGAIN);
+}
+
 static void pledges(void)
 {
 	int step = pledged(only_stdio);
@@ -8226,6 +8238,10 @@ static void pledges(void)
 		printf("pledge step %d\n", step);
 	check(step == 0, "a program pledged to read");
 	check(pledged(limited_program) == 7, "a pledge for programs");
+	step = pledged(names_only);
+	if (step != 0)
+		printf("pledge step %d\n", step);
+	check(step == 0, "a program pledged to name lookups opens no socket");
 }
 
 static int constraint_error;

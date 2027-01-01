@@ -301,8 +301,13 @@ impl Processes {
         let allowed =
             |n: &&NameGrant| n.name != CLOCK && (pid == INIT_PID || !FOR_INIT.contains(&n.name)) && promised(n.name);
         let badge = Some(role::badge_of(credentials, pid));
+        let resolving_only = promises.is_limited() && !promises.meets(Promises::INTERNET);
         let signed = |name: &NameGrant<'static>| match FROM_ROOT.contains(&name.name) {
             true => *name,
+            false if resolving_only && name.name == net::SERVICE => NameGrant {
+                badge: badge.map(role::resolving_only),
+                ..*name
+            },
             false => NameGrant { badge, ..*name },
         };
         self.inherited
