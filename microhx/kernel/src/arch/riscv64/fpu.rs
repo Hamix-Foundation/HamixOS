@@ -31,6 +31,10 @@ pub const fn traps_every_access() -> bool {
     true
 }
 
+pub const fn leaks_lazy_state() -> bool {
+    false
+}
+
 pub fn init() {}
 
 pub fn enable_vector() {

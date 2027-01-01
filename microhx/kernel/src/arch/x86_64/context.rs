@@ -43,13 +43,17 @@ impl UserContext {
         self.sanitise();
     }
 
+    pub fn keep_pc_canonical(&mut self) {
+        if self.rip >= super::layout::user_top() {
+            self.rip = 0;
+        }
+    }
+
     pub fn sanitise(&mut self) {
         self.cs = USER_CS;
         self.ss = USER_SS;
         self.rflags = (self.rflags & RFLAGS_USER) | RFLAGS_IF | 2;
-        if self.rip >= super::layout::user_top() {
-            self.rip = 0;
-        }
+        self.keep_pc_canonical();
         if self.fs_base >= super::layout::user_top() {
             self.fs_base = 0;
         }

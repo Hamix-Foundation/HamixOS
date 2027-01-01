@@ -48,7 +48,7 @@ fn local() -> &'static mut Local {
 }
 
 pub fn configure(cmdline: &str) {
-    if !hw::traps_every_access() {
+    if !hw::traps_every_access() || hw::leaks_lazy_state() {
         *MODE.get() = Mode::Eager;
     }
     for arg in cmdline.split_ascii_whitespace() {

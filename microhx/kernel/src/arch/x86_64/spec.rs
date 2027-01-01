@@ -13,6 +13,8 @@ const CAP_IBRS_ALL: u64 = 1 << 1;
 const CAP_MDS_NO: u64 = 1 << 5;
 pub const MITIGATE_SPEC_CTRL: usize = 1;
 pub const MITIGATE_VERW: usize = 2;
+pub const MITIGATE_CLAC: usize = 4;
+const CPUID_SMAP: u32 = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -130,6 +132,9 @@ pub fn init_local() {
     let p = POLICY.get();
     let percpu = cpu::this();
     percpu.mitigate = p.flags;
+    if cpuid(7, 0).ebx & CPUID_SMAP != 0 {
+        percpu.mitigate |= MITIGATE_CLAC;
+    }
     percpu.spec_kernel = p.kernel as usize;
     percpu.spec_user = p.user as usize;
     if p.features.spec_ctrl && p.mode != Mode::Off {

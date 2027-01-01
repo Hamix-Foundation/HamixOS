@@ -19,6 +19,14 @@ const TCG_SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"CGTC"),
     u32::from_le_bytes(*b"GTCG"),
 ];
+const INTEL_SIGNATURE: [u32; 3] = [
+    u32::from_le_bytes(*b"Genu"),
+    u32::from_le_bytes(*b"ineI"),
+    u32::from_le_bytes(*b"ntel"),
+];
+const CPUID_ARCH_CAPABILITIES: u32 = 1 << 29;
+const MSR_ARCH_CAPABILITIES: u32 = 0x10a;
+const CAP_RDCL_NO: u64 = 1;
 const FCW_DEFAULT: u16 = 0x037f;
 const MXCSR_DEFAULT: u32 = 0x1f80;
 
@@ -61,6 +69,15 @@ pub fn traps_every_access() -> bool {
     let hypervisor = cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0;
     let signature = cpu::cpuid(HYPERVISOR_LEAF, 0);
     !(hypervisor && [signature.ebx, signature.ecx, signature.edx] == TCG_SIGNATURE)
+}
+
+pub fn leaks_lazy_state() -> bool {
+    let vendor = cpu::cpuid(0, 0);
+    if [vendor.ebx, vendor.edx, vendor.ecx] != INTEL_SIGNATURE {
+        return false;
+    }
+    let reports = cpu::cpuid(7, 0).edx & CPUID_ARCH_CAPABILITIES != 0;
+    !(reports && cpu::rdmsr(MSR_ARCH_CAPABILITIES) & CAP_RDCL_NO != 0)
 }
 
 pub fn init() {

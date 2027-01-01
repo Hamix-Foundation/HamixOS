@@ -333,6 +333,19 @@ pub fn sched_control_cpu_use(control: CPtr) -> Result<CpuUse, Error> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Energy {
+    pub counter: u32,
+    pub units_per_joule_bits: u32,
+}
+
+pub fn sched_control_energy(control: CPtr) -> Result<Energy, Error> {
+    invoke(control, Label::SchedControlEnergy, &[], &[]).map(|m| Energy {
+        counter: m.mr[0] as u32,
+        units_per_joule_bits: m.mr[1] as u32,
+    })
+}
+
 pub fn sched_context_total(sc: CPtr) -> Result<usize, Error> {
     invoke(sc, Label::SchedContextTotal, &[], &[]).map(|m| m.mr[0])
 }

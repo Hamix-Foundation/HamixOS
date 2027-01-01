@@ -11,3 +11,8 @@ mod imp;
 mod imp;
 
 pub use imp::*;
+
+pub struct Energy {
+    pub counter: u32,
+    pub units_per_joule_bits: u32,
+}

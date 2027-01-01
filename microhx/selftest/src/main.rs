@@ -254,6 +254,7 @@ macro_rules! check {
     };
 }
 
+mod boundary;
 mod console;
 mod handoff;
 mod hold;
@@ -342,6 +343,17 @@ extern "C" fn rust_start(bi: &'static BootInfo) -> ! {
     run_and_release("caps in replies", &mut env, test_reply_caps);
     run_and_release("lost fault handler", &mut env, test_lost_fault_handler);
     run_and_release("slot ranges", &mut env, test_slot_ranges);
+    run_and_release(
+        "system call at the top of the address space",
+        &mut env,
+        boundary::test_syscall_at_top,
+    );
+    #[cfg(target_arch = "x86_64")]
+    run_and_release(
+        "user flags and descriptor tables",
+        &mut env,
+        boundary::test_user_flags_and_tables,
+    );
     run_and_release("preemption", &mut env, test_preemption);
     run_and_release("unspent slice after a wake-up", &mut env, test_unspent_slice);
     run("tickless idle and solo run", &mut env, test_tickless);

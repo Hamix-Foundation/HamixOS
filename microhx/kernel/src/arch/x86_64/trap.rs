@@ -115,6 +115,10 @@ extern "C" fn x86_64_kernel_trap(f: &mut KernelFrame) {
 
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_user_trap() -> ! {
+    debug_assert!(
+        !cpu::user_access_open(),
+        "a user trap left user memory open to the kernel"
+    );
     let t = sched::current().expect("user trap without a current thread");
     let v = t.ctx.vector;
     let pc = t.ctx.rip;
@@ -147,6 +151,7 @@ extern "C" fn x86_64_syscall() -> ! {
 
 pub fn return_to_user(t: &mut crate::object::tcb::Tcb) -> ! {
     let ctx = &mut t.ctx;
+    ctx.keep_pc_canonical();
     let end = ctx as *mut _ as usize + core::mem::size_of::<super::UserContext>();
     let p = cpu::this();
     if p.ctx_end != end {

@@ -1,4 +1,4 @@
-version 3.0
+version 3.1
 syscall 1 Call
 syscall 2 Send
 syscall 3 NbSend
@@ -72,6 +72,7 @@ label 69 SchedContextYieldTo
 label 70 SchedContextTotal
 label 71 SchedControlIdleTime
 label 72 SchedContextSetAccount
+label 73 SchedControlEnergy
 label 80 IoPortControlIssue
 label 81 IoPortIn8
 label 82 IoPortIn16

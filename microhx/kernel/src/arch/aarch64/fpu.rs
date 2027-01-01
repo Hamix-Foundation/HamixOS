@@ -47,6 +47,10 @@ pub const fn traps_every_access() -> bool {
     true
 }
 
+pub const fn leaks_lazy_state() -> bool {
+    false
+}
+
 pub fn init() {
     OPEN.get()[crate::smp::cpu_id()] = true;
     VOPEN.get()[crate::smp::cpu_id()] = false;

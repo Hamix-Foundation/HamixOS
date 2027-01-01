@@ -1021,6 +1021,12 @@ fn decode_sched_control(a: Args, cap: Cap, label: Label) -> InvResult {
         words.push(crate::sched::others_runnable(cap.cpu()));
         return Ok(words);
     }
+    if label == Label::SchedControlEnergy {
+        let energy = crate::arch::energy().ok_or(Error::IllegalOperation)?;
+        let mut words = Words::one(energy.counter as usize);
+        words.push(energy.units_per_joule_bits as usize);
+        return Ok(words);
+    }
     if label != Label::SchedControlConfigure {
         return Err(Error::IllegalOperation);
     }

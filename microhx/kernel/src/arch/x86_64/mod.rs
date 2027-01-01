@@ -2,6 +2,7 @@ mod acpi;
 pub mod bootproto;
 mod context;
 mod cpu;
+mod energy;
 pub mod fpu;
 pub mod io;
 mod ioapic;
@@ -13,6 +14,7 @@ mod trap;
 pub mod virt;
 
 pub use context::UserContext;
+pub use energy::energy;
 
 pub fn msi_doorbell() -> Option<usize> {
     None
@@ -85,7 +87,7 @@ pub fn init(params: &crate::boot::BootParams) {
     let (smep, smap) = cpu::features();
     let invariant = cpu::cpuid(0x8000_0000, 0).eax >= 0x8000_0007 && cpu::cpuid(0x8000_0007, 0).edx & (1 << 8) != 0;
     crate::kprintln!(
-        "cpu: {} apic {}, {}-level paging{}, tickless {} timer, tsc ~{} MHz{}, smep {}, smap {}",
+        "cpu: {} apic {}, {}-level paging{}, tickless {} timer, tsc ~{} MHz{}{}, smep {}, smap {}",
         if x2 { "x2apic" } else { "xapic" },
         lapic::id(),
         mmu::levels(),
@@ -93,6 +95,11 @@ pub fn init(params: &crate::boot::BootParams) {
         lapic::timer_kind(),
         lapic::tsc_frequency() / 1_000_000,
         if invariant { " invariant" } else { "" },
+        if cpu::chooses_frequency() {
+            ", frequency set by hardware"
+        } else {
+            ""
+        },
         smep,
         smap
     );

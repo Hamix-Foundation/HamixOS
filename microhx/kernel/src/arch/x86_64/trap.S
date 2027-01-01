@@ -42,6 +42,13 @@
     lfence
 .endm
 
+.macro CLOSE_USER_ACCESS
+    testb $4, %gs:PERCPU_MITIGATE
+    jz 9f
+    clac
+9:
+.endm
+
 .macro CLEAR_BUFFERS
     testb $2, %gs:PERCPU_MITIGATE
     jz 9f
@@ -87,6 +94,7 @@ trap_common:
     SPEC_CTRL_WRITE PERCPU_SPEC_KERNEL
     mov %gs:PERCPU_KSTACK, %rsp
     cld
+    CLOSE_USER_ACCESS
     call x86_64_user_trap
     ud2
 2:
@@ -107,6 +115,7 @@ trap_common:
     SPEC_CTRL_WRITE PERCPU_SPEC_KERNEL
     mov %gs:PERCPU_KSTACK, %rsp
     cld
+    CLOSE_USER_ACCESS
     call x86_64_user_trap
     ud2
 1:

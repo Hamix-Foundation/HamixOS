@@ -5,11 +5,23 @@ use crate::sync::Global;
 pub const MSR_STAR: u32 = 0xc000_0081;
 pub const MSR_LSTAR: u32 = 0xc000_0082;
 pub const MSR_SFMASK: u32 = 0xc000_0084;
+const MSR_FREQUENCY_ENABLE: u32 = 0x770;
+const MSR_FREQUENCY_LIMITS: u32 = 0x771;
+const MSR_FREQUENCY_REQUEST: u32 = 0x774;
+const POWER_LEAF: u32 = 6;
+const HAS_FREQUENCY_CONTROL: u32 = 1 << 7;
+const HAS_FREQUENCY_PREFERENCE: u32 = 1 << 10;
+const PREFER_BALANCE: u64 = 0x80 << 24;
 pub const MSR_PAT: u32 = 0x277;
 const PAT_WRITE_COMBINE_AT_PWT: u64 = 0x0007_0406_0007_0106;
 pub const MSR_FS_BASE: u32 = 0xc000_0100;
 pub const MSR_GS_BASE: u32 = 0xc000_0101;
 pub const MSR_KERNEL_GS_BASE: u32 = 0xc000_0102;
+
+const RFLAGS_AC: usize = 1 << 18;
+const CR4_PCE: usize = 1 << 8;
+const CR4_UMIP: usize = 1 << 11;
+const CPUID_UMIP: u32 = 1 << 2;
 
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
@@ -27,6 +39,12 @@ pub fn wrmsr(msr: u32, v: u64) {
 
 pub fn cpuid(leaf: u32, sub: u32) -> core::arch::x86_64::CpuidResult {
     core::arch::x86_64::__cpuid_count(leaf, sub)
+}
+
+pub fn user_access_open() -> bool {
+    let flags: usize;
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
+    flags & RFLAGS_AC != 0 && features().1
 }
 
 pub fn cr2() -> usize {
@@ -237,8 +255,38 @@ pub fn init() {
     if f7.ebx & (1 << 20) != 0 {
         cr4 |= 1 << 21;
     }
+    if f7.ecx & CPUID_UMIP != 0 {
+        cr4 |= CR4_UMIP;
+    }
+    cr4 &= !CR4_PCE;
     unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nostack)) };
     super::spec::init_local();
+    let_hardware_choose_frequency();
+}
+
+fn frequency_features() -> u32 {
+    match cpuid(0, 0).eax >= POWER_LEAF {
+        true => cpuid(POWER_LEAF, 0).eax,
+        false => 0,
+    }
+}
+
+pub fn chooses_frequency() -> bool {
+    frequency_features() & HAS_FREQUENCY_CONTROL != 0
+}
+
+fn let_hardware_choose_frequency() {
+    if !chooses_frequency() {
+        return;
+    }
+    wrmsr(MSR_FREQUENCY_ENABLE, 1);
+    let limits = rdmsr(MSR_FREQUENCY_LIMITS);
+    let (highest, lowest) = (limits & 0xff, limits >> 24 & 0xff);
+    let preference = match frequency_features() & HAS_FREQUENCY_PREFERENCE {
+        0 => 0,
+        _ => PREFER_BALANCE,
+    };
+    wrmsr(MSR_FREQUENCY_REQUEST, preference | highest << 8 | lowest);
 }
 
 pub fn features() -> (bool, bool) {

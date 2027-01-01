@@ -80,7 +80,35 @@ pub fn bhb_loops() -> usize {
     this().bhb_loops
 }
 
+const CNTKCTL_EL0PCTEN: usize = 1 << 0;
+const CNTKCTL_EL0VCTEN: usize = 1 << 1;
+const CNTKCTL_EL0VTEN: usize = 1 << 8;
+const CNTKCTL_EL0PTEN: usize = 1 << 9;
+const MDSCR_TDCC: usize = 1 << 12;
+const PMU_ABSENT: usize = 0;
+const PMU_IMPLEMENTATION_DEFINED: usize = 0xf;
+
+fn close_user_controls() {
+    let (mut counters, mut debug, features): (usize, usize, usize);
+    unsafe {
+        asm!("mrs {}, cntkctl_el1", out(reg) counters, options(nostack, nomem));
+        asm!("mrs {}, mdscr_el1", out(reg) debug, options(nostack, nomem));
+        asm!("mrs {}, id_aa64dfr0_el1", out(reg) features, options(nostack, nomem));
+    }
+    counters &= !(CNTKCTL_EL0PCTEN | CNTKCTL_EL0VTEN | CNTKCTL_EL0PTEN);
+    counters |= CNTKCTL_EL0VCTEN;
+    debug |= MDSCR_TDCC;
+    unsafe {
+        asm!("msr cntkctl_el1, {}", in(reg) counters, options(nostack));
+        asm!("msr mdscr_el1, {}", in(reg) debug, options(nostack));
+        if !matches!((features >> 8) & 0xf, PMU_ABSENT | PMU_IMPLEMENTATION_DEFINED) {
+            asm!("msr pmuserenr_el0, xzr", options(nostack));
+        }
+    }
+}
+
 pub fn init() {
+    close_user_controls();
     let (bhb, call) = super::spec::init_local();
     let me = &mut PERCPU.get()[cpu_id()];
     me.bhb_loops = bhb;
@@ -93,11 +121,7 @@ pub fn init() {
     unsafe {
         asm!(
             "msr vbar_el1, {v}",
-            "mrs {t}, cntkctl_el1",
-            "orr {t}, {t}, #2",
-            "msr cntkctl_el1, {t}",
             "isb",
-            t = out(reg) _,
             v = in(reg) vectors as usize,
             options(nostack)
         );

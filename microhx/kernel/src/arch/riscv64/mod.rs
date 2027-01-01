@@ -534,3 +534,7 @@ pub mod idle {
         }
     }
 }
+
+pub const fn energy() -> Option<super::Energy> {
+    None
+}
