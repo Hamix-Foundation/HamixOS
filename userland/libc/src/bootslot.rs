@@ -1,8 +1,8 @@
 use core::ffi::{c_int, c_void};
 use core::slice;
 
-use hxproto::slot;
 use hxproto::transport::Bulk;
+use hxproto::{Bytes, slot};
 use hxrt::ipc::Endpoint;
 
 use crate::errno::{EFAULT, EFBIG, EINVAL, EIO, ENODEV, EPERM, Errno};
@@ -120,4 +120,47 @@ pub unsafe extern "C" fn hxslot_write(number: c_int, data: *const c_void, size: 
 #[unsafe(no_mangle)]
 pub extern "C" fn hxslot_finish(number: c_int, length: i64) -> c_int {
     answer(finish(number, length), -1)
+}
+
+fn read_lock(keyhole: c_int, out: &mut [u8]) -> Result<i64, Errno> {
+    let Some(lock) = connect()?.disk_lock(part(keyhole)?)? else {
+        return Ok(0);
+    };
+    let lock = lock.as_slice();
+    out.get_mut(..lock.len()).ok_or(Errno(EFBIG))?.copy_from_slice(lock);
+    Ok(lock.len() as i64)
+}
+
+fn write_lock(keyhole: c_int, lock: &[u8]) -> Result<i64, Errno> {
+    let lock = Bytes::from_slice(lock).ok_or(Errno(EFBIG))?;
+    connect()?.set_disk_lock(part(keyhole)?, lock)?;
+    Ok(0)
+}
+
+fn forget_lock() -> Result<i64, Errno> {
+    connect()?.forget_recovery_lock()?;
+    Ok(0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hxslot_lock_read(keyhole: c_int, out: *mut c_void, size: usize) -> isize {
+    if out.is_null() {
+        return answer(Err(Errno(EFAULT)), -1);
+    }
+    let out = unsafe { slice::from_raw_parts_mut(out.cast(), size) };
+    answer(read_lock(keyhole, out), -1)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hxslot_lock_write(keyhole: c_int, lock: *const c_void, size: usize) -> c_int {
+    if lock.is_null() {
+        return answer(Err(Errno(EFAULT)), -1);
+    }
+    let lock = unsafe { slice::from_raw_parts(lock.cast(), size) };
+    answer(write_lock(keyhole, lock), -1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hxslot_lock_forget() -> c_int {
+    answer(forget_lock(), -1)
 }

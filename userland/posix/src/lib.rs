@@ -11,6 +11,7 @@ pub mod network;
 pub mod pattern;
 pub mod priority;
 pub mod process;
+pub mod random;
 pub mod resource;
 pub mod sessions;
 pub mod signal;

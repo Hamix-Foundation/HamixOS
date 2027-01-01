@@ -523,7 +523,7 @@ protocol hxproto.selftest 2.3
   message 31 abandon() -> u32
   error 1 Overflow
   error 2 Denied
-protocol hxslot 1.0
+protocol hxslot 1.1
   message 16 active() -> bytes<1>
   message 17 window_page(index: u8) -> cap
   message 18 capacity(part: u8) -> u64
@@ -531,14 +531,17 @@ protocol hxslot 1.0
   message 20 write_spare(part: u8, offset: u64, count: u32) -> ()
   message 21 finish_spare(part: u8, length: u64) -> ()
   message 22 switch() -> bytes<1>
+  message 23 disk_lock(keyhole: u8) -> option<bytes<256>>
+  message 24 set_disk_lock(keyhole: u8, lock: bytes<256>) -> ()
+  message 25 forget_recovery_lock() -> ()
   error 1 Absent
   error 2 TooLarge
   error 3 NotWritten
   error 11 Invalid
   error 15 Io
   error 20 NotPermitted
-protocol hxunlock 1.0
-  message 16 unlock(lock: bytes<256>) -> bytes<64>
+protocol hxunlock 2.0
+  message 16 unlock(lock: bytes<256>, recovery: option<bytes<256>>) -> bytes<64>
   message 17 dismiss() -> ()
   error 11 Invalid
   error 12 NoMemory

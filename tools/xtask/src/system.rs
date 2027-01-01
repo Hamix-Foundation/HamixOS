@@ -423,19 +423,23 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
     };
     machine.qmp("{\"execute\":\"qmp_capabilities\"}")?;
     if opts.encrypted {
-        open_disk(&mut machine, !opts.serial_only)?;
+        open_disk(
+            &mut machine,
+            !opts.serial_only,
+            opts.disk_secret.as_deref().unwrap_or(DISK_PASSWORD),
+        )?;
     }
     Ok(machine)
 }
 
-fn open_disk(machine: &mut Machine, has_screen: bool) -> Result<(), String> {
+fn open_disk(machine: &mut Machine, has_screen: bool, secret: &str) -> Result<(), String> {
     machine.expect(DISK_PROMPT, BOOT_BUDGET)?;
     machine.type_secret("wrong")?;
     machine.expect("Wrong password", STEP_BUDGET)?;
     if has_screen {
         machine.snapshot("disk-password")?;
     }
-    machine.answer_secret(DISK_PROMPT, DISK_PASSWORD)?;
+    machine.answer_secret(DISK_PROMPT, secret)?;
     machine.expect("The disk is open", STEP_BUDGET)
 }
 
@@ -2186,6 +2190,10 @@ pub fn installed(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         .and_then(|()| with_screen(graphical_login))
         .and_then(|()| first_start(&opts, &scratch))
         .and_then(|()| swap_on_disk(&opts, &scratch))
+        .and_then(|()| match opts.encrypted {
+            true => change_disk_keys(&opts, &scratch),
+            false => Ok(()),
+        })
         .and_then(|()| upgrade_system(&opts, &scratch, repository, &newer))
         .and_then(|()| return_to_previous(&opts, &scratch, &newer))
         .and_then(|()| second_start(&opts, &scratch))
@@ -2219,6 +2227,48 @@ fn swap_on_disk(opts: &Options, scratch: &Path) -> Result<(), String> {
     if !machine.log.contains("128 MiB on disk") {
         return Err("the swap partition is not found after a restart".into());
     }
+    shut_down(&mut machine)
+}
+
+fn change_disk_keys(opts: &Options, scratch: &Path) -> Result<(), String> {
+    const TEMPORARY: &str = "another-secret";
+    const QUESTION: &str = "Disk password or recovery key:";
+    let with_secret = |secret: &str| Options {
+        disk_secret: Some(secret.into()),
+        ..opts.clone()
+    };
+    let mut machine = installed_login(opts, scratch)?;
+    machine.run_at(USER_PROMPT, "diskkey status", "only root can do this")?;
+    as_administrator(&mut machine, "diskkey status", "Recovery key: no")?;
+    as_administrator(&mut machine, "diskkey recovery", QUESTION)?;
+    machine.type_secret("wrong")?;
+    machine.expect("diskkey: wrong password", STEP_BUDGET)?;
+    as_administrator(&mut machine, "diskkey recovery", QUESTION)?;
+    machine.type_secret(DISK_PASSWORD)?;
+    machine.expect("Recovery key: ", STEP_BUDGET)?;
+    machine.expect("no longer works", STEP_BUDGET)?;
+    let recovery = machine
+        .log
+        .rsplit_once("Recovery key: ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .map(|line| line.trim().to_string())
+        .ok_or("diskkey printed no recovery key")?;
+    as_administrator(&mut machine, "diskkey password", QUESTION)?;
+    machine.type_secret(DISK_PASSWORD)?;
+    machine.answer_new_password(TEMPORARY)?;
+    machine.expect("The disk password is changed", STEP_BUDGET)?;
+    shut_down(&mut machine)?;
+    drop(machine);
+    shut_down(&mut installed_login(&with_secret(TEMPORARY), scratch)?)?;
+    let mut machine = installed_login(&with_secret(&recovery), scratch)?;
+    as_administrator(&mut machine, "diskkey password", QUESTION)?;
+    machine.type_secret(&recovery)?;
+    machine.answer_new_password(DISK_PASSWORD)?;
+    machine.expect("The disk password is changed", STEP_BUDGET)?;
+    as_administrator(&mut machine, "diskkey forget-recovery", QUESTION)?;
+    machine.type_secret(DISK_PASSWORD)?;
+    machine.expect("The recovery key no longer works", STEP_BUDGET)?;
+    as_administrator(&mut machine, "diskkey status", "Recovery key: no")?;
     shut_down(&mut machine)
 }
 

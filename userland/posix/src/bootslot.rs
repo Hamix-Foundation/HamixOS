@@ -53,3 +53,26 @@ pub fn write_spare(part: Part, data: &[u8]) -> Result<()> {
     }
     check(unsafe { ffi::hxslot_finish(part as c_int, data.len() as i64) }).map(drop)
 }
+
+const LOCK_LIMIT: usize = 256;
+
+#[derive(Clone, Copy)]
+pub enum Keyhole {
+    Password = 0,
+    Recovery = 1,
+}
+
+pub fn read_lock(keyhole: Keyhole) -> Result<Option<Vec<u8>>> {
+    let mut lock = vec![0; LOCK_LIMIT];
+    let count = counted(unsafe { ffi::hxslot_lock_read(keyhole as c_int, lock.as_mut_ptr().cast(), lock.len()) })?;
+    lock.truncate(count);
+    Ok((count != 0).then_some(lock))
+}
+
+pub fn write_lock(keyhole: Keyhole, lock: &[u8]) -> Result<()> {
+    check(unsafe { ffi::hxslot_lock_write(keyhole as c_int, lock.as_ptr().cast(), lock.len()) }).map(drop)
+}
+
+pub fn erase_recovery_lock() -> Result<()> {
+    check(unsafe { ffi::hxslot_lock_forget() }).map(drop)
+}

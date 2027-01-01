@@ -87,6 +87,7 @@ const PROMISES: &[(&[u8], Promises)] = &[
     (b"sendfd", Promises::SEND_FILES),
     (b"recvfd", Promises::RECEIVE_FILES),
     (b"audio", Promises::SOUND),
+    (b"disklabel", Promises::DISKS),
     (b"error", Promises::NONE),
     (b"prot_exec", Promises::NONE),
 ];

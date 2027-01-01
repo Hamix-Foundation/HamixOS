@@ -5,7 +5,7 @@ use hxfs_volume::{Disk, DiskError};
 use hxproto::{Bytes, disk_key};
 use hxrt::ipc::Endpoint;
 use hxrt::println;
-use hxvault::{Lock, Locked};
+use hxvault::{Keyhole, Lock, Locked, lock_in};
 
 pub enum Storage {
     Open(Device),
@@ -55,7 +55,9 @@ impl Unlocker {
             return None;
         };
         println!("hxfs: the volume is encrypted, waiting for the password");
-        match client.unlock(Bytes::from_slice(lock.bytes())?) {
+        let recovery = lock_in(&mut device.clone(), Keyhole::Recovery).filter(|spare| spare.uuid() == lock.uuid());
+        let recovery = recovery.and_then(|spare| Bytes::from_slice(spare.bytes()));
+        match client.unlock(Bytes::from_slice(lock.bytes())?, recovery) {
             Ok(key) => Some(Storage::Locked(Box::new(Locked::new(
                 device,
                 key.as_slice().first_chunk()?,

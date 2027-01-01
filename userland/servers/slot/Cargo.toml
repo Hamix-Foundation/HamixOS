@@ -15,7 +15,9 @@ bench = false
 hxblk-disk = { path = "../../blkdisk" }
 hxproto = { path = "../../proto" }
 hxrt = { path = "../../rt" }
+hxfs-volume = { path = "../../fs" }
 hxslots = { path = "../../slots" }
+hxvault = { path = "../../vault" }
 
 [lints]
 workspace = true

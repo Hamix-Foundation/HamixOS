@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxfs_volume::{BLOCK, Disk, DiskError, FsError, Identity, Kind, LABEL_BYTES, Owner, ROOT, Time, Volume};
-use hxvault::{Lock, Locked, TYPICAL_COST};
+use hxvault::{Keyhole, Lock, Locked, TYPICAL_COST};
 
 use crate::cpio::{self, Record};
 use crate::root;
@@ -120,7 +120,8 @@ pub fn install(file: File, start: u64, bytes: u64, system: &System) -> Result<()
     let master = random()?;
     let lock = Lock::create(system.uuid, &master, password.as_bytes(), &random()?, TYPICAL_COST)
         .map_err(|e| format!("cannot lock the disk: {e:?}"))?;
-    hxvault::write_lock(&mut image, &lock).map_err(|e| format!("cannot write the disk lock: {e:?}"))?;
+    hxvault::write_lock(&mut image, Keyhole::Password, &lock)
+        .map_err(|e| format!("cannot write the disk lock: {e:?}"))?;
     fill(Locked::new(image, &master), system)
 }
 

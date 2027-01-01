@@ -374,9 +374,11 @@ name = "hxslot"
 version = "0.1.0"
 dependencies = [
  "hxblk-disk",
+ "hxfs-volume",
  "hxproto",
  "hxrt",
  "hxslots",
+ "hxvault",
 ]
 
 [[package]]

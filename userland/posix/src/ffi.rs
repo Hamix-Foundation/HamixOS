@@ -279,6 +279,10 @@ unsafe extern "C" {
     pub fn hxslot_read(part: c_int, out: *mut c_void, size: usize, offset: i64) -> isize;
     pub fn hxslot_write(part: c_int, data: *const c_void, size: usize, offset: i64) -> isize;
     pub fn hxslot_finish(part: c_int, length: i64) -> c_int;
+    pub fn hxslot_lock_read(keyhole: c_int, out: *mut c_void, size: usize) -> isize;
+    pub fn hxslot_lock_write(keyhole: c_int, lock: *const c_void, size: usize) -> c_int;
+    pub fn hxslot_lock_forget() -> c_int;
+    pub fn getentropy(out: *mut c_void, size: usize) -> c_int;
     pub fn syslog(priority: c_int, format: *const c_char, ...);
     pub fn _exit(code: c_int) -> !;
 

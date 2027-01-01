@@ -551,6 +551,9 @@ util.h hxseat_give
 util.h hxslot_active
 util.h hxslot_capacity
 util.h hxslot_finish
+util.h hxslot_lock_forget
+util.h hxslot_lock_read
+util.h hxslot_lock_write
 util.h hxslot_read
 util.h hxslot_switch
 util.h hxslot_write

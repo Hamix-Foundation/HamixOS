@@ -8,8 +8,22 @@ use crate::lock::{LOCK_BYTES, Lock, MasterKey};
 
 pub const DATA_START: u64 = 16;
 
-const COPIES: [u64; 2] = [0, 8];
 const PIECE: usize = 16 * BLOCK;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyhole {
+    Password,
+    Recovery,
+}
+
+impl Keyhole {
+    const fn copies(self) -> [u64; 2] {
+        match self {
+            Self::Password => [0, 8],
+            Self::Recovery => [4, 12],
+        }
+    }
+}
 
 pub struct Locked<D> {
     disk: D,
@@ -18,18 +32,30 @@ pub struct Locked<D> {
 }
 
 pub fn lock_of(disk: &mut impl Disk) -> Option<Lock> {
+    lock_in(disk, Keyhole::Password).or_else(|| lock_in(disk, Keyhole::Recovery))
+}
+
+pub fn lock_in(disk: &mut impl Disk, keyhole: Keyhole) -> Option<Lock> {
     let mut block = vec![0; BLOCK];
-    COPIES.into_iter().find_map(|at| {
+    keyhole.copies().into_iter().find_map(|at| {
         disk.read(at, &mut block).ok()?;
         Lock::decode(&block).ok()
     })
 }
 
-pub fn write_lock(disk: &mut impl Disk, lock: &Lock) -> Result<(), DiskError> {
+pub fn write_lock(disk: &mut impl Disk, keyhole: Keyhole, lock: &Lock) -> Result<(), DiskError> {
     let mut block = vec![0; BLOCK];
     block[..LOCK_BYTES].copy_from_slice(lock.bytes());
-    for at in COPIES {
-        disk.write(at, &block)?;
+    fill(disk, keyhole, &block)
+}
+
+pub fn erase_lock(disk: &mut impl Disk, keyhole: Keyhole) -> Result<(), DiskError> {
+    fill(disk, keyhole, &vec![0; BLOCK])
+}
+
+fn fill(disk: &mut impl Disk, keyhole: Keyhole, block: &[u8]) -> Result<(), DiskError> {
+    for at in keyhole.copies() {
+        disk.write(at, block)?;
         disk.flush()?;
     }
     Ok(())
@@ -87,6 +113,7 @@ mod tests {
     use hxfs_volume::{Identity, Kind, Owner, ROOT, Time, Volume, probe};
 
     use super::*;
+    use crate::RECOVERY_COST;
     use crate::lock::{MASTER_KEY_BYTES, SALT_BYTES};
 
     const BLOCKS: usize = 4096;
@@ -152,8 +179,27 @@ mod tests {
         let lock = Lock::create([1; 16], &[2; MASTER_KEY_BYTES], b"p", &[3; SALT_BYTES], cost).unwrap();
         let mut disk = Memory(vec![0; 32 * BLOCK]);
         assert!(lock_of(&mut disk).is_none());
-        write_lock(&mut disk, &lock).unwrap();
+        write_lock(&mut disk, Keyhole::Password, &lock).unwrap();
         disk.0[..BLOCK].fill(0xff);
         assert_eq!(lock_of(&mut disk), Some(lock));
+    }
+
+    #[test]
+    fn the_password_and_the_recovery_key_open_the_same_disk() {
+        let master = [7; MASTER_KEY_BYTES];
+        let lock = |secret: &[u8]| Lock::create([1; 16], &master, secret, &[3; SALT_BYTES], RECOVERY_COST).unwrap();
+        let mut disk = Memory(vec![0; 32 * BLOCK]);
+        write_lock(&mut disk, Keyhole::Password, &lock(b"old")).unwrap();
+        write_lock(&mut disk, Keyhole::Recovery, &lock(b"spare")).unwrap();
+        write_lock(&mut disk, Keyhole::Password, &lock(b"new")).unwrap();
+        let opens =
+            |disk: &mut Memory, keyhole, secret: &[u8]| lock_in(disk, keyhole).unwrap().open(secret) == Ok(master);
+        assert!(opens(&mut disk, Keyhole::Password, b"new"));
+        assert!(!opens(&mut disk, Keyhole::Password, b"old"));
+        assert!(opens(&mut disk, Keyhole::Recovery, b"spare"));
+        assert!(disk.0[DATA_START as usize * BLOCK..].iter().all(|&byte| byte == 0));
+        erase_lock(&mut disk, Keyhole::Recovery).unwrap();
+        assert!(lock_in(&mut disk, Keyhole::Recovery).is_none());
+        assert!(opens(&mut disk, Keyhole::Password, b"new"));
     }
 }

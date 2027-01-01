@@ -26,7 +26,8 @@ impl Promises {
     pub const SEND_FILES: Self = Self(1 << 20);
     pub const RECEIVE_FILES: Self = Self(1 << 21);
     pub const SOUND: Self = Self(1 << 22);
-    pub const ALL: Self = Self((1 << 23) - 1);
+    pub const DISKS: Self = Self(1 << 23);
+    pub const ALL: Self = Self((1 << 24) - 1);
     pub const ANY_PATH: Self = Self::READ_PATH.or(Self::WRITE_PATH).or(Self::CREATE_PATH);
 
     pub const fn or(self, other: Self) -> Self {

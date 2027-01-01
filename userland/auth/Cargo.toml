@@ -28,5 +28,12 @@ path = "src/bin/hxpw.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "hxdiskkey"
+path = "src/bin/hxdiskkey.rs"
+test = false
+bench = false
+
 [dependencies]
 hxposix = { path = "../posix" }
+hxvault = { path = "../vault" }

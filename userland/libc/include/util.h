@@ -43,6 +43,9 @@ int64_t hxslot_capacity(int part);
 ssize_t hxslot_read(int part, void *out, size_t size, off_t offset);
 ssize_t hxslot_write(int part, const void *data, size_t size, off_t offset);
 int hxslot_finish(int part, off_t length);
+ssize_t hxslot_lock_read(int keyhole, void *out, size_t size);
+int hxslot_lock_write(int keyhole, const void *lock, size_t size);
+int hxslot_lock_forget(void);
 
 struct hxswap_usage {
 	uint64_t held;

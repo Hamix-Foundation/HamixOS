@@ -330,7 +330,7 @@ const SHARED_LINK_FLAGS: [&str; 14] = [
 ];
 const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
-pub const STD_PROGRAMS: [Program; 8] = [
+pub const STD_PROGRAMS: [Program; 9] = [
     Program {
         package: "hxstd-test",
         bin: "hxstd-test",
@@ -360,6 +360,11 @@ pub const STD_PROGRAMS: [Program; 8] = [
         package: "hxauth",
         bin: "hxpw",
         path: "bin/hxpw",
+    },
+    Program {
+        package: "hxauth",
+        bin: "hxdiskkey",
+        path: "bin/diskkey",
     },
     Program {
         package: "hxtop",

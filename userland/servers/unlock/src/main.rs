@@ -10,7 +10,7 @@ use hxproto::transport::Listener;
 use hxproto::{Bytes, Caller, Cap, console};
 use hxrt::ipc::{Endpoint, Notification};
 use hxrt::println;
-use hxvault::{Lock, LockError};
+use hxvault::{Lock, LockError, MasterKey, recovery_secret};
 
 hxrt::main!(main);
 
@@ -79,15 +79,38 @@ fn failure(e: LockError) -> Error {
     }
 }
 
+struct Locks {
+    password: Lock,
+    recovery: Option<Lock>,
+}
+
+impl Locks {
+    fn open(&self, typed: &[u8]) -> Result<MasterKey, LockError> {
+        let spare = self.recovery.as_ref().zip(recovery_secret(typed));
+        match spare.and_then(|(lock, secret)| lock.open(&secret).ok()) {
+            Some(master) => Ok(master),
+            None => self.password.open(typed),
+        }
+    }
+}
+
 impl Server for Unlocker {
-    fn unlock(&mut self, _: &Caller, lock: Bytes<LOCK_LIMIT>) -> Result<Bytes<KEY_BYTES>, Error> {
-        let lock = Lock::decode(lock.as_slice()).map_err(failure)?;
+    fn unlock(
+        &mut self,
+        _: &Caller,
+        lock: Bytes<LOCK_LIMIT>,
+        recovery: Option<Bytes<LOCK_LIMIT>>,
+    ) -> Result<Bytes<KEY_BYTES>, Error> {
+        let locks = Locks {
+            password: Lock::decode(lock.as_slice()).map_err(failure)?,
+            recovery: recovery.and_then(|lock| Lock::decode(lock.as_slice()).ok()),
+        };
         let terminal = Terminal::open().ok_or(Error::Io)?;
         terminal.say(PROMPT).ok_or(Error::Io)?;
         loop {
             let password = terminal.password().ok_or(Error::Io)?;
             terminal.say(CHECKING).ok_or(Error::Io)?;
-            match lock.open(&password) {
+            match locks.open(&password) {
                 Ok(master) => {
                     terminal.say(ACCEPTED).ok_or(Error::Io)?;
                     return Bytes::from_slice(&master).ok_or(Error::Invalid);

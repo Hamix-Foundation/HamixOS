@@ -7,7 +7,16 @@ name = "hxauth"
 version = "0.1.0"
 dependencies = [
  "hxposix",
+ "hxvault",
 ]
+
+[[package]]
+name = "hxcipher"
+version = "0.1.0"
+
+[[package]]
+name = "hxfs-volume"
+version = "0.1.0"
 
 [[package]]
 name = "hxlibc-link"
@@ -63,6 +72,14 @@ dependencies = [
  "hxposix",
  "hxregex",
  "hxsign",
+]
+
+[[package]]
+name = "hxvault"
+version = "0.1.0"
+dependencies = [
+ "hxcipher",
+ "hxfs-volume",
 ]
 
 [[package]]
