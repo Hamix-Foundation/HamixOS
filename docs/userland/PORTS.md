@@ -40,6 +40,7 @@ cargo xtask system --arch x86_64 --ports    # системний тест раз
 | `wayland-protocols` | 1.50 (Mesa вимагає ≥ 1.49) | MIT | — (лише XML) |
 | `wayland` (`libwayland-client`, `libwayland-cursor`) | 1.23.1 | MIT | без libffi: слухачі викликаються з аргументами-словами (див. нижче); лише клієнт — без `epoll` і `SO_PEERCRED`; `config.h` |
 | `libxkbcommon` | 1.7.0 | MIT | `config.h` (типова розкладка `evdev`/`pc105`/`us`, корінь `/usr/share/X11/xkb`) |
+| `libressl` (`libtls`, `libssl`, `libcrypto`) | 4.4.1 | ISC, OpenSSL і SSLeay ([текст](../../LICENSES/LibreSSL.txt)); лише для програм без GPL-коду | не встановлює файлів у `/etc/ssl` хоста; можливості процесора aarch64 — через `getauxval` |
 | `havoc` | ae9d676 | public domain / MIT | оболонка запускається `openpty` + `posix_spawnp` замість `forkpty` |
 | `fastfetch` | 2.72.0 | MIT | платформа `__HAMIXOS__` і логотип HamixOS (див. нижче) |
 | `hello-wayland` (пакет) | 14231ae | MIT | `BTN_LEFT` без `linux/input-event-codes.h` |

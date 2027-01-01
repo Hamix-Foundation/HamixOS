@@ -107,6 +107,23 @@ const FFMPEG: Archive = Archive {
     excluded: &["*/tests/ref"],
 };
 
+const LIBRESSL: Archive = Archive {
+    tree: "libressl",
+    url: "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.4.1.tar.gz",
+    sha256: "290cdf1b53c086255dc302f118b98602a444e9ae6d11e9bfdd8c9b1b60aa3a22",
+    top: "libressl-4.4.1",
+    members: &[],
+    excluded: &[],
+};
+
+const LIBRESSL_OPTIONS: &[&str] = &[
+    "BUILD_SHARED_LIBS=OFF",
+    "LIBRESSL_APPS=OFF",
+    "LIBRESSL_TESTS=OFF",
+    "ENABLE_ASM=ON",
+    "OPENSSLDIR=/etc/ssl",
+];
+
 const FFMPEG_OPTIONS: &[&str] = &[
     "--disable-everything",
     "--disable-autodetect",
@@ -400,6 +417,18 @@ pub const FOREIGN: &[Foreign] = &[
         },
     },
     Foreign {
+        name: "libressl",
+        license: "ISC AND OpenSSL",
+        archive: Some(&LIBRESSL),
+        depends: &[],
+        system: System::CMake {
+            source: ".",
+            options: LIBRESSL_OPTIONS,
+            runtimes: false,
+            components: &[],
+        },
+    },
+    Foreign {
         name: "hxweb-media",
         license: "GPL-3.0-or-later",
         archive: None,
@@ -637,17 +666,16 @@ fn flags(arch: Arch, with_cxx_headers: bool) -> Flags {
     }
 }
 
-fn prepare_sysroot(arch: Arch) -> Result<(), String> {
+fn prepare_sysroot(arch: Arch, libc: &Path) -> Result<(), String> {
     let lib = sysroot(arch).join("lib");
     std::fs::create_dir_all(&lib).map_err(|e| e.to_string())?;
-    let libc = userland::c_abi_libc(arch, false);
     let target = lib.join("libc.a");
     let fresh = |from: &Path, to: &Path| {
         let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         modified(to).is_some_and(|t| modified(from).is_some_and(|f| f <= t))
     };
-    if !fresh(&libc, &target) {
-        std::fs::copy(&libc, &target).map_err(|e| format!("{}: {e}", libc.display()))?;
+    if !fresh(libc, &target) {
+        std::fs::copy(libc, &target).map_err(|e| format!("{}: {e}", libc.display()))?;
     }
     for name in EMPTY_LIBRARIES {
         let path = lib.join(name);
@@ -1286,6 +1314,19 @@ pub fn build(arch: Arch, name: &str) -> Result<(), String> {
         }
     }
     userland::build(arch, crate::board::Board::Generic, &[], false)?;
-    prepare_sysroot(arch)?;
+    prepare_sysroot(arch, &userland::c_abi_libc(arch, false))?;
     build_one(arch, port)
+}
+
+pub fn libraries(arch: Arch, name: &str, libc: &Path) -> Result<PathBuf, String> {
+    let port = find(name).ok_or_else(|| format!("no port named {name}"))?;
+    if !installed(arch, port) {
+        prepare_sysroot(arch, libc)?;
+        build_one(arch, port)?;
+    }
+    Ok(library_dir(arch))
+}
+
+pub fn library_dir(arch: Arch) -> PathBuf {
+    sysroot(arch).join("lib")
 }

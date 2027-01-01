@@ -1208,7 +1208,9 @@ pub fn cargo_with_std(subcommand: &str, arch: Arch, libc: &Path) -> Result<Comma
 fn build_std(arch: Arch, release: bool, libc: &Path) -> Result<PathBuf, String> {
     build_programs(cargo_std("build", arch, libc, STD_WORKSPACE)?, &STD_PROGRAMS, release)?;
     if nook_browser::is_here() {
-        let command = cargo_std("build", arch, libc, nook_browser::STD_WORKSPACE)?;
+        let secure_channels = crate::foreign::libraries(arch, nook_browser::SECURE_CHANNELS, libc)?;
+        let mut command = cargo_std("build", arch, libc, nook_browser::STD_WORKSPACE)?;
+        command.env(nook_browser::SECURE_CHANNELS_VARIABLE, secure_channels);
         build_programs(command, &nook_browser::STD_PROGRAMS, release)?;
     }
     Ok(root()

@@ -4,14 +4,16 @@ use std::time::SystemTime;
 
 use crate::changed::Affected;
 use crate::userland::{self, Program};
-use crate::{Arch, cargo, host_step, root, run_step};
+use crate::{Arch, cargo, foreign, host_step, root, run_step};
 
 pub const FOLDER: &str = "browser";
 pub const WORKSPACE: &str = "browser/Cargo.toml";
 pub const STD_WORKSPACE: &str = "browser/processes/Cargo.toml";
 pub const WORKSPACES: [&str; 2] = [WORKSPACE, STD_WORKSPACE];
-pub const STD_PACKAGES: &[&str] = &["hxweb-processes"];
+pub const STD_PACKAGES: &[&str] = &["hxweb-processes", "hxweb-fetch", "hxweb-libtls"];
 pub const PACKAGES: [&str; 1] = ["nook-browser"];
+pub const SECURE_CHANNELS: &str = "libressl";
+pub const SECURE_CHANNELS_VARIABLE: &str = "HXLIBRESSL";
 const REPOSITORY: &str = "https://github.com/Hamix-Foundation/Nook-Browser";
 
 pub const PROGRAMS: [Program; 1] = [Program {
@@ -31,7 +33,7 @@ pub const STD_PROGRAMS: [Program; 3] = [
         path: "usr/libexec/hxweb-page",
     },
     Program {
-        package: "hxweb-processes",
+        package: "hxweb-fetch",
         bin: "hxweb-fetch",
         path: "usr/libexec/hxweb-fetch",
     },
@@ -42,7 +44,7 @@ pub const ASSET_SOURCES: [(&str, &str, &str); 3] = [
     ("browser/app/data", ".svg", "usr/share/icons/hicolor/scalable/apps"),
 ];
 
-const LINTED: [&str; 14] = [
+const LINTED: [&str; 15] = [
     "hxweb-fuzz",
     "nook-browser-linux",
     "nook-browser-wayland",
@@ -50,6 +52,7 @@ const LINTED: [&str; 14] = [
     "hxweb-tls",
     "hxweb-tls-library",
     "hxweb-brotli",
+    "hxweb-ciphers",
     "hxweb-gl",
     "hxweb-scene",
     "hxweb-wire",
@@ -62,9 +65,9 @@ const TESTED: [&str; 12] = [
     "nook-browser-wayland",
     "hxweb-jit",
     "hxweb-fuzz",
-    "hxweb-tls",
     "hxweb-tls-library",
     "hxweb-brotli",
+    "hxweb-ciphers",
     "hxweb-gl",
     "hxweb-scene",
     "hxweb-wire",
@@ -125,7 +128,8 @@ pub fn check_target(arch: Arch, affected: &Affected) -> Result<(), String> {
         return Ok(());
     }
     let libc = userland::c_abi_libc(arch, false);
-    let clippy = userland::cargo_std("clippy", arch, &libc, STD_WORKSPACE)?;
+    let mut clippy = userland::cargo_std("clippy", arch, &libc, STD_WORKSPACE)?;
+    clippy.env(SECURE_CHANNELS_VARIABLE, foreign::library_dir(arch));
     let name = format!("clippy processes of Nook Browser ({})", arch.name());
     host_step(&name, clippy, &programs, &rest)
 }
