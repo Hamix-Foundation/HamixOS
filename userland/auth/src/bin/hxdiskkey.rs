@@ -1,7 +1,10 @@
 use hxauth::{fail, password, tty};
 use hxposix::bootslot::{self, Keyhole};
 use hxposix::{confine, process, random, user};
-use hxvault::{Lock, LockError, MasterKey, RECOVERY_COST, TYPICAL_COST, recovery_secret, recovery_text};
+use hxvault::{
+    Lock, LockError, MasterKey, PasswordError, RECOVERY_COST, TYPICAL_COST, check_password, recovery_secret,
+    recovery_text,
+};
 
 const PROGRAM: &str = "diskkey";
 const PROMISES: &str = "stdio rpath tty disklabel";
@@ -17,6 +20,16 @@ fn describe(e: LockError) -> &'static str {
         LockError::BadCost => "the disk lock asks for too much work",
         LockError::NoMemory => "not enough memory to check the password",
         LockError::WrongPassword => "wrong password",
+    }
+}
+
+fn refusal(e: PasswordError) -> &'static str {
+    match e {
+        PasswordError::TooShort => "Use at least 8 characters.",
+        PasswordError::TooLong => "Use at most 128 characters.",
+        PasswordError::NotTypable => {
+            "Use only English letters, digits and signs: other keyboard layouts do not work at startup."
+        }
     }
 }
 
@@ -54,10 +67,7 @@ fn install(keyhole: Keyhole, old: &Lock, master: &MasterKey, secret: &[u8]) {
 fn change_password() {
     let lock = password_lock();
     let master = open(&lock);
-    let accepted = |new: &str| match new.bytes().all(|b| matches!(b, b' '..=b'~')) {
-        true => password::long_enough(new),
-        false => Err("Use only English letters, digits and signs: other keyboard layouts do not work at startup."),
-    };
+    let accepted = |new: &str| check_password(new).map_err(refusal);
     let new = password::choose(accepted).unwrap_or_else(|| give_up("nothing was changed"));
     install(Keyhole::Password, &lock, &master, new.as_bytes());
     println!("The disk password is changed.");

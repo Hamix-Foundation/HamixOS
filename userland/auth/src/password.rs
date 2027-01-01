@@ -2,7 +2,7 @@ use hxposix::user::{self, User};
 
 use crate::{accounts, tty};
 
-const MIN_LENGTH: usize = 4;
+const MIN_LENGTH: usize = 6;
 
 pub fn choose(accepted: impl Fn(&str) -> Result<(), &'static str>) -> Option<String> {
     loop {

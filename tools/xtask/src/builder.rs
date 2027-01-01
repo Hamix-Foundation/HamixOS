@@ -3,6 +3,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hxvault::{PASSWORD_LEAST, PASSWORD_MOST};
+
 use crate::board::Board;
 use crate::cpio::{self, Record};
 use crate::image::{self, Firmware, Layout, MIB, Selection};
@@ -14,8 +16,7 @@ use crate::{Arch, Boot, IsoStart, Medium, Options, pantry, root, userland};
 const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 const DEFAULT_IMAGE_MIB: u64 = 2048;
 const LEAST_IMAGE_MIB: u64 = 256;
-const DISK_PASSWORD_MOST: usize = 256;
-const PASSWORD_LEAST: usize = 6;
+const ACCOUNT_PASSWORD_LEAST: usize = 6;
 const NAME_MOST: usize = 31;
 const FIRST_UID: u32 = 1000;
 const HOME_MODE: u32 = 0o700;
@@ -269,21 +270,20 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 fn check_password(password: &str) -> Result<(), String> {
-    match password.chars().count() < PASSWORD_LEAST {
-        true => Err(format!("the password needs at least {PASSWORD_LEAST} characters")),
+    match password.chars().count() < ACCOUNT_PASSWORD_LEAST {
+        true => Err(format!(
+            "the password needs at least {ACCOUNT_PASSWORD_LEAST} characters"
+        )),
         false => Ok(()),
     }
 }
 
 fn check_disk_password(password: &str) -> Result<(), String> {
-    check_password(password)?;
-    let is_typable = password.len() <= DISK_PASSWORD_MOST && password.bytes().all(|b| (b' '..=b'~').contains(&b));
-    match is_typable {
-        true => Ok(()),
-        false => Err(format!(
-            "the disk password is typed before the system starts: use at most {DISK_PASSWORD_MOST} English letters, digits and signs"
-        )),
-    }
+    hxvault::check_password(password).map_err(|_| {
+        format!(
+            "the disk password is typed before the system starts: use {PASSWORD_LEAST} to {PASSWORD_MOST} English letters, digits and signs"
+        )
+    })
 }
 
 fn build_options(plan: &Plan, base: &Options) -> Options {
@@ -865,7 +865,7 @@ mod tests {
         }
         assert!(check_name("oleh_2").is_ok());
         assert!(check_password("short").is_err());
-        for password in ["short", "пароль на диск", &"a".repeat(DISK_PASSWORD_MOST + 1)] {
+        for password in ["short", "7 chars", "пароль на диск", &"a".repeat(PASSWORD_MOST + 1)] {
             assert!(check_disk_password(password).is_err(), "{password:?}");
         }
         assert!(check_disk_password("correct horse, 42").is_ok());
