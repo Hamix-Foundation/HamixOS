@@ -430,15 +430,21 @@ fn build(created: &mut Created, service: CPtr) -> Result<(), Errno> {
     }
 }
 
-fn collect(service: CPtr) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Collected {
+    Signals,
+    SignalsAndNiceness,
+}
+
+fn collect(service: CPtr) -> Collected {
     let client = state::proc_client(service);
     while let Ok(Some(signal)) = client.take_signal() {
         receive(&signal);
         if !signal.more {
-            return;
+            return Collected::Signals;
         }
     }
-    crate::priority::adopt_niceness(&client);
+    Collected::SignalsAndNiceness
 }
 
 fn receive(signal: &ReceivedSignal) {
@@ -460,6 +466,7 @@ fn serve(endpoint: CPtr, service: CPtr) {
         return;
     };
     let mut stopped: Option<Held> = None;
+    let mut has_new_niceness = false;
     let mut expired = 0;
     loop {
         let msg = hxrt::sys::recv(endpoint, reply.0);
@@ -471,7 +478,7 @@ fn serve(endpoint: CPtr, service: CPtr) {
             faults::caught(msg.badge, fault);
         } else {
             if msg.badge & PROC_BADGE != 0 {
-                collect(service);
+                has_new_niceness |= collect(service) == Collected::SignalsAndNiceness;
             }
             if msg.badge & ALARM_BADGE != 0 {
                 post(SIGALRM, Origin::UNKNOWN);
@@ -481,6 +488,9 @@ fn serve(endpoint: CPtr, service: CPtr) {
                 continue_process(service, &mut stopped);
             }
             if stopped.is_none() {
+                if core::mem::take(&mut has_new_niceness) {
+                    crate::priority::adopt_niceness(&state::proc_client(service));
+                }
                 if expired != 0 {
                     crate::timer::fired(core::mem::take(&mut expired));
                 }

@@ -1943,12 +1943,12 @@ static int busy_with_timer(void)
 #define END_ROUNDS 40
 #define TOUCHING_THREADS 4
 #define TOUCHED_BYTES 65536
-#define STOP_ROUNDS 60
+#define STOP_ROUNDS 300
 
-static void stops_while_busy(void)
+static void stop_busy_child(int rounds)
 {
 	char *busy[] = {SELF, "busy-timer", NULL};
-	struct timespec nap = {0, 3000000};
+	struct timespec nap = {0, 1000000};
 	posix_spawn_file_actions_t actions;
 	int status = -1, p[2], stopped = 0, continued = 0;
 	char ready;
@@ -1961,7 +1961,7 @@ static void stops_while_busy(void)
 	posix_spawn_file_actions_destroy(&actions);
 	check(close(p[1]) == 0 && read(p[0], &ready, 1) == 1, "the busy child is ready");
 	check(close(p[0]) == 0, "close the busy child's pipe");
-	for (int i = 0; i < STOP_ROUNDS; i++) {
+	for (int i = 0; i < rounds; i++) {
 		kill(pid, SIGSTOP);
 		stopped += waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status);
 		nanosleep(&nap, NULL);
@@ -1969,8 +1969,13 @@ static void stops_while_busy(void)
 		continued += waitpid(pid, &status, WCONTINUED) == pid && WIFCONTINUED(status);
 		nanosleep(&nap, NULL);
 	}
-	check(stopped == STOP_ROUNDS && continued == STOP_ROUNDS, "a busy process survives stops and continues");
+	check(stopped == rounds && continued == rounds, "a busy process survives stops and continues");
 	check(kill(pid, SIGKILL) == 0 && waitpid(pid, &status, 0) == pid, "end the busy child");
+}
+
+static void stops_while_busy(void)
+{
+	stop_busy_child(STOP_ROUNDS);
 }
 
 static void *touch_memory(void *arg)
@@ -10066,6 +10071,10 @@ int main(int argc, char **argv)
 		return signal_parent();
 	if (argc == 2 && strcmp(argv[1], "busy-memory") == 0)
 		return busy_with_memory();
+	if (argc == 3 && strcmp(argv[1], "stops") == 0) {
+		stop_busy_child(atoi(argv[2]));
+		return failures != 0;
+	}
 	if (argc == 2 && strcmp(argv[1], "busy-timer") == 0)
 		return busy_with_timer();
 	if (argc == 2 && strcmp(argv[1], "abort") == 0)

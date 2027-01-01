@@ -1,4 +1,5 @@
 use core::ops::Range;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hxabi::start::StartInfo;
 use microhx_sys::abi::bootinfo::{MAX_UNTYPEDS, SLOT_CNODE, SLOT_TCB, SLOT_VSPACE, SlotRegion};
@@ -385,6 +386,7 @@ pub struct Space {
     fault_endpoint: CPtr,
 }
 
+static CNODE: AtomicUsize = AtomicUsize::new(0);
 static SPACE: Mutex<Space> = Mutex::unattached(Space {
     slots: Slots::EMPTY,
     memory: Memory::EMPTY,
@@ -427,7 +429,7 @@ fn init(layout: Layout, load: impl FnOnce(&mut Memory)) -> Result<(), Error> {
         let mut s = SPACE.lock();
         s.slots.init(layout.empty, layout.cnode_bits);
         load(&mut s.memory);
-        s.cnode = layout.cnode;
+        s.use_cnode(layout.cnode);
         s.vspace = layout.vspace;
         let heap_bytes = (layout.user_top / HEAP_SHARE) / LARGE_PAGE_SIZE * LARGE_PAGE_SIZE;
         let heap_start = (layout.user_top / 2).next_multiple_of(LARGE_PAGE_SIZE)
@@ -480,6 +482,11 @@ pub(crate) fn init_child(si: &StartInfo) -> Result<(), Error> {
 }
 
 impl Space {
+    fn use_cnode(&mut self, cnode: CPtr) {
+        self.cnode = cnode;
+        CNODE.store(cnode, Ordering::Release);
+    }
+
     fn tier(&mut self, tcb: CPtr, root_bits: usize) -> Result<(), Error> {
         if root_bits == 0 || root_bits > MAX_ROOT_BITS {
             return Err(Error::RangeError);
@@ -521,7 +528,7 @@ impl Space {
             let _ = self.destroy(tiers.top);
             return Err(e);
         }
-        self.cnode = tiers.top;
+        self.use_cnode(tiers.top);
         self.slots.tiers = Some(tiers);
         Ok(())
     }
@@ -867,7 +874,7 @@ pub fn free_slots() -> usize {
 }
 
 pub fn cnode() -> CPtr {
-    SPACE.lock().cnode
+    CNODE.load(Ordering::Acquire)
 }
 
 pub fn vspace() -> CPtr {
