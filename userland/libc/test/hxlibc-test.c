@@ -2698,6 +2698,8 @@ static int show_ids(void)
 
 	if (getresuid(&real, &effective, &saved) != 0)
 		return 2;
+	if (getenv("LD_LIBRARY_PATH") || !getenv("HX_KEPT"))
+		return 3;
 	return real == 1000 && effective == 0 && saved == 0 && issetugid() == 1 ? 0 : 1;
 }
 
@@ -2707,15 +2709,16 @@ static void user_programs(void)
 	char *dir[] = {"/tmp", NULL};
 	char *ids[] = {"/var/hx-suid", "ids", NULL};
 	char *ignored[] = {"/tmp/hx-suid", "ids", NULL};
+	char *steered[] = {"LD_LIBRARY_PATH=/tmp", "HX_KEPT=1", NULL}, *plain[] = {"HX_KEPT=1", NULL};
 	int status = -1;
 	pid_t pid;
 
 	check(posix_spawn(&pid, "/tmp/hx-noexec", NULL, NULL, noexec, environ) == EACCES, "a 0644 file is not run");
 	check(posix_spawn(&pid, "/tmp", NULL, NULL, dir, environ) == EACCES, "a directory is not run");
-	check(posix_spawn(&pid, "/var/hx-suid", NULL, NULL, ids, environ) == 0, "a 04711 root program runs");
+	check(posix_spawn(&pid, "/var/hx-suid", NULL, NULL, ids, steered) == 0, "a 04711 root program runs");
 	check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "the setuid program runs with effective and saved uid 0");
-	check(posix_spawn(&pid, "/tmp/hx-suid", NULL, NULL, ignored, environ) == 0, "a setuid program in /tmp runs");
+	    "the setuid program runs with effective and saved uid 0, without LD_ variables");
+	check(posix_spawn(&pid, "/tmp/hx-suid", NULL, NULL, ignored, plain) == 0, "a setuid program in /tmp runs");
 	check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 1,
 	    "nosuid /tmp keeps the caller's uid");
 }

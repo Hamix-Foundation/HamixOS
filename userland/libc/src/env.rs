@@ -10,6 +10,8 @@ use crate::spin::Spin;
 #[unsafe(no_mangle)]
 pub static mut environ: *const *mut c_char = EMPTY.0.as_ptr();
 
+const LOADER_PREFIX: &[u8] = b"LD_";
+
 struct Empty([*mut c_char; 1]);
 
 unsafe impl Sync for Empty {}
@@ -94,8 +96,16 @@ fn valid_name(name: &[u8]) -> bool {
     !name.is_empty() && !name.contains(&b'=')
 }
 
+fn steers_loader(entry: &[u8]) -> bool {
+    entry.starts_with(LOADER_PREFIX)
+}
+
 pub fn init() {
-    let collected: Vec<Entry> = hxrt::environment().filter(|e| e.contains(&b'=')).map(owned).collect();
+    let drops_loader = hxrt::environment().any(steers_loader) && crate::cred::issetugid() != 0;
+    let collected: Vec<Entry> = hxrt::environment()
+        .filter(|e| e.contains(&b'=') && !(drops_loader && steers_loader(e)))
+        .map(owned)
+        .collect();
     STORE.with(|t| {
         t.entries = collected;
         t.publish();
