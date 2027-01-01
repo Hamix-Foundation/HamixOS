@@ -229,6 +229,7 @@ fn changed(old: u64, how: c_int, wanted: u64) -> u64 {
         _ => wanted,
     }
 }
+static COLLECTING: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicU64 = AtomicU64::new(0);
 static DELIVERIES: AtomicU64 = AtomicU64::new(0);
 static CATCHES: AtomicBool = AtomicBool::new(false);
@@ -438,13 +439,17 @@ enum Collected {
 
 fn collect(service: CPtr) -> Collected {
     let client = state::proc_client(service);
+    COLLECTING.fetch_add(1, Ordering::AcqRel);
+    let mut collected = Collected::SignalsAndNiceness;
     while let Ok(Some(signal)) = client.take_signal() {
         receive(&signal);
         if !signal.more {
-            return Collected::Signals;
+            collected = Collected::Signals;
+            break;
         }
     }
-    Collected::SignalsAndNiceness
+    COLLECTING.fetch_sub(1, Ordering::AcqRel);
+    collected
 }
 
 fn receive(signal: &ReceivedSignal) {
@@ -1082,6 +1087,29 @@ pub extern "C" fn kill(pid: c_int, number: c_int) -> c_int {
     status(send(pid, number))
 }
 
+fn forget_unheard(number: u8) -> Result<(), Errno> {
+    let unheard = match ACTIONS.get(number).handler {
+        SIG_IGN => true,
+        SIG_DFL => numbers::default_action(number) == Default::Ignore,
+        _ => false,
+    };
+    if !unheard || calling_thread_mask() & bit(number) != 0 {
+        return Ok(());
+    }
+    let listening = running().is_some();
+    if listening {
+        collect(proc_service()?);
+        while COLLECTING.load(Ordering::Acquire) != 0 {
+            hxrt::sys::yield_now();
+        }
+    }
+    PENDING.fetch_and(!bit(number), Ordering::AcqRel);
+    if listening {
+        bound_notification()?.signal();
+    }
+    Ok(())
+}
+
 fn set_action(number: c_int, new: Option<&SigAction>) -> Result<Action, Errno> {
     let number = checked(number)?;
     let Some(new) = new else {
@@ -1103,6 +1131,7 @@ fn set_action(number: c_int, new: Option<&SigAction>) -> Result<Action, Errno> {
     if faults::is_synchronous(number) && !matches!(new.sa_handler, SIG_DFL | SIG_IGN) {
         faults::catch_all(ENDPOINT.load(Ordering::Acquire), &MASK, altstack::of_main())?;
     }
+    forget_unheard(number)?;
     let action = Action {
         handler: new.sa_handler,
         flags: new.sa_flags,
@@ -1594,6 +1623,7 @@ impl Survivor {
         faults::forget_all();
         itimer::forget_interval();
         PENDING.store(0, Ordering::Release);
+        COLLECTING.store(0, Ordering::Release);
         FROM_TIMER.store(0, Ordering::Release);
         MASK.store(self.mask, Ordering::Release);
         FRAMES.with(|frames| match self.main {

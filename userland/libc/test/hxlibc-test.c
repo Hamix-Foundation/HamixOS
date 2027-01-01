@@ -2348,6 +2348,26 @@ static int caught_soon(int wanted)
 	return caught == wanted;
 }
 
+static void late_child_signal(void)
+{
+	pid_t pid;
+	int round, late = 0;
+
+	handle(SIGCHLD, count, 0);
+	for (round = 0; round < 50; round++) {
+		handle(SIGCHLD, SIG_DFL, 0);
+		pid = fork();
+		if (pid == 0)
+			_exit(0);
+		check(pid > 0 && waitpid(pid, NULL, 0) == pid, "a child to forget");
+		caught = 0;
+		handle(SIGCHLD, count, 0);
+		late += !caught_soon(0);
+	}
+	handle(SIGCHLD, SIG_DFL, 0);
+	check(late == 0, "a child signal sent while ignored stays unheard");
+}
+
 static void quiet_stops(void)
 {
 	char *argv[] = {SELF, "pause", NULL};
@@ -2567,6 +2587,7 @@ static void job_control(void)
 	stop_and_continue("pause");
 	stop_and_continue("spin");
 	stopping_threads();
+	late_child_signal();
 	quiet_stops();
 	orphaned_groups();
 	background_terminal();
