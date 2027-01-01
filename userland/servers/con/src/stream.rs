@@ -101,6 +101,20 @@ impl Server for Stream {
         Err(Error::NotSeekable)
     }
 
+    fn process_window_page(&mut self, _: &Caller, _: u8) -> Result<Cap, Error> {
+        Err(Error::NotSeekable)
+    }
+
+    fn read_shared(&mut self, _: &Caller, file: Cap, _: u32) -> Result<u32, Error> {
+        drop_cap(file);
+        Err(Error::NotSeekable)
+    }
+
+    fn read_shared_at(&mut self, _: &Caller, file: Cap, _: u64, _: u32) -> Result<u32, Error> {
+        drop_cap(file);
+        Err(Error::NotSeekable)
+    }
+
     fn write_window(&mut self, _: &Caller, _: u32) -> Result<u32, Error> {
         Err(Error::NotSeekable)
     }

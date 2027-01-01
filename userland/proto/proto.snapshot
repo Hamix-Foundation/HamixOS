@@ -331,7 +331,7 @@ protocol hxinputfeed 2.0
   error 1 NoMemory
   error 2 UnknownDevice
   error 3 TooManyDevices
-protocol hxvfs 2.21
+protocol hxvfs 2.22
   struct Stat { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64 }
   struct DirEntry { inode: u64, kind: u8, name: bytes<255>, next: u64 }
   struct FsStat { block_size: u32, blocks: u64, free: u64, files: u64, free_files: u64, read_only: bool }
@@ -449,6 +449,9 @@ protocol hxvfs 2.21
   message 149 rename_new(from: bytes<256>, to_dir: cap, to: bytes<256>) -> ()
   message 150 write_window(count: u32) -> u32
   message 151 write_window_at(offset: u64, count: u32) -> u32
+  message 152 process_window_page(index: u8) -> cap
+  message 153 read_shared(file: cap, count: u32) -> u32
+  message 154 read_shared_at(file: cap, offset: u64, count: u32) -> u32
   error 1 NotFound
   error 2 Exists
   error 3 NotDirectory

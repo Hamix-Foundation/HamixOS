@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::ptr;
 use core::sync::atomic::AtomicPtr;
 
+use hxproto::Cap;
 use hxproto::transport::{BULK_BYTES, Bulk};
 use hxproto::vfs::{Error, IO_BYTES, SEEK_CUR};
 use hxrt::sync::Mutex;
@@ -26,32 +27,59 @@ struct Window {
 
 static WINDOWS: AtomicPtr<Mutex<Vec<Window>>> = AtomicPtr::new(ptr::null_mut());
 
+struct Process {
+    anchor: CPtr,
+    view: View,
+}
+
+impl Process {
+    const fn new() -> Self {
+        Self {
+            anchor: 0,
+            view: View::Expected(0),
+        }
+    }
+
+    fn for_transfer(&mut self, anchor: CPtr, bytes: usize) -> Option<&mut Bulk> {
+        if self.anchor != anchor {
+            *self = Self { anchor, ..Self::new() };
+        }
+        self.view
+            .for_transfer(bytes, |index| state::file(anchor).process_window_page(index))
+    }
+}
+
+static PROCESS: AtomicPtr<Mutex<Process>> = AtomicPtr::new(ptr::null_mut());
+
 pub enum Position {
     Current,
     At(u64),
 }
 
-impl Window {
-    fn receive(file: CPtr) -> View {
-        let client = state::file(file);
-        match Bulk::receive_shared(|index| client.window_page(index)) {
-            Ok(bulk) => View::Open(bulk),
-            Err(_) => View::Refused,
-        }
-    }
-
-    fn for_transfer(&mut self, bytes: usize) -> Option<&mut Bulk> {
-        if let View::Expected(moved) = &mut self.view {
+impl View {
+    fn for_transfer(&mut self, bytes: usize, page: impl FnMut(u8) -> Result<Cap, Error>) -> Option<&mut Bulk> {
+        if let View::Expected(moved) = self {
             *moved = moved.saturating_add(bytes);
             if *moved < WORTH_A_WINDOW {
                 return None;
             }
-            self.view = Self::receive(self.file);
+            *self = match Bulk::receive_shared(page) {
+                Ok(bulk) => View::Open(bulk),
+                Err(_) => View::Refused,
+            };
         }
-        match &mut self.view {
+        match self {
             View::Open(bulk) => Some(bulk),
             _ => None,
         }
+    }
+}
+
+impl Window {
+    fn for_transfer(&mut self, bytes: usize) -> Option<&mut Bulk> {
+        let file = self.file;
+        self.view
+            .for_transfer(bytes, |index| state::file(file).window_page(index))
     }
 }
 
@@ -106,9 +134,64 @@ pub fn write(file: CPtr, data: &[u8], position: &Position) -> Result<usize, Errn
     Ok(done)
 }
 
+fn refuses_whole_reads(file: CPtr) -> bool {
+    state::created(&WINDOWS).is_some_and(|windows| {
+        let windows = windows.lock();
+        windows.iter().any(|w| w.file == file && w.seekable == Some(false))
+    })
+}
+
+fn remember_unseekable(file: CPtr) {
+    let Ok(windows) = state::lazy(&WINDOWS, Vec::new) else {
+        return;
+    };
+    let mut windows = windows.lock();
+    if let Some(index) = slot(&mut windows, file) {
+        windows[index].seekable = Some(false);
+    }
+}
+
+fn read_through_process(file: CPtr, out: &mut [u8], position: &Position) -> Option<Result<usize, Errno>> {
+    if refuses_whole_reads(file) {
+        return None;
+    }
+    let anchor = state::lock().ok()?.files().ok()?.root;
+    let mut process = state::lazy(&PROCESS, Process::new).ok()?.lock();
+    let bulk = process.for_transfer(anchor, out.len())?;
+    let client = state::file(anchor);
+    let mut done = 0;
+    while done < out.len() {
+        let rest = &mut out[done..];
+        let wanted = rest.len().min(BULK_BYTES);
+        let got = match *position {
+            Position::Current => client.read_shared(Cap::Slot(file), wanted as u32),
+            Position::At(offset) => client.read_shared_at(Cap::Slot(file), offset + done as u64, wanted as u32),
+        };
+        let got = match got {
+            Ok(n) => (n as usize).min(wanted),
+            Err(_) if done > 0 => break,
+            Err(Error::Invalid | Error::NotSeekable | Error::BadHandle) => {
+                drop(process);
+                remember_unseekable(file);
+                return None;
+            }
+            Err(e) => return Some(Err(e.into())),
+        };
+        rest[..got].copy_from_slice(&bulk.bytes()[..got]);
+        done += got;
+        if got < wanted {
+            break;
+        }
+    }
+    Some(Ok(done))
+}
+
 pub fn read(file: CPtr, out: &mut [u8], position: Position) -> Option<Result<usize, Errno>> {
     if out.len() <= IO_BYTES {
         return None;
+    }
+    if let Some(read) = read_through_process(file, out, &position) {
+        return Some(read);
     }
     let mut windows = state::lazy(&WINDOWS, Vec::new).ok()?.lock();
     let index = slot(&mut windows, file)?;
@@ -161,11 +244,14 @@ pub fn forget(file: CPtr) {
 }
 
 pub(crate) fn is_quiet() -> bool {
-    state::created(&WINDOWS).is_none_or(Mutex::is_free)
+    state::created(&WINDOWS).is_none_or(Mutex::is_free) && state::created(&PROCESS).is_none_or(Mutex::is_free)
 }
 
 pub(crate) fn forget_all() {
     if let Some(windows) = state::created(&WINDOWS) {
         windows.lock().clear();
+    }
+    if let Some(process) = state::created(&PROCESS) {
+        *process.lock() = Process::new();
     }
 }

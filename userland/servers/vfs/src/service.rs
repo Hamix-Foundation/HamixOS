@@ -33,7 +33,7 @@ use crate::pty::{PtyEnd, Ptys, Side};
 use crate::sleepers::{Place, Sleepers};
 use crate::socket::{Accepted, SocketId, SocketKind, Sockets};
 use crate::view::{View, Viewer, opening_needs};
-use crate::windows::Windows;
+use crate::windows::{Holder, Windows};
 
 pub struct Devices {
     pub pty_master: Vnode,
@@ -114,6 +114,16 @@ const WRITE_ONLY: Access = Access {
     read: false,
     write: true,
 };
+
+fn named_handle(handle: Cap) -> Result<usize, Error> {
+    match handle {
+        Cap::Badge(badge) => Ok(badge),
+        Cap::Slot(foreign) => {
+            let _ = space::destroy(foreign);
+            Err(Error::BadHandle)
+        }
+    }
+}
 
 fn seekable(d: &Description) -> Result<Vnode, Error> {
     match d.object {
@@ -575,7 +585,12 @@ impl Vfs {
     }
 
     fn file(&self, caller: &Caller, need: Access) -> Result<(HandleId, Description), Error> {
-        let (h, d) = self.resolve(caller)?;
+        self.file_of(caller.badge, need)
+    }
+
+    fn file_of(&self, badge: usize, need: Access) -> Result<(HandleId, Description), Error> {
+        let h = self.table.resolve(badge)?;
+        let d = *self.table.description(h)?;
         if let Object::Node(v) = d.object
             && self.namespace.kind(v)? == Kind::Directory
         {
@@ -1298,8 +1313,33 @@ impl Server for Vfs {
         let session = self.table.session_of(h)?;
         let table = &self.table;
         self.windows
-            .page(caller.badge, session, index, |badge| table.resolve(badge).is_ok())
+            .page(caller.badge, session, Holder::File, index, |badge| {
+                table.resolve(badge).is_ok()
+            })
             .map(Cap::Slot)
+    }
+
+    fn process_window_page(&mut self, caller: &Caller, index: u8) -> Result<Cap, Error> {
+        let (h, _) = self.resolve(caller)?;
+        let session = self.table.session_of(h)?;
+        let table = &self.table;
+        self.windows
+            .page(caller.badge, session, Holder::Process, index, |badge| {
+                table.resolve(badge).is_ok()
+            })
+            .map(Cap::Slot)
+    }
+
+    fn read_shared(&mut self, caller: &Caller, file: Cap, count: u32) -> Result<u32, Error> {
+        let (h, d) = self.file_of(named_handle(file)?, READ_ONLY)?;
+        let got = self.read_through_window(caller, seekable(&d)?, d.offset, count)?;
+        self.table.description_mut(h)?.offset = d.offset + u64::from(got);
+        Ok(got)
+    }
+
+    fn read_shared_at(&mut self, caller: &Caller, file: Cap, offset: u64, count: u32) -> Result<u32, Error> {
+        let (_, d) = self.file_of(named_handle(file)?, READ_ONLY)?;
+        self.read_through_window(caller, seekable(&d)?, offset, count)
     }
 
     fn read_window_at(&mut self, caller: &Caller, offset: u64, count: u32) -> Result<u32, Error> {

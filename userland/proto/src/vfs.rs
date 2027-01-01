@@ -317,7 +317,7 @@ pub const NODE_EVENTS: u16 = 0x3f;
 
 crate::protocol! {
     name "hxvfs";
-    version (2, 21);
+    version (2, 22);
     errors {
         NotFound = 1,
         Exists = 2,
@@ -469,6 +469,9 @@ crate::protocol! {
         149 rename_new(from: Bytes<PATH_BYTES>, to_dir: Cap, to: Bytes<PATH_BYTES>) -> ();
         150 write_window(count: u32) -> u32;
         151 write_window_at(offset: u64, count: u32) -> u32;
+        152 process_window_page(index: u8) -> Cap;
+        153 read_shared(file: Cap, count: u32) -> u32;
+        154 read_shared_at(file: Cap, offset: u64, count: u32) -> u32;
     }
 }
 
