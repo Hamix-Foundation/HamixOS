@@ -12,8 +12,24 @@ use hxrt::sync::Mutex;
 use crate::radio;
 use crate::stack::{HANDLE_BADGE, Net};
 
+fn reaches_service(caller: &Caller) -> Result<(), Error> {
+    match caller.badge & HANDLE_BADGE {
+        0 => Ok(()),
+        _ => Err(Error::NotPermitted),
+    }
+}
+
 fn may_configure(caller: &Caller) -> Result<(), Error> {
-    match caller.badge & HANDLE_BADGE == 0 && role::is_operator(caller.badge) {
+    reaches_service(caller)?;
+    match role::is_operator(caller.badge) {
+        true => Ok(()),
+        false => Err(Error::NotPermitted),
+    }
+}
+
+fn may_hold_secrets(caller: &Caller) -> Result<(), Error> {
+    reaches_service(caller)?;
+    match role::is_superuser(caller.badge) {
         true => Ok(()),
         false => Err(Error::NotPermitted),
     }
@@ -111,6 +127,7 @@ impl Server for Service {
     }
 
     fn socket(&mut self, caller: &Caller, kind: u8, family: u8) -> Result<Cap, Error> {
+        reaches_service(caller)?;
         let (superuser, user) = (role::is_superuser(caller.badge), role::user_of(caller.badge));
         self.net.lock().open(kind, family, superuser, user)
     }
@@ -160,6 +177,7 @@ impl Server for Service {
     }
 
     fn resolve(&mut self, caller: &Caller, host: Bytes<HOST_BYTES>) -> Result<Resolved, Error> {
+        reaches_service(caller)?;
         self.with(|n| n.resolve(caller, host))
     }
 
@@ -230,18 +248,14 @@ impl Server for Service {
     }
 
     fn known(&mut self, caller: &Caller, index: u32, position: u32) -> Result<Option<KnownNetwork>, Error> {
-        if !role::is_superuser(caller.badge) || caller.badge & HANDLE_BADGE != 0 {
-            return Err(Error::NotPermitted);
-        }
+        may_hold_secrets(caller)?;
         let mut net = self.net.lock();
         let known = net.radio(index)?.known().get(position as usize);
         Ok(known.map(radio::stored))
     }
 
     fn remember(&mut self, caller: &Caller, index: u32, network: KnownNetwork) -> Result<(), Error> {
-        if !role::is_superuser(caller.badge) || caller.badge & HANDLE_BADGE != 0 {
-            return Err(Error::NotPermitted);
-        }
+        may_hold_secrets(caller)?;
         let known = radio::restored(&network).ok_or(Error::Invalid)?;
         self.with(|n| n.radio(index).map(|radio| radio.remember(known)))
     }

@@ -5,9 +5,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use hxproto::cred::Credentials;
 use hxproto::selftest::{Client, DATA_BYTES, Error, Extent, Grant, NAME_BYTES, PROTOCOL, Record, Server, Service, msg};
 use hxproto::transport::{Endpoint, Listener};
-use hxproto::{Bytes, Caller, Cap, Deferred, HELLO, ProtoError, REPLY, Request, Wire};
+use hxproto::{Bytes, Caller, Cap, Deferred, HELLO, ProtoError, REPLY, Request, Wire, role};
 use hxrt::ipc::{Msg, Notification};
 use hxrt::space;
 use hxrt::sys::abi::{MessageInfo, Rights};
@@ -204,6 +205,8 @@ fn main() -> i32 {
     scalars(&client);
     println!("hxproto-test: badges");
     badges(&client, ep);
+    println!("hxproto-test: roles");
+    roles();
     println!("hxproto-test: bytes");
     bytes(&client);
     println!("hxproto-test: structures");
@@ -243,6 +246,46 @@ fn badges(c: &Client, ep: Endpoint) {
     check!(c.whoami() == Ok(CLIENT_BADGE), "badged client");
     let plain = ok(Client::connect(ep), "connect unbadged");
     check!(plain.whoami() == Err(Error::Denied), "unbadged client");
+}
+
+fn roles() {
+    const HANDLE: usize = 1 << 62;
+    const SESSION: usize = 1 << 40;
+    let root = role::badge_of(&Credentials::ROOT, 7);
+    let person = Credentials {
+        uid: 1001,
+        euid: 1001,
+        suid: 1001,
+        gid: 1001,
+        egid: 1001,
+        sgid: 1001,
+        groups_len: 0,
+        ..Credentials::ROOT
+    };
+    let person = role::badge_of(&person, 8);
+    check!(
+        role::is_superuser(root) && role::is_operator(root),
+        "root is privileged"
+    );
+    check!(
+        !role::is_superuser(person) && !role::is_operator(person),
+        "a person is not"
+    );
+    check!(
+        role::user_of(person) == Some(1001) && role::process_of(person) == Some(8),
+        "a person is known"
+    );
+    check!(
+        role::is_superuser(0) && role::is_superuser(CLIENT_BADGE),
+        "system servers are trusted"
+    );
+    for minted in [HANDLE, HANDLE | 5 << 24 | 3, SESSION, SESSION + 9] {
+        check!(
+            !role::is_superuser(minted) && !role::is_operator(minted),
+            "a handle gives no rights"
+        );
+        check!(role::user_of(minted).is_none(), "a handle has no user");
+    }
 }
 
 fn bytes(c: &Client) {

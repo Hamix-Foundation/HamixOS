@@ -6,6 +6,7 @@ const OPERATOR: usize = 1 << 58;
 const PROCESS_BITS: u32 = 26;
 const PROCESS_MASK: usize = (1 << PROCESS_BITS) - 1;
 const USER_MASK: usize = u32::MAX as usize;
+const FIRST_MINTED_BIT: u32 = 40;
 const OPERATOR_GROUPS: [u32; 2] = [ROOT_ID, 5];
 
 pub fn badge_of(credentials: &Credentials, pid: u64) -> usize {
@@ -37,10 +38,18 @@ pub const fn user_of(badge: usize) -> Option<u32> {
     }
 }
 
+pub const fn is_system(badge: usize) -> bool {
+    badge >> FIRST_MINTED_BIT == 0
+}
+
+const fn is_process_with(badge: usize, role: usize) -> bool {
+    badge & PROCESS != 0 && badge & role != 0
+}
+
 pub const fn is_superuser(badge: usize) -> bool {
-    badge & PROCESS == 0 || badge & SUPERUSER != 0
+    is_system(badge) || is_process_with(badge, SUPERUSER)
 }
 
 pub const fn is_operator(badge: usize) -> bool {
-    badge & PROCESS == 0 || badge & OPERATOR != 0
+    is_system(badge) || is_process_with(badge, OPERATOR)
 }
