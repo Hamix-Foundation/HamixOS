@@ -16,7 +16,7 @@ hxroot.start=bin/hxvfs</svc/initrd>/svc/vfs,bin/app</svc/vfs
 | `tmpfiles=N` | найбільша кількість вузлів tmpfs разом із коренем (1024) |
 | `handles=N` | найбільша кількість відкритих дескрипторів на весь сервер (1024) |
 | `sessions=N` | завершитися, коли закінчилось N сеансів; для тестів |
-| `shm=МіБ` | розмір tmpfs у `/dev/shm` для `shm_open` і `memfd_create` (32 МіБ: два буфери вікна Wayland 1920×1080 — це вже 16 МіБ) |
+| `shm=МіБ` | розмір tmpfs у `/dev/shm` для `shm_open` і `memfd_create` (типово 32 МіБ, в образі системи 128: програмі з Vulkan на 1920×1080 треба чотири буфери по 8 МіБ, а користувачу дістається лише 3/4 межі; сторінки беруться, коли потрібні) |
 | `overlay=МіБ` | зробити корінь записуваним: union поверх initfs з верхнім шаром tmpfs цього розміру (див. [Union-корінь](#union-корінь)). Зміни живуть до перезавантаження, до появи `hxfs` |
 | `root=volume` | коренем є том `hxfs` з `/svc/fs`: зміни лишаються після перезавантаження. Без тому `hxvfs` завершується з помилкою, а не стартує з порожнім коренем; `/mnt` тоді не монтується |
 | `overlayfiles=N` | найбільша кількість вузлів верхнього шару (8192) |
@@ -30,6 +30,7 @@ hxroot.start=bin/hxvfs</svc/initrd>/svc/vfs,bin/app</svc/vfs
 | `/mnt` | hxfs | том на диску, якщо `/svc/fs` його знайшов ([опис](HXFS.md)); `nosuid` |
 | `/dev` | devfs | пристрої: `null`, `zero`, `random`, `urandom`, `ptmx`; каталоги `shm` і `pts` — точки монтування; `nosuid`, `noexec` |
 | `/dev/pts` | ptsfs | підлеглі кінці псевдотерміналів `/dev/pts/N`; `nosuid`, `noexec` |
+| `/var/run` | tmpfs | сокети, позначки сеансу й `XDG_RUNTIME_DIR` (`/var/run/user/UID`), межа як у `/dev/shm`; `nosuid`, `noexec`; зникає з вимкненням |
 | `/dev/shm` | tmpfs | об'єкти спільної пам'яті, права `1777`; `nosuid`, `noexec` |
 
 Опції монтування (`MountOptions`), як у BSD: на `noexec` відкриття з `EXECUTE` і `open_image` дають

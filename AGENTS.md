@@ -50,8 +50,9 @@ HamixOS — Unix-подібна ОС на Rust поверх власного cap
    активних архітектурах або мати записану причину, чому ні.
 7. **Жодних заглушок**, `todo!()`, фальшивих успішних відповідей і вимкнених тестів. `[x]` у ROADMAP — лише після перевірки
    в QEMU; те, що потребує заліза, лишається `[ ]` з поясненням.
-8. **Git:** коміти й пуші лише на прохання власника. Без співавторства ШІ й написів «Generated with…». Приватну пошту не
-   використовувати: лише noreply-адреса GitHub із `git config user.email`.
+8. **Git:** завершену й перевірену роботу коміть і пуш сам, без прохання, невеликими комітами за темами; не чекай кінця
+   довгої сесії. Без співавторства ШІ й написів «Generated with…». Приватну пошту не використовувати: лише noreply-адреса
+   GitHub із `git config user.email`. Переписувати опубліковану історію (`push --force`) — лише на прохання власника.
 
 ## 3. Як ухвалювати рішення
 
@@ -103,7 +104,7 @@ ROADMAP у тій самій роботі й поясни відхилення �
 |---|---|
 | будь-що | `cargo xtask check --changed` |
 | один крейт | `cargo test -p <крейт>` |
-| частина столу | `cargo xtask system --kvm --part desktops` (також `settings`, `tray`, `notepad`, `files`, `browser`, `terminal`) |
+| частина столу | `cargo xtask system --kvm --part desktops` (також `settings`, `tray`, `notepad`, `files`, `pictures`, `browser`, `terminal`) |
 | увесь стіл | `cargo xtask system --kvm --desktop` |
 | окрема команда чи сторінка | `cargo xtask system --kvm --run "…"`, `--browse <адреса>` |
 | ядро | `cargo xtask test --arch x86_64`, потім `--arch aarch64` |

@@ -7,7 +7,7 @@ FreeBSD: рецепт фіксує джерело й коміт, латки ле
 
 ```sh
 cargo xtask port --arch x86_64 -- havoc     # завантажити, залатати й зібрати havoc з усіма залежностями
-cargo xtask port --arch x86_64 -- fastfetch # fastfetch з логотипом і налаштуваннями HamixOS
+cargo xtask port --arch x86_64 -- fastfetch # fastfetch з логотипом HamixOS
 cargo xtask port --arch x86_64 -- hello-vulkan # libc++, LLVM, Mesa lavapipe і демо Vulkan для Nook
 cargo xtask system --arch x86_64 --ports    # системний тест разом із кроками havoc, fastfetch, cxx-test, hello-vulkan
 ```
@@ -65,10 +65,8 @@ havoc на всіх трьох архітектурах.
 
 ## fastfetch
 
-[fastfetch](https://github.com/fastfetch-cli/fastfetch) 2.72.0 — `/usr/local/bin/fastfetch`, налаштування
-`/etc/xdg/fastfetch/config.jsonc` (з `ports/fastfetch/config.jsonc`): логотип HamixOS, ключі блакитним, модулі
-OS, Kernel, Uptime, Processes, Init, Shell, Terminal, Desktop, CPU, CPU usage, Memory, Disk, Local IP, Locale і
-кольори. CMake не потрібен: рецепт перелічує файли сам, `fastfetch_config.h` і `fastfetch_datatext.h` генеруються з
+[fastfetch](https://github.com/fastfetch-cli/fastfetch) 2.72.0 — `/usr/local/bin/fastfetch` з типовим виглядом самого
+fastfetch: власного файла налаштувань немає, порядок модулів той самий, що в оригіналі, без WM Theme. CMake не потрібен: рецепт перелічує файли сам, `fastfetch_config.h` і `fastfetch_datatext.h` генеруються з
 шаблонів (довідка `doc/help.json` вбудовується рядком), `logo_builtin.h` — з `src/logo/ascii/*/*.txt`. Збирається з
 `-std=gnu23`, як вимагає fastfetch.
 
@@ -82,7 +80,8 @@ OS, Kernel, Uptime, Processes, Init, Shell, Terminal, Desktop, CPU, CPU usage, M
   через `kern.proc.*` і `struct kinfo_proc` (`processing_linux.c`, `processes_hamixos.c`, `top_hamixos.c`).
 - **Свої файли**: `os_hamixos.c` (назва й версія з `uname`), `initsystem_hamixos.c` (процес 1 — `hxinit`),
   `displayserver_hamixos.c` (Nook, якщо працює `nook-shell`), `disk_hamixos.c` (`statvfs` для `/`),
-  `libc_hamixos.c` (`hxlibc`), `terminalfont_hamixos.c` (Terminus у `nook-terminal` і `hxcon`); для GPU, OpenGL,
+  `libc_hamixos.c` (`hxlibc`), `terminalfont_hamixos.c` (шрифт із налаштувань `nook-terminal`, Terminus у `hxcon`);
+  GPU — назви з `sysctl hw.gpu.names`, а без них — Mesa lavapipe; пакунки — з бази `pantry`; для OpenGL,
   кодеків, медіа, шрифтів і маршруту за замовчуванням — чесне «не підтримується».
 - **Вимкнено** модулі без джерела даних: DNS, OpenGL, Sound, Users, Wallpaper, WM theme; немає `ioctl`
   `SIOCGIFMTU`, тож Local IP без MTU і MAC.
