@@ -8,6 +8,7 @@ mod copying;
 mod data;
 mod diff;
 mod digest;
+mod ends;
 mod expr;
 mod find;
 mod fs;
@@ -73,7 +74,7 @@ const TOOLS: [(&str, Run); TOOL_COUNT] = [
     ("grep", text::grep),
     ("groups", sys::groups),
     ("halt", |t, a| sys::power(t, a, "halt", hxposix::system::RB_HALT)),
-    ("head", text::head),
+    ("head", ends::head),
     ("hostname", sys::hostname),
     ("hxctl", sys::hxctl),
     ("id", sys::id),
@@ -132,7 +133,7 @@ const TOOLS: [(&str, Run); TOOL_COUNT] = [
     ("sysctl", sys::sysctl),
     ("swapctl", swap::swapctl),
     ("swapinfo", swap::swapinfo),
-    ("tail", text::tail),
+    ("tail", ends::tail),
     ("tar", tar::tar),
     ("tee", text::tee),
     ("test", sys::test),

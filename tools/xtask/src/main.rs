@@ -1612,6 +1612,9 @@ const STD_MEMBERS: [&str; 8] = [
     "pantry",
     "hxstd-test",
 ];
+const STD_HOST_TESTED: [&str; 2] = ["hxutils", "pantry"];
+const STD_HOST_TARGET_DIR: &str = "target/std-host";
+const NO_ADDCHDIR_IN_GLIBC: &str = "-Clink-arg=-Wl,--defsym=posix_spawn_file_actions_addchdir=0";
 const WLAN: &str = "hxwlan";
 const WLAN_FEATURE: &str = "hxwlan/access-point";
 
@@ -1654,6 +1657,17 @@ fn check(arches: &[Arch], profile: &Profile, affected: &Affected) -> Result<(), 
     let mut tests = cargo();
     tests.args(["test", "-q", "--release"]);
     host_step("host tests", tests, &affected.pick(&HOST_TESTED), &[])?;
+    let mut std_tests = cargo();
+    std_tests.env("RUSTFLAGS", NO_ADDCHDIR_IN_GLIBC).args([
+        "test",
+        "-q",
+        "--bins",
+        "--manifest-path",
+        userland::STD_WORKSPACE,
+        "--target-dir",
+        STD_HOST_TARGET_DIR,
+    ]);
+    host_step("std host tests", std_tests, &affected.pick(&STD_HOST_TESTED), &[])?;
     if nook_browser::is_here() {
         nook_browser::check_host(affected)?;
     }

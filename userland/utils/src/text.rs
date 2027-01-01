@@ -15,19 +15,6 @@ fn parse(tool: &mut Tool, args: &[String], spec: &str, usage: &str) -> Option<Fl
     }
 }
 
-fn count_option(tool: &mut Tool, value: Option<&str>, default: usize) -> Option<usize> {
-    match value {
-        None => Some(default),
-        Some(v) => match v.trim_start_matches('+').parse() {
-            Ok(n) => Some(n),
-            Err(_) => {
-                tool.warn(format!("{v}: illegal line count"));
-                None
-            }
-        },
-    }
-}
-
 pub fn cat(tool: &mut Tool, args: &[String]) -> Status {
     let Some(flags) = parse(tool, args, "nub", "[-bnu] [file ...]") else {
         return 2;
@@ -80,87 +67,6 @@ pub fn cat(tool: &mut Tool, args: &[String]) -> Status {
                 return finish(&mut out, tool);
             }
             line.clear();
-        }
-    }
-    finish(&mut out, tool)
-}
-
-pub fn head(tool: &mut Tool, args: &[String]) -> Status {
-    let Some(flags) = parse(tool, args, "n:c:", "[-n lines | -c bytes] [file ...]") else {
-        return 2;
-    };
-    let Some(count) = count_option(tool, flags.value('n'), 10) else {
-        return 1;
-    };
-    let bytes = flags.value('c').and_then(|c| c.parse::<usize>().ok());
-    let mut out = output();
-    let files = inputs(&flags.operands);
-    for (i, path) in files.iter().enumerate() {
-        let mut input = match open_input(path) {
-            Ok(input) => input,
-            Err(e) => {
-                tool.fail(path, &e);
-                continue;
-            }
-        };
-        if files.len() > 1 {
-            let _ = writeln!(out, "{}==> {path} <==", if i > 0 { "\n" } else { "" });
-        }
-        if let Some(limit) = bytes {
-            let mut data = Vec::new();
-            let _ = input.take(limit as u64).read_to_end(&mut data);
-            let _ = out.write_all(&data);
-            continue;
-        }
-        let mut line = Vec::new();
-        for _ in 0..count {
-            line.clear();
-            match input.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if out.write_all(&line).is_err() {
-                        return finish(&mut out, tool);
-                    }
-                }
-            }
-        }
-    }
-    finish(&mut out, tool)
-}
-
-pub fn tail(tool: &mut Tool, args: &[String]) -> Status {
-    let Some(flags) = parse(tool, args, "n:c:", "[-n lines | -c bytes] [file ...]") else {
-        return 2;
-    };
-    let from_start = flags.value('n').is_some_and(|v| v.starts_with('+'));
-    let Some(count) = count_option(tool, flags.value('n'), 10) else {
-        return 1;
-    };
-    let mut out = output();
-    let files = inputs(&flags.operands);
-    for (i, path) in files.iter().enumerate() {
-        let data = match read_all(path) {
-            Ok(d) => d,
-            Err(e) => {
-                tool.fail(path, &e);
-                continue;
-            }
-        };
-        if files.len() > 1 {
-            let _ = writeln!(out, "{}==> {path} <==", if i > 0 { "\n" } else { "" });
-        }
-        if let Some(c) = flags.value('c').and_then(|c| c.parse::<usize>().ok()) {
-            let _ = out.write_all(&data[data.len().saturating_sub(c)..]);
-            continue;
-        }
-        let all = lines(&data);
-        let start = match from_start {
-            true => count.saturating_sub(1).min(all.len()),
-            false => all.len().saturating_sub(count),
-        };
-        for line in &all[start..] {
-            let _ = out.write_all(line);
-            let _ = out.write_all(b"\n");
         }
     }
     finish(&mut out, tool)

@@ -2651,6 +2651,14 @@ fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
             "\n       3".to_string(),
         ),
         (
+            "seq 9 >/tmp/nine; echo $(head -2 /tmp/nine) $(tail -2 /tmp/nine) $(tail -n +8 </tmp/nine) $(seq 9 | tail -c 4)",
+            "\n1 2 8 9 8 9 8 9".to_string(),
+        ),
+        (
+            "tail -fn 1 /tmp/nine >/tmp/seen & sleep 1; echo ten >>/tmp/nine; sleep 2; kill $!; echo $(cat /tmp/seen)",
+            "\n9 ten".to_string(),
+        ),
+        (
             "mkdir -p /tmp/a/b && cd /tmp/a/b && touch x.txt y.txt && echo *.txt",
             "\nx.txt y.txt".to_string(),
         ),
