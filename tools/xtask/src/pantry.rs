@@ -8,7 +8,7 @@ use hxpantry::{Index, ListFiles, PACKAGE_LIST, Package, SYSTEM_LIST, SecretKey, 
 use crate::board::Board;
 use crate::{Arch, Options, builder, ports, release, root, userland};
 
-pub const REPOSITORY: &str = "main";
+pub const REPOSITORY: &str = hxpantry::SYSTEM_REPOSITORY;
 pub const DEFAULT_URL: &str = "http://hamixfoundation.org/hamixos/pantry";
 pub const REPOSITORIES_PATH: &str = "etc/pantry/repositories";
 const KEY_VARIABLE: &str = "HAMIXOS_PANTRY_KEY";

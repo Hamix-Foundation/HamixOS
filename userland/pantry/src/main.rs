@@ -106,7 +106,7 @@ fn search(words: &[String]) -> Outcome {
 
 fn info(name: &str) -> Outcome {
     let loaded = repo::load().map_err(text)?;
-    let (l, p) = repo::find(&loaded, name).ok_or_else(|| format!("no package named {name}"))?;
+    let (l, p) = repo::find(&loaded, name, None).ok_or_else(|| format!("no package named {name}"))?;
     let state = installed()?
         .into_iter()
         .find(|i| i.name == name)
@@ -238,7 +238,10 @@ fn upgrade() -> Outcome {
     };
     let stale: Vec<String> = installed()?
         .into_iter()
-        .filter(|i| repo::find(&loaded, &i.name).is_some_and(|(_, p)| compare_versions(&p.version, &i.version).is_gt()))
+        .filter(|i| {
+            repo::find(&loaded, &i.name, Some(&i.repository))
+                .is_some_and(|(_, p)| compare_versions(&p.version, &i.version).is_gt())
+        })
         .map(|i| i.name)
         .collect();
     match stale.is_empty() {

@@ -13,6 +13,7 @@ pub use index::{Index, IndexError, Package};
 pub use signature::{PublicKey, SecretKey, Signature, SignatureFiles};
 pub use version::compare_versions;
 
+pub const SYSTEM_REPOSITORY: &str = "main";
 pub const INSTALL_PREFIX: &str = "usr/local/";
 pub const PACKAGE_LIST: ListFiles = ListFiles {
     index: "INDEX",
@@ -60,6 +61,14 @@ pub fn valid_version(version: &str) -> bool {
 pub fn archive_name(name: &str, version: &str, arch: &str) -> alloc::string::String {
     let kind = if is_system(name) { "cpio" } else { "tar" };
     alloc::format!("{name}-{version}-{arch}.{kind}")
+}
+
+pub fn may_sign(key: &str, repository: &str) -> bool {
+    valid_name(key) && key == repository
+}
+
+pub fn may_offer_system(repository: &str) -> bool {
+    repository == SYSTEM_REPOSITORY
 }
 
 pub fn is_system(name: &str) -> bool {

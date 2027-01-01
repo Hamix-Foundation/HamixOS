@@ -78,11 +78,17 @@ pub fn plan<'a>(
         if order.iter().any(|(_, p)| p.name == name) || !visiting.insert(name.to_string()) {
             return Ok(());
         }
-        let (repository, package) = repo::find(loaded, name).ok_or_else(|| OpError::Unknown(name.to_string()))?;
+        let current = installed.iter().find(|i| i.name == name);
+        let origin = current.map(|i| i.repository.as_str());
+        let Some((repository, package)) = repo::find(loaded, name, origin) else {
+            return match current {
+                Some(_) => Ok(()),
+                None => Err(OpError::Unknown(name.to_string())),
+            };
+        };
         for dependency in &package.depends {
             visit(loaded, dependency, installed, visiting, order)?;
         }
-        let current = installed.iter().find(|i| i.name == name);
         let stale = current.is_none_or(|i| compare_versions(&package.version, &i.version).is_gt());
         if stale {
             order.push((repository, package));

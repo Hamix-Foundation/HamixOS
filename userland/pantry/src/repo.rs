@@ -27,6 +27,7 @@ pub enum RepoError {
     Http(String, HttpError),
     Index(String, IndexError),
     Untrusted(String, String),
+    ForeignKey(String, String),
     BadSignature(String),
     Mismatch(String),
     Rollback(String, u64, u64),
@@ -43,6 +44,7 @@ impl fmt::Display for RepoError {
             Self::Http(url, e) => write!(f, "{url}: {e}"),
             Self::Index(repo, e) => write!(f, "{repo}: bad index ({e:?})"),
             Self::Untrusted(repo, key) => write!(f, "{repo}: signed with unknown key {key:?} (no {KEYS}/{key}.pub)"),
+            Self::ForeignKey(repo, key) => write!(f, "{repo}: signed with the key {key:?}, which is not its own"),
             Self::BadSignature(repo) => write!(f, "{repo}: the index signature does not verify"),
             Self::Mismatch(repo) => write!(f, "{repo}: the index belongs to another repository or architecture"),
             Self::Rollback(repo, cached, offered) => {
@@ -197,6 +199,9 @@ fn verified(repository: &Repository, list: List, signed: &Signed) -> Result<Inde
     let lasting = signed.lasting_signature.as_deref().map(text).transpose()?;
     let signature =
         Signature::parse(text(&signed.signature)?, lasting).map_err(|e| RepoError::Index(name.clone(), e))?;
+    if !hxpantry::may_sign(&signature.key, name) {
+        return Err(RepoError::ForeignKey(name.clone(), signature.key));
+    }
     let key_path = Path::new(KEYS).join(format!("{}.pub", signature.key));
     let key_text =
         fs::read_to_string(&key_path).map_err(|_| RepoError::Untrusted(name.clone(), signature.key.clone()))?;
@@ -234,6 +239,9 @@ pub fn days_since_signed(index: &Index) -> Option<u64> {
 
 pub fn update(repository: &Repository) -> Result<Index, RepoError> {
     let packages = update_list(repository, List::Packages)?;
+    if !hxpantry::may_offer_system(&repository.name) {
+        return Ok(packages);
+    }
     match update_list(repository, List::System) {
         Err(RepoError::Http(_, HttpError::Status(NOT_FOUND))) if cached(repository, List::System)?.is_none() => {}
         system => drop(system?),
@@ -280,7 +288,10 @@ pub fn load() -> Result<Vec<Loaded>, RepoError> {
         .into_iter()
         .map(|repository| match cached(&repository, List::Packages)? {
             Some(index) => Ok(Loaded {
-                system: cached(&repository, List::System)?,
+                system: match hxpantry::may_offer_system(&repository.name) {
+                    true => cached(&repository, List::System)?,
+                    false => None,
+                },
                 repository,
                 index,
             }),
@@ -289,6 +300,9 @@ pub fn load() -> Result<Vec<Loaded>, RepoError> {
         .collect()
 }
 
-pub fn find<'a>(loaded: &'a [Loaded], name: &str) -> Option<(&'a Loaded, &'a Package)> {
-    loaded.iter().find_map(|l| l.index.find(name).map(|p| (l, p)))
+pub fn find<'a>(loaded: &'a [Loaded], name: &str, origin: Option<&str>) -> Option<(&'a Loaded, &'a Package)> {
+    loaded
+        .iter()
+        .filter(|l| origin.is_none_or(|origin| l.repository.name == origin))
+        .find_map(|l| l.index.find(name).map(|p| (l, p)))
 }

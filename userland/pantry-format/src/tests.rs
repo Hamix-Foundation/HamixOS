@@ -87,6 +87,27 @@ fn signatures_cover_the_index() {
 }
 
 #[test]
+fn a_key_signs_only_its_own_repository() {
+    assert!(crate::may_sign("main", "main"));
+    assert!(!crate::may_sign("extra", "main"));
+    assert!(!crate::may_sign("../main", "../main"));
+}
+
+#[test]
+fn only_the_main_repository_offers_systems() {
+    assert!(crate::may_offer_system("main"));
+    assert!(!crate::may_offer_system("extra"));
+}
+
+#[test]
+fn an_index_cannot_drive_the_terminal() {
+    let text = sample().render();
+    let summary = text.lines().find(|line| line.starts_with("summary ")).unwrap();
+    let hostile = text.replacen(summary, "summary \u{1b}]0;owned\u{7}", 1);
+    assert!(matches!(Index::parse(&hostile), Err(IndexError::Text(_))));
+}
+
+#[test]
 fn one_broken_algorithm_is_not_enough() {
     let (ours, theirs) = (SecretKey::new(&[9; 32]), SecretKey::new(&[8; 32]));
     let text = sample().render();

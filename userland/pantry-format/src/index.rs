@@ -19,6 +19,7 @@ pub enum IndexError {
     Archive(usize),
     Number(usize),
     Digest(usize),
+    Text(usize),
     Duplicate(usize),
     TooMany,
     Signature,
@@ -64,6 +65,7 @@ impl Draft {
         let fresh = match key {
             "version" if valid_version(value) => self.version.replace(value.to_string()).is_none(),
             "version" => return Err(IndexError::Version(line)),
+            "summary" | "license" if value.chars().any(char::is_control) => return Err(IndexError::Text(line)),
             "summary" if value.len() <= MAX_SUMMARY => self.summary.replace(value.to_string()).is_none(),
             "license" if value.len() <= MAX_SUMMARY => self.license.replace(value.to_string()).is_none(),
             "depends" => {
