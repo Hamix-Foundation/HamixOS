@@ -280,7 +280,8 @@ impl Extraction<'_> {
 
     fn finish(self, tool: &mut Tool) {
         for (path, entry) in self.directories.iter().rev() {
-            if let Err(e) = self.settle(path, entry) {
+            let replaced = !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) || passes_through_link(path);
+            if !replaced && let Err(e) = self.settle(path, entry) {
                 tool.fail(&path.to_string_lossy(), &e);
             }
         }

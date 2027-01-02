@@ -289,6 +289,9 @@ impl<R: Read> Reader<R> {
             link: path(header.text(&LINK)),
         };
         apply(extended, &mut entry)?;
+        if entry.size > i64::MAX as u64 {
+            return Err(invalid("a file in the archive is too large"));
+        }
         if kind != Kind::File {
             entry.size = 0;
         }

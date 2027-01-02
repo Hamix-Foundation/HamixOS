@@ -118,9 +118,10 @@ impl<'a> Archive<'a> {
         let entries: std::result::Result<Vec<Entry>, CpioError> = cpio::entries(bytes).collect();
         let entries = entries.map_err(SystemError::Damaged)?;
         let mut directories = BTreeSet::new();
+        let mut paths = BTreeSet::new();
         for entry in &entries {
             let parent = entry.path.rsplit_once('/').map(|(parent, _)| parent);
-            if parent.is_some_and(|parent| !directories.contains(parent)) {
+            if !paths.insert(entry.path) || parent.is_some_and(|parent| !directories.contains(parent)) {
                 return Err(SystemError::Damaged(CpioError::Name));
             }
             if entry.kind == Kind::Directory {

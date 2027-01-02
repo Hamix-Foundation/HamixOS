@@ -93,6 +93,17 @@ ln -s /tmp/tar-in /tmp/tar-trap/tar-in
 rm -f /tmp/tar-in/sub/deep
 tar -xf /tmp/t.tar -C /tmp/tar-trap tar-in/sub/deep 2>/dev/null
 check "tar does not follow links" "$(ls /tmp/tar-in/sub)" ""
+rm -rf /tmp/tar-a /tmp/tar-b /tmp/tar-x /tmp/tar-victim
+mkdir -p /tmp/tar-a/d /tmp/tar-b /tmp/tar-x /tmp/tar-victim
+chmod 777 /tmp/tar-a/d
+chmod 700 /tmp/tar-victim
+ln -s /tmp/tar-victim /tmp/tar-b/d
+tar -cf /tmp/tar-dir.tar -C /tmp/tar-a d
+tar -cf /tmp/tar-link.tar -C /tmp/tar-b d
+{ dd if=/tmp/tar-dir.tar bs=512 count=1 2>/dev/null; cat /tmp/tar-link.tar; } > /tmp/tar-swap.tar
+tar -xpf /tmp/tar-swap.tar -C /tmp/tar-x 2>/dev/null
+check "tar swaps a directory for a link" "$(readlink /tmp/tar-x/d)" "/tmp/tar-victim"
+check "tar leaves the target of the link alone" "$(ls -ld /tmp/tar-victim | awk '{ print $1 }')" "drwx------"
 printf 'a\nb\nd\n' > /tmp/c1; printf 'b\nc\nd\n' > /tmp/c2
 check "comm" "$(comm /tmp/c1 /tmp/c2 | tr '\t\n' '>|')" "a|>>b|>c|>>d|"
 check "comm common" "$(comm -12 /tmp/c1 /tmp/c2 | tr '\n' ' ')" "b d "
