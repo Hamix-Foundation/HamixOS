@@ -129,6 +129,10 @@ impl<B: Backing> Heap<B> {
             .checked_add(self.start())
             .filter(|&limit| limit <= self.end)?;
         self.describe_to(top)?;
+        if pages < MAPS_PER_PAGE {
+            self.ensure_maps(first)?;
+            self.ensure_maps(top - 1)?;
+        }
         if limit > self.mapped {
             self.mapped = self.backing.extend(self.mapped, limit);
             if limit > self.mapped {

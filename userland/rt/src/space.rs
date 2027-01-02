@@ -30,6 +30,7 @@ const GROW_RESERVE: usize = 2;
 const SMALLEST_GROWTH_BITS: u8 = 20;
 const LARGEST_GROWTH_BITS: u8 = 23;
 const GROWTH_SHARE_BITS: u8 = 2;
+const LARGE_PAGE_BITS: u8 = LARGE_PAGE_SIZE.trailing_zeros() as u8;
 const MAP_SHIFT_SHARE: usize = 16;
 
 pub fn runs(slots: &[CPtr]) -> impl Iterator<Item = Range<usize>> {
@@ -311,6 +312,7 @@ impl Released {
 
 struct Memory {
     untyped: [CPtr; MAX_UNTYPEDS],
+    fits_large: [bool; MAX_UNTYPEDS],
     count: usize,
     current: usize,
     granted: usize,
@@ -319,6 +321,7 @@ struct Memory {
 impl Memory {
     const EMPTY: Self = Self {
         untyped: [0; MAX_UNTYPEDS],
+        fits_large: [false; MAX_UNTYPEDS],
         count: 0,
         current: 0,
         granted: 0,
@@ -348,12 +351,33 @@ impl Memory {
             count += 1;
         }
         usable[..count].sort_unstable_by_key(|&(bits, _)| bits);
-        for (dst, &(_, cptr)) in self.untyped.iter_mut().zip(&usable[..count]) {
-            *dst = cptr;
-        }
-        self.count = count;
+        self.count = 0;
         self.current = 0;
+        for &(bits, cptr) in &usable[..count] {
+            self.add(cptr, bits >= LARGE_PAGE_BITS);
+        }
         self.granted = usable[..count].iter().map(|&(bits, _)| 1usize << bits).sum();
+    }
+
+    fn is_full(&self) -> bool {
+        self.count >= MAX_UNTYPEDS
+    }
+
+    fn is_crowded(&self) -> bool {
+        self.count >= MAX_UNTYPEDS / 2
+    }
+
+    fn yield_to_small(&mut self) -> bool {
+        let held = &mut self.fits_large[self.current..self.count];
+        held.iter_mut()
+            .find(|fits_large| **fits_large)
+            .is_some_and(|fits_large| core::mem::replace(fits_large, false))
+    }
+
+    fn add(&mut self, untyped: CPtr, fits_large: bool) {
+        self.untyped[self.count] = untyped;
+        self.fits_large[self.count] = fits_large;
+        self.count += 1;
     }
 
     fn growth_bits(&self) -> u8 {
@@ -639,32 +663,89 @@ impl Space {
     }
 
     fn create_unmarked(&mut self, slot: CPtr, ty: ObjectType, bits: usize) -> Result<(), Error> {
+        let made = match self.create_from_held(slot, ty, bits) {
+            Err(Error::NotEnoughMemory) => self
+                .request_memory(ty, bits)
+                .and_then(|()| self.create_from_held(slot, ty, bits)),
+            done => done,
+        };
+        made.inspect_err(|_| self.slots.release(slot))
+    }
+
+    fn create_from_held(&mut self, slot: CPtr, ty: ObjectType, bits: usize) -> Result<(), Error> {
+        if object_bits(ty, bits) >= LARGE_PAGE_BITS {
+            return self.create_large(slot, ty, bits);
+        }
+        match self.create_small(slot, ty, bits) {
+            Err(Error::NotEnoughMemory) if self.set_aside_for_small() => self.create_small(slot, ty, bits),
+            Err(Error::NotEnoughMemory) => self.create_anywhere(slot, ty, bits),
+            done => done,
+        }
+    }
+
+    fn create_large(&mut self, slot: CPtr, ty: ObjectType, bits: usize) -> Result<(), Error> {
+        for could_fit in [true, false] {
+            for i in self.memory.current..self.memory.count {
+                if self.memory.fits_large[i] != could_fit {
+                    continue;
+                }
+                match self.retype(self.memory.untyped[i], ty, bits, slot) {
+                    Ok(()) => {
+                        self.memory.fits_large[i] = true;
+                        return Ok(());
+                    }
+                    Err(Error::NotEnoughMemory) if object_bits(ty, bits) == LARGE_PAGE_BITS => {
+                        self.memory.fits_large[i] = false;
+                    }
+                    Err(Error::NotEnoughMemory) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Err(Error::NotEnoughMemory)
+    }
+
+    fn create_small(&mut self, slot: CPtr, ty: ObjectType, bits: usize) -> Result<(), Error> {
+        for i in self.memory.current..self.memory.count {
+            if self.memory.fits_large[i] {
+                continue;
+            }
+            match self.retype(self.memory.untyped[i], ty, bits, slot) {
+                Err(Error::NotEnoughMemory) if i == self.memory.current && ty == ObjectType::SmallFrame => {
+                    self.memory.current += 1;
+                }
+                Err(Error::NotEnoughMemory) => {}
+                done => return done,
+            }
+        }
+        Err(Error::NotEnoughMemory)
+    }
+
+    fn create_anywhere(&mut self, slot: CPtr, ty: ObjectType, bits: usize) -> Result<(), Error> {
         for i in self.memory.current..self.memory.count {
             match self.retype(self.memory.untyped[i], ty, bits, slot) {
-                Ok(()) => return Ok(()),
-                Err(Error::NotEnoughMemory) => {
-                    if i == self.memory.current && ty == ObjectType::SmallFrame {
-                        self.memory.current += 1;
-                    }
-                }
-                Err(e) => {
-                    self.slots.release(slot);
-                    return Err(e);
-                }
+                Err(Error::NotEnoughMemory) => {}
+                done => return done,
             }
         }
-        if self.request_memory(ty, bits).is_ok() {
-            let newest = self.memory.count - 1;
-            match self.retype(self.memory.untyped[newest], ty, bits, slot) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    self.slots.release(slot);
-                    return Err(e);
-                }
-            }
-        }
-        self.slots.release(slot);
         Err(Error::NotEnoughMemory)
+    }
+
+    fn set_aside_for_small(&mut self) -> bool {
+        if self.memory.is_crowded() {
+            return self.memory.yield_to_small();
+        }
+        let Some(slot) = self.slots.alloc() else {
+            return false;
+        };
+        let is_set_aside = self
+            .create_large(slot, ObjectType::Untyped, usize::from(LARGE_PAGE_BITS))
+            .is_ok();
+        match is_set_aside {
+            true => self.memory.add(slot, false),
+            false => self.slots.release(slot),
+        }
+        is_set_aside
     }
 
     fn request_memory(&mut self, ty: ObjectType, bits: usize) -> Result<(), Error> {
@@ -674,23 +755,21 @@ impl Space {
         if ty == ObjectType::LargeFrame && needed > growth {
             return Err(Error::NotEnoughMemory);
         }
-        let bits = growth.max(needed);
-        if self.memory.count >= MAX_UNTYPEDS {
+        if self.memory.is_full() {
             return Err(Error::NotEnoughMemory);
         }
         let slot = self.slots.alloc().ok_or(Error::NotEnoughMemory)?;
-        match receive_memory(source, self.cnode, slot, bits) {
-            Ok(()) => {
-                self.memory.untyped[self.memory.count] = slot;
-                self.memory.count += 1;
-                self.memory.granted += 1 << bits;
-                Ok(())
-            }
-            Err(e) => {
-                self.slots.release(slot);
-                Err(e)
-            }
-        }
+        let sizes = [growth.max(needed), needed.max(SMALLEST_GROWTH_BITS)];
+        let received = sizes
+            .into_iter()
+            .find(|&bits| receive_memory(source, self.cnode, slot, bits).is_ok());
+        let Some(bits) = received else {
+            self.slots.release(slot);
+            return Err(Error::NotEnoughMemory);
+        };
+        self.memory.add(slot, bits >= LARGE_PAGE_BITS);
+        self.memory.granted += 1 << bits;
+        Ok(())
     }
 
     fn destroy(&mut self, cap: CPtr) -> Result<(), Error> {

@@ -1,4 +1,6 @@
 use std::alloc::{Layout, alloc_zeroed};
+use std::cell::Cell;
+use std::rc::Rc;
 
 use hxheap::{
     Backing, CLASSES, Cache, Directory, Heap, MAX_SMALL, Misuse, PAGE_SIZE, Regions, Retired, class_for, class_size,
@@ -10,6 +12,7 @@ const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 struct Arena {
     limit: usize,
+    metadata_pages: Rc<Cell<usize>>,
 }
 
 impl Backing for Arena {
@@ -20,6 +23,7 @@ impl Backing for Arena {
 
     fn map_metadata(&mut self, page: usize) -> Option<()> {
         assert!(page.is_multiple_of(PAGE_SIZE));
+        self.metadata_pages.set(self.metadata_pages.get().checked_sub(1)?);
         Some(())
     }
 }
@@ -27,6 +31,7 @@ impl Backing for Arena {
 struct Fixture {
     directory: &'static Directory,
     heap: Heap<Arena>,
+    metadata_pages: Rc<Cell<usize>>,
 }
 
 impl Fixture {
@@ -37,7 +42,12 @@ impl Fixture {
         assert_ne!(floor, 0);
         let start = floor + maps + records;
         let directory: &'static Directory = Box::leak(Box::new(Directory::new()));
-        let mut heap = Heap::new(directory, Arena { limit: start + bytes });
+        let metadata_pages = Rc::new(Cell::new(usize::MAX));
+        let arena = Arena {
+            limit: start + bytes,
+            metadata_pages: metadata_pages.clone(),
+        };
+        let mut heap = Heap::new(directory, arena);
         let regions = Regions {
             maps: floor,
             records: floor + maps,
@@ -45,7 +55,11 @@ impl Fixture {
             end: start + REGION,
         };
         heap.place(regions, SEED);
-        Self { directory, heap }
+        Self {
+            directory,
+            heap,
+            metadata_pages,
+        }
     }
 
     fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
@@ -194,6 +208,42 @@ fn exhaustion_is_an_error_and_recovers() {
     assert!(blocks.len() >= 1000);
     blocks.into_iter().for_each(|b| f.free(b).unwrap());
     assert!(f.alloc(900 << 10, 1).is_some());
+}
+
+#[test]
+fn freed_pages_serve_small_blocks_when_the_system_has_no_memory_left() {
+    const LARGE: usize = 48 << 10;
+    let mut f = Fixture::new(REGION);
+    let large: Vec<_> = (0..64).map(|_| f.alloc(LARGE, 16).unwrap()).collect();
+    f.metadata_pages.set(0);
+    for &block in &large[30..40] {
+        f.free(block).unwrap();
+    }
+    let small: Vec<_> = (0..5 * LARGE / MAX_SMALL).map(|_| f.alloc(MAX_SMALL, 16)).collect();
+    assert!(small.iter().all(Option::is_some));
+    assert_eq!(f.alloc(REGION / 2, 16), None);
+}
+
+#[test]
+fn a_huge_block_costs_no_maps_of_small_blocks() {
+    const SPENT_ON_RECORDS: usize = 20;
+    let mut f = Fixture::new(REGION);
+    f.metadata_pages.set(SPENT_ON_RECORDS);
+    assert!(f.alloc(REGION / 4, 16).is_some());
+}
+
+#[test]
+fn growth_resumes_where_the_lack_of_memory_stopped_it() {
+    let mut f = Fixture::new(REGION);
+    let mut failures = 0;
+    f.metadata_pages.set(0);
+    while f.alloc(REGION / 4, 16).is_none() {
+        failures += 1;
+        f.metadata_pages.set(1);
+    }
+    assert!(failures > 1);
+    f.metadata_pages.set(usize::MAX);
+    assert!(f.alloc(64, 16).is_some());
 }
 
 #[test]
