@@ -1,5 +1,6 @@
 use core::ffi::{c_char, c_int};
 
+use hxproto::audio::{DEVICE_MIXER, FIRST_STREAM_INODE, MIXER_INODE, device_stat};
 use hxproto::vfs::{
     KIND_CHARACTER, KIND_DIRECTORY, KIND_FIFO, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, NANOS_PER_SECOND,
     Status as WireStat, Time,
@@ -140,11 +141,14 @@ pub extern "C" fn fsync(fd: c_int) -> c_int {
     errno::status(synced.map(|()| 0))
 }
 
+pub(crate) fn sync_everything() -> Result<(), Errno> {
+    let root = state::lock()?.files()?.root;
+    state::file(root).sync_all().map_err(Errno::from)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sync() {
-    if let Ok(root) = state::lock().and_then(|mut s| s.files().map(|f| f.root)) {
-        let _ = state::file(root).sync_all();
-    }
+    let _ = sync_everything();
 }
 
 #[unsafe(no_mangle)]
@@ -210,11 +214,12 @@ pub fn of_fd(fd: c_int) -> Result<WireStat, Errno> {
     state::file(file).status().map_err(Errno::from)
 }
 
-fn of_device(kind: u8) -> Result<WireStat, Errno> {
-    let cap = crate::audio::open(kind)?;
-    let status = state::file(cap).status().map_err(Errno::from);
-    state::release(cap);
-    status
+fn of_device(kind: u8) -> WireStat {
+    let inode = match kind {
+        DEVICE_MIXER => MIXER_INODE,
+        _ => FIRST_STREAM_INODE,
+    };
+    WireStat::of_object(device_stat(inode), 0, 0, Time::default())
 }
 
 pub fn of_path(dirfd: c_int, name: *const c_char) -> Result<WireStat, Errno> {
@@ -222,7 +227,7 @@ pub fn of_path(dirfd: c_int, name: *const c_char) -> Result<WireStat, Errno> {
         return crate::aliases::status(alias);
     }
     if let Some(kind) = crate::audio::device_kind(name) {
-        return of_device(kind);
+        return Ok(of_device(kind));
     }
     let place = Place::at(dirfd, name)?;
     place.directory().status_at(place.path()).map_err(Errno::from)
@@ -233,7 +238,7 @@ pub fn of_link(dirfd: c_int, name: *const c_char) -> Result<WireStat, Errno> {
         return crate::aliases::status(alias);
     }
     if let Some(kind) = crate::audio::device_kind(name) {
-        return of_device(kind);
+        return Ok(of_device(kind));
     }
     let place = Place::at(dirfd, name)?;
     place.directory().status_link(place.path()).map_err(Errno::from)

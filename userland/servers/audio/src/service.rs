@@ -41,8 +41,8 @@ impl Server for Service {
         self.audio.lock().write(caller, data, false)
     }
 
-    fn device(&mut self, _: &Caller, kind: u8) -> Result<Cap, Error> {
-        self.audio.lock().device(kind)
+    fn device(&mut self, caller: &Caller, kind: u8) -> Result<Cap, Error> {
+        self.audio.lock().device(caller.badge, kind)
     }
 
     fn configure(&mut self, caller: &Caller, format: Format) -> Result<Format, Error> {

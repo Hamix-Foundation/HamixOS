@@ -29,6 +29,7 @@ impl Waiting for Writer {
 }
 
 pub struct Stream {
+    pub owner: Option<usize>,
     pub format: Format,
     pub volume: u16,
     pub gain: f32,
@@ -84,13 +85,14 @@ pub fn accepted(wanted: Format, current: Format) -> Format {
 }
 
 impl Stream {
-    pub fn new(device_rate: u32) -> Self {
+    pub fn new(device_rate: u32, owner: Option<usize>) -> Self {
         let format = Format {
             format: FORMAT_U8,
             channels: 1,
             rate: DEFAULT_RATE,
         };
         Self {
+            owner,
             format,
             volume: VOLUME_MAX,
             gain: 1.0,

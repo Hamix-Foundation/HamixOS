@@ -1,8 +1,12 @@
 use alloc::vec::Vec;
 
-use hxproto::audio::{AUDIO_DEVICE, DEVICE_MIXER, DEVICE_PLAYBACK, Error, Format, NAME_BYTES, Output, VOLUME_MAX, msg};
+use hxproto::audio::{
+    DEVICE_MIXER, DEVICE_PLAYBACK, Error, FIRST_STREAM_INODE, Format, MIXER_INODE, NAME_BYTES, Output, VOLUME_MAX,
+    device_stat, msg,
+};
 use hxproto::holder::Holder;
-use hxproto::vfs::{IO_BYTES, KIND_CHARACTER, READY_ERROR, READY_READ, READY_WRITE, Stat};
+use hxproto::role;
+use hxproto::vfs::{IO_BYTES, READY_ERROR, READY_READ, READY_WRITE, Stat};
 use hxproto::watchers::{Watcher, Watchers};
 use hxproto::{Bytes, Caller, Cap};
 use hxrt::ipc::Endpoint;
@@ -17,8 +21,8 @@ const INDEX_BITS: u32 = 24;
 const INDEX_MASK: usize = (1 << INDEX_BITS) - 1;
 const CLIENT_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::GRANT_REPLY);
 const STREAMS_MAX: usize = 32;
+const STREAMS_PER_PROCESS: usize = 8;
 const PERIODS_BETWEEN_TIDYING: u64 = 64;
-const DEVICE_MODE: u16 = 0o666;
 const LIMIT_KNEE: f32 = 0.85;
 const S16_SCALE: f32 = 32767.0;
 
@@ -157,11 +161,22 @@ impl Audio {
         Ok(Cap::Slot(cap))
     }
 
-    pub fn device(&mut self, kind: u8) -> Result<Cap, Error> {
+    fn streams_of(&self, owner: Option<usize>) -> usize {
+        match owner {
+            Some(_) => self.streams.iter().flatten().filter(|s| s.owner == owner).count(),
+            None => 0,
+        }
+    }
+
+    pub fn device(&mut self, badge: usize, kind: u8) -> Result<Cap, Error> {
         match kind {
             DEVICE_MIXER => self.mint(Target::Mixer),
             DEVICE_PLAYBACK => {
-                let stream = Stream::new(self.rate);
+                let owner = role::process_of(badge);
+                if self.streams_of(owner) >= STREAMS_PER_PROCESS {
+                    return Err(Error::Busy);
+                }
+                let stream = Stream::new(self.rate, owner);
                 let id = match self.streams.iter().position(Option::is_none) {
                     Some(free) => free,
                     None if self.streams.len() < STREAMS_MAX => {
@@ -223,18 +238,10 @@ impl Audio {
 
     pub fn stat(&self, badge: usize) -> Result<Stat, Error> {
         let inode = match self.target(badge)? {
-            Target::Stream(id) => id as u64 + 2,
-            Target::Mixer => 1,
+            Target::Stream(id) => id as u64 + FIRST_STREAM_INODE,
+            Target::Mixer => MIXER_INODE,
         };
-        Ok(Stat {
-            device: AUDIO_DEVICE,
-            inode,
-            kind: KIND_CHARACTER,
-            mode: DEVICE_MODE,
-            links: 1,
-            size: 0,
-            blocks: 0,
-        })
+        Ok(device_stat(inode))
     }
 
     pub fn configure(&mut self, badge: usize, format: Format) -> Result<Format, Error> {

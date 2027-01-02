@@ -1,8 +1,23 @@
-use crate::vfs::{IO_BYTES, Stat, Status};
+use crate::vfs::{IO_BYTES, KIND_CHARACTER, Stat, Status};
 use crate::{Bytes, Cap};
 
 pub const SERVICE: &str = "/svc/audio";
 pub const AUDIO_DEVICE: u64 = 0x6175_6400;
+pub const MIXER_INODE: u64 = 1;
+pub const FIRST_STREAM_INODE: u64 = 2;
+const DEVICE_MODE: u16 = 0o666;
+
+pub const fn device_stat(inode: u64) -> Stat {
+    Stat {
+        device: AUDIO_DEVICE,
+        inode,
+        kind: KIND_CHARACTER,
+        mode: DEVICE_MODE,
+        links: 1,
+        size: 0,
+        blocks: 0,
+    }
+}
 pub const DEVICE_PLAYBACK: u8 = 1;
 pub const DEVICE_MIXER: u8 = 2;
 pub const FORMAT_U8: u8 = 1;
