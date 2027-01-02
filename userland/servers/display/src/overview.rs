@@ -22,7 +22,7 @@ const KEEPS_OPEN_NS: u64 = 250_000_000;
 const ROOM_SHARE: u32 = 20;
 const TILE_GAP: u32 = 18;
 const DRAG_START: i32 = 6;
-const EDGE_SHARE: u32 = 16;
+const EDGE_SHARE: u32 = 32;
 const TURN_NS: u64 = 600_000_000;
 const LOOK_NS: u64 = 500_000_000;
 
@@ -68,13 +68,20 @@ struct Press {
     at: (i32, i32),
 }
 
+#[derive(Clone, Copy)]
+struct Edge {
+    is_forward: bool,
+    since: u64,
+    has_turned: bool,
+}
+
 struct Carried {
     tile: Tile,
     source: usize,
     order: usize,
     grab: (i32, i32),
     at: (i32, i32),
-    edge: Option<(bool, u64)>,
+    edge: Option<Edge>,
 }
 
 impl Carried {
@@ -412,7 +419,9 @@ impl Overview {
             self.pick_up(surfaces, now);
         }
         let zone = (self.screen.width / EDGE_SHARE) as i32;
+        let is_level = (self.card.y..self.card.y + self.card.height as i32).contains(&y);
         let side = match x {
+            _ if !is_level => None,
             x if x < zone => Some(false),
             x if x >= self.screen.width as i32 - zone => Some(true),
             _ => None,
@@ -421,8 +430,12 @@ impl Overview {
         let carried = self.carried.as_mut()?;
         let before = carried.place();
         carried.at = (x, y);
-        if carried.edge.map(|(is_forward, _)| is_forward) != side {
-            carried.edge = side.map(|is_forward| (is_forward, now));
+        if carried.edge.map(|edge| edge.is_forward) != side {
+            carried.edge = side.map(|is_forward| Edge {
+                is_forward,
+                since: now,
+                has_turned: false,
+            });
         }
         let changed = before.union(&carried.place());
         Some(match self.aimed(now) == aimed {
@@ -433,9 +446,17 @@ impl Overview {
 
     fn aimed(&self, now: u64) -> Option<usize> {
         let carried = self.carried.as_ref()?;
-        let under = self.card_at(carried.at.0, carried.at.1, now);
-        let is_turning = carried.edge.is_some();
-        Some(under.filter(|_| !is_turning).unwrap_or(self.marked().into()))
+        let has_turned = carried.edge.is_some_and(|edge| edge.has_turned);
+        let nearest = self.nearest_card(carried.at.0, now).filter(|_| !has_turned);
+        Some(nearest.unwrap_or(self.marked().into()))
+    }
+
+    fn nearest_card(&self, x: i32, now: u64) -> Option<usize> {
+        let away = |&index: &usize| {
+            let place = self.place(index, now);
+            (place.x - x).max(x - place.x - place.width as i32).max(0)
+        };
+        (0..self.cards.len()).min_by_key(away)
     }
 
     pub fn put_back(&mut self, surfaces: &Surfaces, now: u64) {
@@ -507,14 +528,15 @@ impl Overview {
     fn turn_page(&mut self, now: u64) {
         let marked = i32::from(self.marked()) * WHOLE;
         let last = self.last();
-        let Some((is_forward, since)) = self.carried.as_mut().and_then(|carried| carried.edge.as_mut()) else {
+        let Some(edge) = self.carried.as_mut().and_then(|carried| carried.edge.as_mut()) else {
             return;
         };
-        if now.saturating_sub(*since) < TURN_NS {
+        if now.saturating_sub(edge.since) < TURN_NS {
             return;
         }
-        *since = now + LOOK_NS;
-        let next = (marked + if *is_forward { WHOLE } else { -WHOLE }).clamp(0, last);
+        edge.since = now + LOOK_NS;
+        edge.has_turned = true;
+        let next = (marked + if edge.is_forward { WHOLE } else { -WHOLE }).clamp(0, last);
         self.set_off(now);
         self.target = next;
     }
@@ -574,8 +596,8 @@ impl Overview {
 
     pub fn is_moving(&self) -> bool {
         let can_turn = |carried: &Carried| match carried.edge {
-            Some((true, _)) => self.target < self.last(),
-            Some((false, _)) => self.target > 0,
+            Some(edge) if edge.is_forward => self.target < self.last(),
+            Some(_) => self.target > 0,
             None => false,
         };
         if let Phase::Pulled { shown, aim } = self.phase {
