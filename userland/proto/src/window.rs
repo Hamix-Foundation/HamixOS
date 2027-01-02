@@ -42,6 +42,7 @@ pub const DESKTOP: u8 = 14;
 pub const SWITCH: u8 = 15;
 pub const CLOSE_ASKED: u8 = 16;
 pub const SPECIAL_KEY: u8 = 17;
+pub const SCREEN: u8 = 18;
 
 pub const SCROLL_MOVED: u16 = 0;
 pub const SCROLL_RELEASED: u16 = 1;
@@ -256,7 +257,7 @@ pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 14);
+    version (1, 15);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -326,5 +327,7 @@ crate::protocol! {
         57 set_brightness(percent: u8) -> ();
         58 set_rest(idle_seconds: u32) -> ();
         59 appoint_shell(process: u64) -> ();
+        60 resolution(index: u32) -> Option<Size>;
+        61 set_resolution(width: u32, height: u32) -> ();
     }
 }

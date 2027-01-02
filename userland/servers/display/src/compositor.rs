@@ -3,10 +3,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use hxdisplay::card_area;
-use hxdraw::{Color, Damage, Image, ImageMut, Rect};
+use hxdraw::{Color, Damage, Fit, Image, ImageMut, Rect};
 use hxkeymap::Pass;
 
 use hxgpu::{Buffer, Canvas, Pool};
+use hxproto::gpu::Preset;
 use hxproto::holder::Holder;
 use hxproto::input::{
     self, ABSOLUTE_MAX, KeyEvent, LOGO, PRESSED, PointerEvent, TOUCH_BEGAN, TOUCH_ENDED, TOUCH_SWIPE,
@@ -15,9 +16,9 @@ use hxproto::window::{
     ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CLOSE_ASKED, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE,
     CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
     LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS,
-    MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED,
-    SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, ShellRight, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED,
-    TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
+    MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCREEN, SCROLL, SCROLL_MOVED,
+    SCROLL_RELEASED, SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, ShellRight, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT,
+    TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
@@ -192,6 +193,8 @@ impl Surface {
 struct Screen {
     canvas: Canvas,
     background: Vec<u32>,
+    presets: Vec<Preset>,
+    fit: Option<Fit>,
 }
 
 struct Switcher {
@@ -204,6 +207,7 @@ pub struct Display {
     gpu: Endpoint,
     input: input::Client,
     service: Endpoint,
+    native: Size,
     size: Size,
     swap: bool,
     screen: Option<Screen>,
@@ -246,6 +250,7 @@ pub struct Display {
     raw: (i32, i32),
     layouts: Layouts,
     rest: Rest,
+    resizer: Option<usize>,
 }
 
 fn scale(value: i32, extent: u32) -> i32 {
@@ -268,15 +273,17 @@ impl Display {
             pixel::RGBX8888 => true,
             _ => return Err("unknown pixel format"),
         };
+        let native = Size {
+            width: mode.width,
+            height: mode.height,
+        };
         Ok(Self {
             pool: Pool::new().map_err(|_| "cannot reach hxroot for memory")?,
             gpu: Endpoint(gpu),
             input,
             service,
-            size: Size {
-                width: mode.width,
-                height: mode.height,
-            },
+            native,
+            size: native,
             swap,
             screen: None,
             crew: Crew::new(hxrt::space::cpus().clamp(1, MOST_PAINTERS) - 1)
@@ -319,6 +326,7 @@ impl Display {
             raw: (mode.width as i32 / 2, mode.height as i32 / 2),
             layouts: Layouts::default(),
             rest: Rest::default(),
+            resizer: None,
         })
     }
 
@@ -350,7 +358,13 @@ impl Display {
         }));
         canvas.present().map_err(|_| "cannot present")?;
         let _ = self.input.grab();
-        Ok(Screen { canvas, background })
+        let presets = canvas.presets().collect();
+        Ok(Screen {
+            canvas,
+            background,
+            presets,
+            fit: None,
+        })
     }
 
     fn update_activation(&mut self) {
@@ -367,12 +381,93 @@ impl Display {
                 self.screen = None;
                 self.transition = None;
                 self.forget_effects();
+                self.adopt(self.native);
                 self.damage.clear();
                 let _ = self.input.release();
                 self.buttons = 0;
                 println!("hxdisplay: gave the screen back");
             }
             _ => {}
+        }
+    }
+
+    fn adopt(&mut self, size: Size) {
+        let along = |at: i32, old: u32, new: u32| {
+            (i64::from(at) * i64::from(new) / i64::from(old.max(1))).clamp(0, i64::from(new.max(1)) - 1) as i32
+        };
+        self.cursor = (
+            along(self.cursor.0, self.size.width, size.width),
+            along(self.cursor.1, self.size.height, size.height),
+        );
+        self.raw = self.cursor;
+        self.size = size;
+    }
+
+    fn resolution(&self, index: u32) -> Result<Option<Size>, Error> {
+        let screen = self.screen.as_ref().ok_or(Error::NoScreen)?;
+        let preset = usize::try_from(index).ok().and_then(|index| screen.presets.get(index));
+        Ok(preset.map(|preset| Size {
+            width: preset.width,
+            height: preset.height,
+        }))
+    }
+
+    fn set_resolution(&mut self, badge: usize, size: Size) -> Result<(), Error> {
+        if ![self.manager_session(), self.focus_owner(), self.resizer].contains(&Some(badge)) {
+            return Err(Error::NotPermitted);
+        }
+        if size == self.size {
+            return Ok(());
+        }
+        let native = self.native;
+        let screen = self.screen.as_mut().ok_or(Error::NoScreen)?;
+        let preset = screen
+            .presets
+            .iter()
+            .find(|p| (p.width, p.height) == (size.width, size.height))
+            .ok_or(Error::BadSize)?;
+        let fit = match preset.is_stretched {
+            true => Fit::new((size.width, size.height), (native.width, native.height)),
+            false => None,
+        };
+        let mut background = Vec::new();
+        let count = size.width as usize * size.height as usize;
+        background.try_reserve_exact(count).map_err(|_| Error::NoMemory)?;
+        background.resize(count, Color::BLACK.0);
+        let resized = screen.canvas.resize(size.width, size.height);
+        if !screen.canvas.is_mapped() {
+            println!("hxdisplay: lost the screen: {resized:?}");
+            self.screen = None;
+            self.transition = None;
+            self.forget_effects();
+            self.adopt(native);
+            self.update_activation();
+            self.tell_everyone(SCREEN);
+            return Err(Error::NoMemory);
+        }
+        if let Err(e) = resized {
+            println!("hxdisplay: the resolution stays as it is: {e:?}");
+            return Err(Error::NoMemory);
+        }
+        (screen.background, screen.fit) = (background, fit);
+        self.transition = None;
+        self.forget_effects();
+        self.close_switcher();
+        self.replace_outline(None);
+        self.adopt(size);
+        self.damage.clear();
+        self.damage.add(self.bounds());
+        self.resizer = Some(badge);
+        self.tell_everyone(SCREEN);
+        println!("hxdisplay: the screen is {}x{}", size.width, size.height);
+        self.compose();
+        Ok(())
+    }
+
+    fn tell_everyone(&mut self, kind: u8) {
+        let surfaces: Vec<u32> = self.surfaces.keys().copied().collect();
+        for surface in surfaces {
+            self.send(surface, kind, 0, 0);
         }
     }
 
@@ -768,7 +863,11 @@ impl Display {
         let (width, height) = (self.size.width, self.size.height);
         let delta = match event.absolute {
             true => {
-                let raw = (scale(event.x, width), scale(event.y, height));
+                let fit = self.screen.as_ref().and_then(|screen| screen.fit.as_ref());
+                let raw = match fit {
+                    Some(fit) => fit.point((scale(event.x, self.native.width), scale(event.y, self.native.height))),
+                    None => (scale(event.x, width), scale(event.y, height)),
+                };
                 let moved = (raw.0 - self.raw.0, raw.1 - self.raw.1);
                 self.raw = raw;
                 moved
@@ -1702,6 +1801,7 @@ impl Display {
         for surface in owned {
             let _ = self.destroy(badge, surface);
         }
+        self.resizer.take_if(|resizer| *resizer == badge);
         if let Some(session) = self.sessions.remove(&badge) {
             if let Some(watcher) = session.watcher {
                 let _ = space::destroy(watcher.0);
@@ -1714,7 +1814,11 @@ impl Display {
         if !(1..=MAX_EDGE).contains(&width) || !(1..=MAX_EDGE).contains(&height) {
             return Err(Error::BadSize);
         }
-        let budget = SCREENS_PER_SESSION * Rect::sized(self.size.width, self.size.height).area();
+        let budget = SCREENS_PER_SESSION
+            * self
+                .bounds()
+                .area()
+                .max(Rect::sized(self.native.width, self.native.height).area());
         let owned = self.surfaces.values().filter(|s| s.owner == badge).count();
         let pixels = u64::from(width) * u64::from(height);
         if owned >= MAX_SURFACES || self.session(badge)?.pixels + pixels > budget {
@@ -2237,6 +2341,14 @@ impl Server for Windows {
         screen.canvas.set_brightness(percent).map_err(|_| Error::Unsupported)
     }
 
+    fn resolution(&mut self, _: &Caller, index: u32) -> Result<Option<Size>, Error> {
+        self.0.lock().resolution(index)
+    }
+
+    fn set_resolution(&mut self, caller: &Caller, width: u32, height: u32) -> Result<(), Error> {
+        self.0.lock().set_resolution(caller.badge, Size { width, height })
+    }
+
     fn set_rest(&mut self, caller: &Caller, idle_seconds: u32) -> Result<(), Error> {
         let mut display = self.0.lock();
         display.require_manager(caller.badge)?;
@@ -2373,7 +2485,10 @@ impl Server for Windows {
     }
 
     fn minimize(&mut self, caller: &Caller, surface: u32) -> Result<(), Error> {
-        self.0.lock().minimize(caller.badge, surface)
+        let mut display = self.0.lock();
+        let is_managed = display.require_manager(caller.badge).is_ok() && display.is_toplevel(surface);
+        let owner = display.owner_of(Some(surface)).filter(|_| is_managed);
+        display.minimize(owner.unwrap_or(caller.badge), surface)
     }
 
     fn manage(&mut self, caller: &Caller, surface: u32) -> Result<(), Error> {

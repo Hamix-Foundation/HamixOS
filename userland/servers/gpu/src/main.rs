@@ -14,10 +14,11 @@ use alloc::vec::Vec;
 use adapters::Adapters;
 use alloc::sync::Arc;
 use backlight::Backlight;
+use hxdraw::{Fit, Rect as Area, screen_sizes};
 use hxdriver::{Mmio, pci, virtio};
 use hxgpu::{Buffer, Pool};
 use hxproto::device;
-use hxproto::gpu::{BYTES_PER_PIXEL, Error, MAX_CLIENTS, Mode, Server, Service};
+use hxproto::gpu::{BYTES_PER_PIXEL, Error, MAX_CLIENTS, Mode, Preset, Server, Service};
 use hxproto::platform::Framebuffer;
 use hxproto::transport::Listener;
 use hxproto::{Caller, Cap};
@@ -31,11 +32,21 @@ hxrt::main!(main);
 const DEVICES: &str = device::DISPLAY;
 const SERVICE: &str = "/svc/gpu";
 const MAX_VIRTIO_OUTPUTS: usize = 4;
+const LARGEST_VIRTIO: (u32, u32) = (2560, 1600);
 
 struct Client {
     buffer: Buffer,
+    width: usize,
+    height: usize,
+    fit: Option<Fit>,
     resource: u32,
     watcher: Option<Notification>,
+}
+
+impl Client {
+    const fn size(&self) -> (u32, u32) {
+        (self.width as u32, self.height as u32)
+    }
 }
 
 impl Drop for Client {
@@ -149,11 +160,11 @@ impl Output {
             Some(badge) => {
                 self.signal(Some(badge));
                 self.scan_out(badge);
-                self.show(badge, 0, 0, self.width, self.height);
+                self.show_all(badge);
             }
             None => {
                 if let Scanout::Virtio(gpu) = &mut self.scanout {
-                    let _ = gpu.scan_out(0);
+                    let _ = gpu.blank();
                 }
             }
         }
@@ -164,11 +175,42 @@ impl Output {
     }
 
     fn scan_out(&mut self, badge: usize) {
-        let resource = self.clients.get(&badge).map_or(0, |c| c.resource);
+        let Some(client) = self.clients.get(&badge) else {
+            return;
+        };
         if let Scanout::Virtio(gpu) = &mut self.scanout
-            && let Err(e) = gpu.scan_out(resource)
+            && let Err(e) = gpu.scan_out(client.resource, client.size())
         {
             println!("hxgpu: {}: scanout: {e:?}", self.name);
+        }
+    }
+
+    fn show_all(&mut self, badge: usize) {
+        let Some(client) = self.clients.get(&badge) else {
+            return;
+        };
+        let (width, height) = (client.width, client.height);
+        if let Some(fit) = &client.fit {
+            self.darken_around(fit.area());
+        }
+        self.show(badge, 0, 0, width, height);
+    }
+
+    fn darken_around(&self, area: Area) {
+        let Scanout::Framebuffer { memory, stride } = &self.scanout else {
+            return;
+        };
+        let black = alloc::vec![0; self.width];
+        let (left, right) = (area.x as usize, area.x as usize + area.width as usize);
+        for line in 0..self.height {
+            let start = line * *stride;
+            let is_beside = (area.y as usize..area.y as usize + area.height as usize).contains(&line);
+            if is_beside {
+                memory.copy_in(start, &black[..left]);
+                memory.copy_in(start + right * BYTES_PER_PIXEL as usize, &black[right..]);
+            } else {
+                memory.copy_in(start, &black);
+            }
         }
     }
 
@@ -179,6 +221,13 @@ impl Output {
         match &mut self.scanout {
             Scanout::Framebuffer { memory, stride } => {
                 let pixels = client.buffer.pixels();
+                if let Some(fit) = &client.fit {
+                    let changed = Area::new(x as i32, y as i32, width as u32, height as u32);
+                    fit.draw(pixels, changed, |x, y, row| {
+                        memory.copy_in(y as usize * *stride + x as usize * BYTES_PER_PIXEL as usize, row);
+                    });
+                    return;
+                }
                 for line in y..y + height {
                     let start = line * self.width + x;
                     if let Some(span) = pixels.get(start..start + width) {
@@ -193,7 +242,7 @@ impl Output {
                     width: width as u32,
                     height: height as u32,
                 };
-                if let Err(e) = gpu.show(client.resource, rect) {
+                if let Err(e) = gpu.show(client.resource, client.width as u32, rect) {
                     println!("hxgpu: {}: flush: {e:?}", self.name);
                 }
             }
@@ -216,11 +265,11 @@ impl Output {
                 }
             }
             (Scanout::Virtio(gpu), _) if is_resting => {
-                let _ = gpu.scan_out(0);
+                let _ = gpu.blank();
             }
             (_, Some(badge)) => {
                 self.scan_out(badge);
-                self.show(badge, 0, 0, self.width, self.height);
+                self.show_all(badge);
             }
             _ => {}
         }
@@ -235,7 +284,10 @@ impl Output {
 
     fn capture(&self, buffer: &mut Buffer) {
         let width = self.width;
-        let source = self.active().and_then(|b| self.clients.get(&b));
+        let source = self
+            .active()
+            .and_then(|b| self.clients.get(&b))
+            .filter(|c| (c.width, c.height) == (self.width, self.height));
         let pixels = buffer.pixels_mut();
         for line in 0..self.height {
             let Some(row) = pixels.get_mut(line * width..(line + 1) * width) else {
@@ -256,31 +308,82 @@ impl Output {
         if self.clients.len() >= MAX_CLIENTS {
             return Err(Error::TooManyClients);
         }
-        let mut buffer = Buffer::new(&self.pool, self.width * self.height).map_err(|e| {
-            println!("hxgpu: {}: buffer: {e:?}", self.name);
-            Error::NoMemory
-        })?;
+        let (mut buffer, resource) = self.picture(self.width, self.height)?;
         self.capture(&mut buffer);
-        let resource = match &mut self.scanout {
-            Scanout::Framebuffer { .. } => 0,
-            Scanout::Virtio(gpu) => {
-                let pages = buffer.physical().map_err(|_| Error::NoMemory)?;
-                gpu.create(&pages).map_err(|e| {
-                    println!("hxgpu: {}: resource: {e:?}", self.name);
-                    Error::NoMemory
-                })?
-            }
-        };
         let pages = buffer.pages() as u32;
         self.clients.insert(
             badge,
             Client {
                 buffer,
+                width: self.width,
+                height: self.height,
+                fit: None,
                 resource,
                 watcher: None,
             },
         );
         Ok(pages)
+    }
+
+    fn picture(&mut self, width: usize, height: usize) -> Result<(Buffer, u32), Error> {
+        let mut buffer = Buffer::new(&self.pool, width * height).map_err(|e| {
+            println!("hxgpu: {}: buffer: {e:?}", self.name);
+            Error::NoMemory
+        })?;
+        let resource = match &mut self.scanout {
+            Scanout::Framebuffer { .. } => 0,
+            Scanout::Virtio(gpu) => {
+                let pages = buffer.physical().map_err(|_| Error::NoMemory)?;
+                gpu.create(&pages, (width as u32, height as u32)).map_err(|e| {
+                    println!("hxgpu: {}: resource: {e:?}", self.name);
+                    Error::NoMemory
+                })?
+            }
+        };
+        Ok((buffer, resource))
+    }
+
+    const fn is_stretching(&self) -> bool {
+        matches!(self.scanout, Scanout::Framebuffer { .. })
+    }
+
+    fn sizes(&self) -> Vec<(u32, u32)> {
+        let native = (self.width as u32, self.height as u32);
+        let largest = match self.is_stretching() {
+            true => native,
+            false => LARGEST_VIRTIO,
+        };
+        screen_sizes(native, largest)
+    }
+
+    fn resize(&mut self, badge: usize, size: (u32, u32)) -> Result<(), Error> {
+        if self.client(badge)?.size() == size {
+            return Ok(());
+        }
+        if !self.sizes().contains(&size) {
+            return Err(Error::OutOfRange);
+        }
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        let native = (self.width as u32, self.height as u32);
+        let fit = match self.is_stretching() && size != native {
+            true => Some(Fit::new(size, native).ok_or(Error::OutOfRange)?),
+            false => None,
+        };
+        let (buffer, resource) = self.picture(width, height)?;
+        let client = self.client(badge)?;
+        let old_buffer = core::mem::replace(&mut client.buffer, buffer);
+        let old = core::mem::replace(&mut client.resource, resource);
+        (client.width, client.height, client.fit) = (width, height, fit);
+        if self.active() == Some(badge) && !self.is_resting {
+            self.scan_out(badge);
+            self.show_all(badge);
+        }
+        if let Scanout::Virtio(gpu) = &mut self.scanout {
+            let _ = gpu.destroy(old);
+        }
+        drop(old_buffer);
+        println!("hxgpu: {} shows {width}x{height}", self.name);
+        Ok(())
     }
 
     fn detach(&mut self, badge: usize) -> Result<(), Error> {
@@ -336,7 +439,7 @@ impl Server for Gpu {
         o.order.retain(|&b| b != caller.badge);
         o.order.push(caller.badge);
         match previous == Some(caller.badge) {
-            true => o.show(caller.badge, 0, 0, o.width, o.height),
+            true => o.show_all(caller.badge),
             false => o.hand_over(previous),
         }
         Ok(())
@@ -344,10 +447,11 @@ impl Server for Gpu {
 
     fn flush(&mut self, caller: &Caller, output: u8, x: u32, y: u32, width: u32, height: u32) -> Result<(), Error> {
         let o = self.output(output)?;
-        o.client(caller.badge)?;
+        let client = o.client(caller.badge)?;
+        let (wide, tall) = (client.width, client.height);
         let (x, y, width, height) = (x as usize, y as usize, width as usize, height as usize);
         let inside =
-            x.checked_add(width).is_some_and(|r| r <= o.width) && y.checked_add(height).is_some_and(|b| b <= o.height);
+            x.checked_add(width).is_some_and(|r| r <= wide) && y.checked_add(height).is_some_and(|b| b <= tall);
         if !inside {
             return Err(Error::OutOfRange);
         }
@@ -399,6 +503,21 @@ impl Server for Gpu {
         }
         output.rest(is_resting);
         Ok(())
+    }
+
+    fn preset(&mut self, _: &Caller, output: u8, index: u8) -> Result<Option<Preset>, Error> {
+        let output = self.output(output)?;
+        let native = (output.width as u32, output.height as u32);
+        let describe = |&(width, height): &(u32, u32)| Preset {
+            width,
+            height,
+            is_stretched: output.is_stretching() && (width, height) != native,
+        };
+        Ok(output.sizes().get(usize::from(index)).map(describe))
+    }
+
+    fn resize(&mut self, caller: &Caller, output: u8, width: u32, height: u32) -> Result<(), Error> {
+        self.output(output)?.resize(caller.badge, (width, height))
     }
 
     fn detach(&mut self, caller: &Caller, output: u8) -> Result<(), Error> {

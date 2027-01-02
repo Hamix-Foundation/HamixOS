@@ -151,7 +151,7 @@ impl VirtioGpu {
         }
     }
 
-    pub fn create(&mut self, pages: &[u64]) -> Result<u32, GpuError> {
+    pub fn create(&mut self, pages: &[u64], (width, height): (u32, u32)) -> Result<u32, GpuError> {
         let needed = pages.len().div_ceil(ENTRIES_PER_PAGE);
         if needed + 2 > usize::from(self.control.entries()) {
             return Err(GpuError::TooLarge);
@@ -164,8 +164,8 @@ impl VirtioGpu {
         self.header(RESOURCE_CREATE_2D);
         self.command.write(HEADER_BYTES, resource);
         self.command.write(HEADER_BYTES + 4, FORMAT_B8G8R8X8);
-        self.command.write(HEADER_BYTES + 8, self.width);
-        self.command.write(HEADER_BYTES + 12, self.height);
+        self.command.write(HEADER_BYTES + 8, width);
+        self.command.write(HEADER_BYTES + 12, height);
         self.simple(HEADER_BYTES + 16)?;
         for (i, &phys) in pages.iter().enumerate() {
             let page = &self.entries[i / ENTRIES_PER_PAGE];
@@ -197,13 +197,17 @@ impl VirtioGpu {
         self.simple(HEADER_BYTES + 8)
     }
 
-    pub fn scan_out(&mut self, resource: u32) -> Result<(), GpuError> {
+    pub fn blank(&mut self) -> Result<(), GpuError> {
+        self.scan_out(0, (0, 0))
+    }
+
+    pub fn scan_out(&mut self, resource: u32, (width, height): (u32, u32)) -> Result<(), GpuError> {
         self.header(SET_SCANOUT);
         let full = Rect {
             x: 0,
             y: 0,
-            width: if resource == 0 { 0 } else { self.width },
-            height: if resource == 0 { 0 } else { self.height },
+            width,
+            height,
         };
         self.rect(HEADER_BYTES, full);
         self.command.write(HEADER_BYTES + 16, SCANOUT);
@@ -211,10 +215,10 @@ impl VirtioGpu {
         self.simple(HEADER_BYTES + 24)
     }
 
-    pub fn show(&mut self, resource: u32, rect: Rect) -> Result<(), GpuError> {
+    pub fn show(&mut self, resource: u32, stride: u32, rect: Rect) -> Result<(), GpuError> {
         self.header(TRANSFER_TO_HOST_2D);
         self.rect(HEADER_BYTES, rect);
-        let offset = (u64::from(rect.y) * u64::from(self.width) + u64::from(rect.x)) * 4;
+        let offset = (u64::from(rect.y) * u64::from(stride) + u64::from(rect.x)) * 4;
         self.command.write(HEADER_BYTES + 16, offset);
         self.command.write(HEADER_BYTES + 24, resource);
         self.simple(HEADER_BYTES + 32)?;

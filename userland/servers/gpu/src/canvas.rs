@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
 
-use hxproto::gpu::{self, Mode};
+use hxproto::gpu::{self, Mode, Preset};
 use hxrt::space::{self, PAGE_SIZE};
 use hxrt::sys::abi::{CPtr, Rights};
 
@@ -19,13 +19,61 @@ impl From<gpu::Error> for CanvasError {
     }
 }
 
+#[derive(Default)]
+struct Mapping {
+    va: usize,
+    bytes: usize,
+    frames: Vec<CPtr>,
+}
+
+impl Mapping {
+    fn open(gpu: &gpu::Client, output: u8, mode: Mode) -> Result<Self, CanvasError> {
+        let pages = gpu.attach(output)? as usize;
+        let bytes = pages.checked_mul(PAGE_SIZE).ok_or(CanvasError::TooSmall)?;
+        let needed = (mode.width as usize)
+            .checked_mul(mode.height as usize)
+            .and_then(|p| p.checked_mul(size_of::<u32>()));
+        if needed.is_none_or(|n| n > bytes || n == 0) {
+            return Err(CanvasError::TooSmall);
+        }
+        let va = space::reserve(bytes).map_err(|_| CanvasError::NoMemory)?;
+        let mut mapping = Self {
+            va,
+            bytes,
+            frames: Vec::new(),
+        };
+        mapping
+            .frames
+            .try_reserve_exact(pages)
+            .map_err(|_| CanvasError::NoMemory)?;
+        for index in 0..pages {
+            let hxproto::Cap::Slot(frame) = gpu.page(output, index as u32)? else {
+                return Err(CanvasError::Gpu(gpu::Error::OutOfRange));
+            };
+            mapping.frames.push(frame);
+            space::map_frame(frame, va + index * PAGE_SIZE, Rights::RW).map_err(|_| CanvasError::NoMemory)?;
+        }
+        Ok(mapping)
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        for &frame in &self.frames {
+            let _ = hxrt::sys::invoke::frame_unmap(frame);
+            let _ = space::destroy(frame);
+        }
+        if self.bytes != 0 {
+            space::release(self.va, self.bytes);
+        }
+    }
+}
+
 pub struct Canvas {
     gpu: gpu::Client,
     output: u8,
     pub mode: Mode,
-    va: usize,
-    bytes: usize,
-    frames: Vec<CPtr>,
+    mapping: Option<Mapping>,
 }
 
 impl Canvas {
@@ -38,31 +86,32 @@ impl Canvas {
             return Err(CanvasError::NoOutput);
         }
         let mode = gpu.mode(output)?;
-        let pages = gpu.attach(output)? as usize;
-        let bytes = pages * PAGE_SIZE;
-        let needed = (mode.width as usize)
-            .checked_mul(mode.height as usize)
-            .and_then(|p| p.checked_mul(size_of::<u32>()));
-        if needed.is_none_or(|n| n > bytes || n == 0) {
-            return Err(CanvasError::TooSmall);
-        }
-        let va = space::reserve(bytes).map_err(|_| CanvasError::NoMemory)?;
         let mut canvas = Self {
             gpu,
             output,
             mode,
-            va,
-            bytes,
-            frames: Vec::new(),
+            mapping: None,
         };
-        for index in 0..pages {
-            let hxproto::Cap::Slot(frame) = canvas.gpu.page(canvas.output, index as u32)? else {
-                return Err(CanvasError::Gpu(gpu::Error::OutOfRange));
-            };
-            canvas.frames.push(frame);
-            space::map_frame(frame, va + index * PAGE_SIZE, Rights::RW).map_err(|_| CanvasError::NoMemory)?;
-        }
+        canvas.mapping = Some(Mapping::open(&canvas.gpu, output, mode)?);
         Ok(canvas)
+    }
+
+    pub fn presets(&self) -> impl Iterator<Item = Preset> {
+        (0..=u8::MAX).map_while(|index| self.gpu.preset(self.output, index).ok().flatten())
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), CanvasError> {
+        self.mapping = None;
+        let resized = self.gpu.resize(self.output, width, height);
+        if resized.is_ok() {
+            (self.mode.width, self.mode.height) = (width, height);
+        }
+        self.mapping = Some(Mapping::open(&self.gpu, self.output, self.mode)?);
+        Ok(resized?)
+    }
+
+    pub const fn is_mapped(&self) -> bool {
+        self.mapping.is_some()
     }
 
     fn pixels(&self) -> usize {
@@ -111,23 +160,25 @@ impl Deref for Canvas {
     type Target = [u32];
 
     fn deref(&self) -> &[u32] {
-        unsafe { core::slice::from_raw_parts(self.va as *const u32, self.pixels()) }
+        match &self.mapping {
+            Some(mapping) => unsafe { core::slice::from_raw_parts(mapping.va as *const u32, self.pixels()) },
+            None => &[],
+        }
     }
 }
 
 impl DerefMut for Canvas {
     fn deref_mut(&mut self) -> &mut [u32] {
-        unsafe { core::slice::from_raw_parts_mut(self.va as *mut u32, self.pixels()) }
+        match &self.mapping {
+            Some(mapping) => unsafe { core::slice::from_raw_parts_mut(mapping.va as *mut u32, self.pixels()) },
+            None => &mut [],
+        }
     }
 }
 
 impl Drop for Canvas {
     fn drop(&mut self) {
-        for &frame in &self.frames {
-            let _ = hxrt::sys::invoke::frame_unmap(frame);
-            let _ = space::destroy(frame);
-        }
-        space::release(self.va, self.bytes);
+        self.mapping = None;
         let _ = self.gpu.detach(self.output);
     }
 }

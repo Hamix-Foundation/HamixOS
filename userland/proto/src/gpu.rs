@@ -12,9 +12,18 @@ crate::structure! {
     }
 }
 
+crate::structure! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Preset {
+        pub width: u32,
+        pub height: u32,
+        pub is_stretched: bool,
+    }
+}
+
 crate::protocol! {
     name "hxgpu";
-    version (1, 1);
+    version (1, 2);
     errors {
         NoMemory = 1,
         NoOutput = 2,
@@ -37,5 +46,7 @@ crate::protocol! {
         25 brightness(output: u8) -> u8;
         26 set_brightness(output: u8, percent: u8) -> ();
         27 rest(output: u8, is_resting: bool) -> ();
+        28 preset(output: u8, index: u8) -> Option<Preset>;
+        29 resize(output: u8, width: u32, height: u32) -> ();
     }
 }

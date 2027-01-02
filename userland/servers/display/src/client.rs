@@ -63,6 +63,10 @@ impl Connection {
         Ok(self.client.activate(surface)?)
     }
 
+    pub fn minimize(&self, surface: u32) -> Result<(), WindowError> {
+        Ok(self.client.minimize(surface)?)
+    }
+
     pub fn pointer(&self) -> Result<Point, WindowError> {
         Ok(self.client.pointer()?)
     }
@@ -142,6 +146,18 @@ impl Connection {
 
     pub fn set_pointing(&self, pointing: Pointing) -> Result<(), WindowError> {
         Ok(self.client.set_pointing(pointing)?)
+    }
+
+    pub fn resolutions(&self) -> Result<Vec<Size>, WindowError> {
+        let mut listed = Vec::new();
+        while let Some(size) = self.client.resolution(listed.len() as u32)? {
+            listed.push(size);
+        }
+        Ok(listed)
+    }
+
+    pub fn set_resolution(&self, size: Size) -> Result<(), WindowError> {
+        Ok(self.client.set_resolution(size.width, size.height)?)
     }
 
     pub fn brightness(&self) -> Option<u8> {

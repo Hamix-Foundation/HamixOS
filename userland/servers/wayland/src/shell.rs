@@ -5,7 +5,7 @@ use hxdisplay::{Connection, Window, WindowError};
 use hxdraw::Rect;
 use hxproto::window::{
     BUTTONS, CLOSE_ASKED, ENTER, Event, FOCUS_IN, FOCUS_OUT, FRAME, KEY, LAYER_PANEL, LEAVE, MOTION, PLAIN_PERCENT,
-    RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED, SCROLL_UNIT, WHEEL,
+    RELATIVE, SCREEN, SCROLL, SCROLL_MOVED, SCROLL_RELEASED, SCROLL_UNIT, WHEEL,
 };
 use hxrt::println;
 use nook_ui::app::{AppWindow, Frame, Published};
@@ -1044,7 +1044,7 @@ impl<'c> Client<'c> {
                     .and_then(|t| t.frame.as_mut())
                     .and_then(|f| f.window.handle(*event))
             }
-            FOCUS_IN | FOCUS_OUT => {
+            FOCUS_IN | FOCUS_OUT | SCREEN => {
                 let response = self
                     .toplevel_of(surface)
                     .and_then(|t| t.frame.as_mut())

@@ -168,6 +168,7 @@ version = "1.0.0"
 name = "hxgpu"
 version = "1.0.0"
 dependencies = [
+ "hxdraw",
  "hxdriver",
  "hxpci-names",
  "hxproto",

@@ -289,8 +289,9 @@ protocol hxcon 1.3
   message 23 boot_handoff() -> ()
   error 1 NoMemory
   error 2 BadSignal
-protocol hxgpu 1.1
+protocol hxgpu 1.2
   struct Mode { width: u32, height: u32, format: u32 }
+  struct Preset { width: u32, height: u32, is_stretched: bool }
   message 16 outputs() -> u8
   message 17 mode(output: u8) -> Mode
   message 18 attach(output: u8) -> u32
@@ -303,6 +304,8 @@ protocol hxgpu 1.1
   message 25 brightness(output: u8) -> u8
   message 26 set_brightness(output: u8, percent: u8) -> ()
   message 27 rest(output: u8, is_resting: bool) -> ()
+  message 28 preset(output: u8, index: u8) -> option<Preset>
+  message 29 resize(output: u8, width: u32, height: u32) -> ()
   error 1 NoMemory
   error 2 NoOutput
   error 3 TooManyClients
@@ -568,7 +571,7 @@ protocol hxswap 1.1
   error 13 NoMemory
   error 15 Io
   error 20 NotPermitted
-protocol hxwin 1.14
+protocol hxwin 1.15
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
@@ -622,6 +625,8 @@ protocol hxwin 1.14
   message 57 set_brightness(percent: u8) -> ()
   message 58 set_rest(idle_seconds: u32) -> ()
   message 59 appoint_shell(process: u64) -> ()
+  message 60 resolution(index: u32) -> option<Size>
+  message 61 set_resolution(width: u32, height: u32) -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions
