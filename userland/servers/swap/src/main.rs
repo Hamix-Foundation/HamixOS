@@ -29,6 +29,7 @@ const INDEX_BITS: u32 = 16;
 const INDEX_MASK: usize = (1 << INDEX_BITS) - 1;
 const GENERATION_MASK: usize = u32::MAX as usize;
 const SESSIONS_MAX: usize = 512;
+const SESSIONS_PER_PROCESS: usize = 4;
 const CLIENT_RIGHTS: Rights = Rights::WRITE.union(Rights::GRANT).union(Rights::GRANT_REPLY);
 const MEMORY_SHARE: u64 = 4;
 const FALLBACK_MEMORY: u64 = 32 << 20;
@@ -36,6 +37,7 @@ const PUTS_BETWEEN_SWEEPS: usize = 64;
 const BLOCKS_PER_MEBIBYTE: u64 = (1 << 20) / BLOCK as u64;
 
 struct Session {
+    process: Option<usize>,
     generation: usize,
     window: Bulk,
     holder: Holder,
@@ -105,6 +107,11 @@ impl Server for Swap {
             return Err(Error::NotPermitted);
         }
         self.sweep();
+        let process = role::process_of(caller.badge);
+        let held = self.sessions.iter().flatten().filter(|s| s.process == process).count();
+        if process.is_some() && held >= SESSIONS_PER_PROCESS {
+            return Err(Error::TooManySessions);
+        }
         let index = self.vacancy()?;
         self.generation = (self.generation + 1) & GENERATION_MASK;
         let generation = self.generation;
@@ -112,6 +119,7 @@ impl Server for Swap {
         let badge = SESSION_BADGE | generation << INDEX_BITS | index;
         let given = self.endpoint.mint(CLIENT_RIGHTS, badge).map_err(|_| Error::NoMemory)?.0;
         self.sessions[index] = Some(Session {
+            process,
             generation,
             window,
             holder: Holder::new(given),
@@ -143,7 +151,7 @@ impl Server for Swap {
     fn discard(&mut self, caller: &Caller, first: u64, count: u32) -> Result<(), Error> {
         let (owner, _, store) = self.session_of(caller.badge)?;
         let end = first.checked_add(count.into()).ok_or(Error::Invalid)?;
-        (first..end).for_each(|segment| store.remove(Name { owner, segment }));
+        store.discard(owner, first..end);
         Ok(())
     }
 

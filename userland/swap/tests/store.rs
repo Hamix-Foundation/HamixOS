@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use hxcipher::seal::{Forged, Key};
 use hxswap_store::compress::{Compressor, decompress};
 use hxswap_store::partition::{self, Area, CreateError};
-use hxswap_store::seal::{Forged, Key};
 use hxswap_store::store::{BLOCK, Disk, DiskError, Name, SEGMENT, Store, StoreError};
 
 type Segment = Box<[u8; SEGMENT]>;
@@ -273,4 +273,28 @@ fn foreign_disks_are_left_alone() {
     assert_eq!(partition::create(&mut disk, 1000), Err(CreateError::NotOurDisk));
     assert_eq!(partition::find(&mut disk), Ok(None));
     assert!(*disk.0.borrow() == before);
+}
+
+#[test]
+fn equal_bytes_are_not_stored_without_limit() {
+    let mut store: Store<Memory> = Store::new(&[1; 32], 1 << 20);
+    let zeros = Box::new([0; SEGMENT]);
+    let stored = (0..5000)
+        .take_while(|&segment| store.put(name(1, segment), &zeros).is_ok())
+        .count();
+    assert_eq!(stored, 1024);
+}
+
+#[test]
+fn a_huge_range_is_discarded_at_once() {
+    let mut store: Store<Memory> = Store::new(&[1; 32], 1 << 20);
+    let zeros = Box::new([0; SEGMENT]);
+    for (owner, segment) in [(1, 3), (1, 1 << 50), (1, u64::MAX), (2, 3)] {
+        store.put(name(owner, segment), &zeros).unwrap();
+    }
+    store.discard(1, 4..u64::MAX);
+    assert_eq!(store.usage().segments, 3);
+    store.discard(1, 9..9);
+    store.forget(1);
+    assert_eq!(store.usage().segments, 1);
 }

@@ -725,6 +725,7 @@ impl<D: Disk> Volume<D> {
         }
         let next = self.store.next(Key::new(id, EXTENT, block))?;
         let hole = match next.filter(|(k, _)| (k.object, k.kind) == (id, EXTENT)) {
+            Some((k, _)) if k.offset <= block => return Err(FsError::Corrupt),
             Some((k, _)) => (k.offset - block).min(limit),
             None => limit,
         };

@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use hxcipher::seal::{KEY_BYTES, Key, TAG_BYTES};
 
@@ -11,6 +12,9 @@ pub const BLOCK: usize = 4096;
 const WORTH_KEEPING: usize = SEGMENT / 4 * 3;
 pub const HEADER_BLOCKS: u64 = 1;
 const BOOKKEEPING_ROOM: usize = 64 * 1024;
+const MEMORY_PER_PLACE: usize = 1024;
+const PLACES_AT_LEAST: usize = 1024;
+const STALE_AGES_ALLOWED: usize = 1024;
 const WORD_BITS: u64 = u64::BITS as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,9 +278,23 @@ impl<D: Disk> Store<D> {
         }
     }
 
+    fn places_limit(&self) -> usize {
+        let on_disk = self.backing.as_ref().map_or(0, |backing| backing.map.blocks as usize);
+        (self.memory_limit / MEMORY_PER_PLACE + on_disk).max(PLACES_AT_LEAST)
+    }
+
+    fn drop_stale_ages(&mut self) {
+        if self.ages.len() > 2 * self.places.len() + STALE_AGES_ALLOWED {
+            let places = &self.places;
+            self.ages
+                .retain(|(age, name)| matches!(places.get(name), Some(Place::Memory(_, kept)) if kept == age));
+        }
+    }
+
     fn keep(&mut self, name: Name, length: usize) -> Option<Place> {
         let mut packed = Vec::new();
         packed.try_reserve_exact(length).ok()?;
+        self.drop_stale_ages();
         self.ages.try_reserve(1).ok()?;
         packed.extend_from_slice(&self.scratch[..length]);
         self.memory += length;
@@ -297,7 +315,7 @@ impl<D: Disk> Store<D> {
 
     pub fn put(&mut self, name: Name, data: &[u8; SEGMENT]) -> Result<(), StoreError> {
         self.remove(name);
-        if !has_room_for_bookkeeping() {
+        if self.places.len() >= self.places_limit() || !has_room_for_bookkeeping() {
             return Err(StoreError::Full);
         }
         let place = match filled(data) {
@@ -380,13 +398,60 @@ impl<D: Disk> Store<D> {
         }
     }
 
+    pub fn discard(&mut self, owner: u64, segments: Range<u64>) {
+        if segments.is_empty() {
+            return;
+        }
+        let name = |segment| Name { owner, segment };
+        let range = name(segments.start)..name(segments.end);
+        while let Some(held) = self.places.range(range.clone()).next().map(|(&held, _)| held) {
+            self.remove(held);
+        }
+    }
+
     pub fn forget(&mut self, owner: u64) {
-        let range = Name { owner, segment: 0 }..=Name {
+        self.discard(owner, 0..u64::MAX);
+        self.remove(Name {
             owner,
             segment: u64::MAX,
-        };
-        while let Some(name) = self.places.range(range.clone()).next().map(|(&name, _)| name) {
-            self.remove(name);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoDisk;
+
+    impl Disk for NoDisk {
+        fn blocks(&self) -> u64 {
+            0
         }
+
+        fn read(&mut self, _: u64, _: &mut [u8]) -> Result<(), DiskError> {
+            Err(DiskError::OutOfRange)
+        }
+
+        fn write(&mut self, _: u64, _: &[u8]) -> Result<(), DiskError> {
+            Err(DiskError::OutOfRange)
+        }
+
+        fn flush(&mut self) -> Result<(), DiskError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn storing_one_segment_again_and_again_does_not_grow_the_queue() {
+        let mut store: Store<NoDisk> = Store::new(&[1; KEY_BYTES], 1 << 20);
+        let mut data = Box::new([0; SEGMENT]);
+        data[0] = 1;
+        for _ in 0..5 * STALE_AGES_ALLOWED {
+            store.put(Name { owner: 1, segment: 1 }, &data).unwrap();
+        }
+        assert!(store.ages.len() <= STALE_AGES_ALLOWED + 3, "{}", store.ages.len());
+        store.take(Name { owner: 1, segment: 1 }, &mut data).unwrap();
+        assert_eq!(data[..2], [1, 0]);
     }
 }

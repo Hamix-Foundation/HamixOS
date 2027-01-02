@@ -1536,7 +1536,11 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 31] = [
+const HOST_LINTED: [&str; 35] = [
+    "hxip",
+    "hxsunxi",
+    "hxswap-store",
+    "microhx-boot",
     "hxcipher",
     "hxvault",
     "xtask",
@@ -1570,7 +1574,11 @@ const HOST_LINTED: [&str; 31] = [
     "hxfuzz",
 ];
 
-const HOST_TESTED: [&str; 29] = [
+const HOST_TESTED: [&str; 33] = [
+    "hxip",
+    "hxsunxi",
+    "hxswap-store",
+    "microhx-boot",
     "hxcipher",
     "hxvault",
     "xtask",
