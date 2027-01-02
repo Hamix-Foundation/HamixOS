@@ -1,9 +1,13 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{CStr, c_char, c_int};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use crate::errno::{self, EINVAL, ENOENT, Errno};
+use hxrt::sync::Mutex;
+
+use crate::errno::{self, EINVAL, ENOENT, ENOMEM, Errno};
 use crate::spin::Spin;
 
 pub const LC_ALL: c_int = 0;
@@ -70,13 +74,10 @@ fn known(name: &[u8]) -> Option<Name> {
     (fits && accepted).then(|| Name::of(name))
 }
 
-#[repr(C)]
 pub struct Locale {
     utf8: bool,
+    names: [Name; CATEGORIES],
 }
-
-static C_LOCALE: Locale = Locale { utf8: false };
-static UTF8_LOCALE: Locale = Locale { utf8: true };
 
 pub type LocaleT = *const Locale;
 
@@ -85,6 +86,7 @@ pub const LC_GLOBAL_LOCALE: LocaleT = usize::MAX as LocaleT;
 static GLOBAL: Spin<[Name; CATEGORIES]> = Spin::new([Name::C; CATEGORIES]);
 static GLOBAL_UTF8: AtomicBool = AtomicBool::new(false);
 static mut REPORTED: [u8; COMPOSITE_BYTES] = [0; COMPOSITE_BYTES];
+static OBJECTS: AtomicPtr<Mutex<Vec<&'static Locale>>> = AtomicPtr::new(ptr::null_mut());
 
 #[thread_local]
 static THREAD: Cell<LocaleT> = Cell::new(LC_GLOBAL_LOCALE);
@@ -109,9 +111,39 @@ pub(crate) fn category_name(category: c_int) -> Option<&'static CStr> {
     ENVIRONMENT_NAMES.get(index).copied()
 }
 
+fn current_names() -> [Name; CATEGORIES] {
+    let own = THREAD.get();
+    match own == LC_GLOBAL_LOCALE {
+        true => GLOBAL.with(|names| *names),
+        false => unsafe { (*own).names },
+    }
+}
+
 pub(crate) fn category_locale(category: c_int) -> Option<Vec<u8>> {
     let index = usize::try_from(category).ok()?.checked_sub(1)?;
-    GLOBAL.with(|names| names.get(index).map(|n| n.text().to_vec()))
+    current_names().get(index).map(|n| n.text().to_vec())
+}
+
+fn object(names: [Name; CATEGORIES]) -> Option<&'static Locale> {
+    let mut objects = crate::state::lazy(&OBJECTS, Vec::new).ok()?.lock();
+    if let Some(found) = objects.iter().find(|locale| locale.names == names) {
+        return Some(found);
+    }
+    objects.try_reserve(1).ok()?;
+    let utf8 = names[(LC_CTYPE - 1) as usize].utf8();
+    let locale: &'static Locale = Box::leak(Box::new(Locale { utf8, names }));
+    objects.push(locale);
+    Some(locale)
+}
+
+fn handle(names: [Name; CATEGORIES]) -> LocaleT {
+    match object(names) {
+        Some(locale) => locale,
+        None => {
+            errno::set(Errno(ENOMEM));
+            ptr::null()
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -284,35 +316,46 @@ pub unsafe extern "C" fn newlocale(mask: c_int, name: *const c_char, base: Local
         return core::ptr::null();
     }
     let text = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let ctype_index = (LC_CTYPE - 1) as usize;
-    let chosen = match text {
-        b"" => Some(environment(ctype_index)),
-        _ => known(text),
+    let mut names = match base.is_null() {
+        true => [Name::C; CATEGORIES],
+        false if base == LC_GLOBAL_LOCALE => GLOBAL.with(|g| *g),
+        false => unsafe { (*base).names },
     };
-    let Some(chosen) = chosen else {
-        errno::set(Errno(ENOENT));
-        return core::ptr::null();
-    };
-    let inherited = match base.is_null() || base == LC_GLOBAL_LOCALE {
-        true => false,
-        false => unsafe { (*base).utf8 },
-    };
-    let utf8 = match mask & (1 << ctype_index) != 0 {
-        true => chosen.utf8(),
-        false => inherited,
-    };
-    match utf8 {
-        true => &UTF8_LOCALE,
-        false => &C_LOCALE,
+    for (index, slot) in names.iter_mut().enumerate() {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let Some(chosen) = requested(index, text) else {
+            errno::set(Errno(ENOENT));
+            return ptr::null();
+        };
+        *slot = chosen;
     }
+    handle(names)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn duplocale(locale: LocaleT) -> LocaleT {
     match locale == LC_GLOBAL_LOCALE {
-        true if GLOBAL_UTF8.load(Ordering::Relaxed) => &UTF8_LOCALE,
-        true => &C_LOCALE,
+        true => handle(GLOBAL.with(|g| *g)),
         false => locale,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn getlocalename_l(category: c_int, locale: LocaleT) -> *const c_char {
+    let index = usize::try_from(category).ok().and_then(|c| c.checked_sub(1));
+    let Some(index) = index.filter(|&i| i < CATEGORIES) else {
+        errno::set(Errno(EINVAL));
+        return ptr::null();
+    };
+    let object = match locale == LC_GLOBAL_LOCALE {
+        true => handle(GLOBAL.with(|g| *g)),
+        false => locale,
+    };
+    match unsafe { object.as_ref() } {
+        Some(object) => object.names[index].bytes.as_ptr().cast(),
+        None => ptr::null(),
     }
 }
 
@@ -410,5 +453,5 @@ pub extern "C" fn nl_langinfo_l(item: c_int, locale: LocaleT) -> *const c_char {
 }
 
 pub(crate) fn is_quiet() -> bool {
-    GLOBAL.is_free()
+    GLOBAL.is_free() && crate::state::created(&OBJECTS).is_none_or(Mutex::is_free)
 }

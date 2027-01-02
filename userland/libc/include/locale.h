@@ -58,6 +58,7 @@ locale_t newlocale(int mask, const char *name, locale_t base);
 locale_t duplocale(locale_t locale);
 void freelocale(locale_t locale);
 locale_t uselocale(locale_t locale);
+const char *getlocalename_l(int category, locale_t locale);
 
 __END_DECLS
 

@@ -192,8 +192,11 @@ time.h ctime_r
 unistd.h cuserid
 unistd.h daemon
 libintl.h dcgettext
+libintl.h dcgettext_l
 libintl.h dcngettext
+libintl.h dcngettext_l
 libintl.h dgettext
+libintl.h dgettext_l
 time.h difftime
 ctype.h digittoint
 dirent.h dirfd
@@ -211,6 +214,7 @@ resolv.h dn_comp
 resolv.h dn_expand
 resolv.h dn_skipname
 libintl.h dngettext
+libintl.h dngettext_l
 stdio.h dprintf
 stdlib.h drand48
 stdlib.h drand48_r
@@ -467,6 +471,7 @@ ifaddrs.h getifaddrs
 sys/time.h getitimer
 stdio.h getline
 stdlib.h getloadavg
+locale.h getlocalename_l
 unistd.h getlogin
 unistd.h getlogin_r
 sys/mount.h getmntinfo
@@ -514,6 +519,7 @@ sys/socket.h getsockname
 sys/socket.h getsockopt
 stdlib.h getsubopt
 libintl.h gettext
+libintl.h gettext_l
 sys/time.h gettimeofday
 unistd.h getuid
 unistd.h getusershell
@@ -820,6 +826,7 @@ math.h nextupf
 math.h nextupl
 ftw.h nftw
 libintl.h ngettext
+libintl.h ngettext_l
 unistd.h nice
 langinfo.h nl_langinfo
 langinfo.h nl_langinfo_l

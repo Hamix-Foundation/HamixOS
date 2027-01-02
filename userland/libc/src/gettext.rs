@@ -9,7 +9,7 @@ use core::sync::atomic::AtomicPtr;
 use hxrt::sync::Mutex;
 
 use crate::errno::{self, EINVAL, Errno};
-use crate::locale::LC_MESSAGES;
+use crate::locale::{LC_MESSAGES, LocaleT, uselocale};
 
 const DEFAULT_DOMAIN: &CStr = c"messages";
 const DEFAULT_DIRECTORY: &CStr = c"/usr/local/share/locale";
@@ -470,6 +470,66 @@ pub unsafe extern "C" fn dcngettext(
     category: c_int,
 ) -> *mut c_char {
     translated(domain, one, many, Some(n), category)
+}
+
+fn within<T>(locale: LocaleT, call: impl FnOnce() -> T) -> T {
+    let previous = uselocale(locale);
+    let result = call();
+    uselocale(previous);
+    result
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gettext_l(text: *const c_char, locale: LocaleT) -> *mut c_char {
+    within(locale, || translated(ptr::null(), text, text, None, LC_MESSAGES))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dgettext_l(domain: *const c_char, text: *const c_char, locale: LocaleT) -> *mut c_char {
+    within(locale, || translated(domain, text, text, None, LC_MESSAGES))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcgettext_l(
+    domain: *const c_char,
+    text: *const c_char,
+    category: c_int,
+    locale: LocaleT,
+) -> *mut c_char {
+    within(locale, || translated(domain, text, text, None, category))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ngettext_l(
+    one: *const c_char,
+    many: *const c_char,
+    n: c_ulong,
+    locale: LocaleT,
+) -> *mut c_char {
+    within(locale, || translated(ptr::null(), one, many, Some(n), LC_MESSAGES))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dngettext_l(
+    domain: *const c_char,
+    one: *const c_char,
+    many: *const c_char,
+    n: c_ulong,
+    locale: LocaleT,
+) -> *mut c_char {
+    within(locale, || translated(domain, one, many, Some(n), LC_MESSAGES))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcngettext_l(
+    domain: *const c_char,
+    one: *const c_char,
+    many: *const c_char,
+    n: c_ulong,
+    category: c_int,
+    locale: LocaleT,
+) -> *mut c_char {
+    within(locale, || translated(domain, one, many, Some(n), category))
 }
 
 fn kept(text: *const c_char) -> &'static CStr {

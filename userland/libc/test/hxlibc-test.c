@@ -9581,6 +9581,20 @@ static void translated_messages(void)
 	      strcmp(dngettext("absent", "one", "many", 2), "many") == 0, "plural forms");
 	setlocale(LC_ALL, "C");
 	check(strcmp(gettext("hello"), "hello") == 0, "the C locale is not translated");
+	locale_t uk = newlocale(LC_ALL_MASK, "uk_UA.UTF-8", (locale_t)0);
+	check(uk != (locale_t)0 && strcmp(gettext_l("hello", uk), "привіт") == 0 &&
+	      strcmp(dgettext_l("other", "hello", uk), "привіт") == 0 &&
+	      strcmp(ngettext_l("%d file", "%d files", 3, uk), "%d файли") == 0 &&
+	      strcmp(gettext("hello"), "hello") == 0, "gettext with a locale");
+	uselocale(uk);
+	check(strcmp(gettext("hello"), "привіт") == 0, "gettext follows the locale of the thread");
+	uselocale(LC_GLOBAL_LOCALE);
+	locale_t mixed = newlocale(LC_MESSAGES_MASK, "C", uk);
+	check(mixed != (locale_t)0 && strcmp(getlocalename_l(LC_MESSAGES, mixed), "C") == 0 &&
+	      strcmp(getlocalename_l(LC_CTYPE, mixed), "uk_UA.UTF-8") == 0 &&
+	      strcmp(getlocalename_l(LC_CTYPE, LC_GLOBAL_LOCALE), "C") == 0, "locale names");
+	freelocale(mixed);
+	freelocale(uk);
 	textdomain("");
 
 	make_catalog("/tmp/nls/tool.cat");
