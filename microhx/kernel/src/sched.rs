@@ -306,7 +306,22 @@ fn nudge(s: &Scheduler, running: &Tcb) {
     if s.movable[domain] == 0 || s.waiting[domain] < 2 {
         return;
     }
-    let mut wanted = 0usize;
+    let me = smp::cpu_id();
+    let reachable = crate::cluster::cpus_of(crate::cluster::of_cpu(me));
+    let idle = (0..MAX_CPUS)
+        .filter(|&c| c != me && reachable & 1 << c != 0 && idle_cpu(c, domain) && !SCHED.get()[c].pulling)
+        .fold(0usize, |found, c| found | 1 << c);
+    if idle == 0 {
+        return;
+    }
+    if let Some(c) = first_wanted(s, running, idle) {
+        SCHED.get()[c].pulling = true;
+        smp::kick(c);
+    }
+}
+
+fn first_wanted(s: &Scheduler, running: &Tcb, idle: usize) -> Option<usize> {
+    let domain = running.domain;
     for (w, word) in s.bitmap[domain].iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -316,19 +331,15 @@ fn nudge(s: &Scheduler, running: &Tcb) {
             while let Some(t) = unsafe { p.as_ref() } {
                 p = t.sched_next;
                 if t.movable && !core::ptr::eq(t, running) {
-                    wanted |= unsafe { (*t.sc).cpus };
+                    let wanted = unsafe { (*t.sc).cpus } & idle;
+                    if wanted != 0 {
+                        return Some(wanted.trailing_zeros() as usize);
+                    }
                 }
             }
         }
     }
-    let me = smp::cpu_id();
-    let wanted = wanted & crate::cluster::cpus_of(crate::cluster::of_cpu(me));
-    let found =
-        (0..MAX_CPUS).find(|&c| c != me && wanted & 1 << c != 0 && idle_cpu(c, domain) && !SCHED.get()[c].pulling);
-    if let Some(c) = found {
-        SCHED.get()[c].pulling = true;
-        smp::kick(c);
-    }
+    None
 }
 
 pub fn make_runnable(t: &mut Tcb) {

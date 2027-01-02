@@ -1,7 +1,7 @@
 use core::ptr::null_mut;
 
 use microhx_abi::Error;
-use microhx_abi::object::TIMER_BITS;
+use microhx_abi::object::{MIN_TIMER_PERIOD_US, TIMER_BITS};
 
 use super::notification::{self, Notification};
 use super::obj;
@@ -24,7 +24,10 @@ pub struct Timer {
 
 const _: () = assert!(core::mem::size_of::<Timer>() <= 1 << TIMER_BITS);
 
+const PASS_TIMERS: usize = 64;
+
 static HEAPS: Global<[*mut Timer; MAX_CPUS]> = Global::new([null_mut(); MAX_CPUS]);
+static QUIET_UNTIL: Global<[u64; MAX_CPUS]> = Global::new([0; MAX_CPUS]);
 
 impl Timer {
     pub fn init(&mut self) {
@@ -174,7 +177,8 @@ pub fn finalise(t: &mut Timer) {
 }
 
 pub fn next() -> Option<u64> {
-    unsafe { HEAPS.get()[smp::cpu_id()].as_ref() }.map(|t| t.deadline)
+    let cpu = smp::cpu_id();
+    unsafe { HEAPS.get()[cpu].as_ref() }.map(|t| t.deadline.max(QUIET_UNTIL.get()[cpu]))
 }
 
 fn missed_periods(deadline: u64, period: u64, now: u64) -> u64 {
@@ -182,9 +186,14 @@ fn missed_periods(deadline: u64, period: u64, now: u64) -> u64 {
 }
 
 pub fn expire(now: u64) {
-    while let Some(t) = unsafe { HEAPS.get()[smp::cpu_id()].as_mut() }
-        && t.deadline <= now
-    {
+    let cpu = smp::cpu_id();
+    if next().is_none_or(|due| now < due) {
+        return;
+    }
+    for _ in 0..PASS_TIMERS {
+        let Some(t) = unsafe { HEAPS.get()[cpu].as_mut() }.filter(|t| t.deadline <= now) else {
+            break;
+        };
         remove(t);
         if t.period == 0 {
             t.expirations = t.expirations.saturating_add(1);
@@ -198,4 +207,7 @@ pub fn expire(now: u64) {
             notification::signal(n, t.ntfn.cap.badge());
         }
     }
+    let finished = crate::time::now();
+    let as_long_again = finished + finished.saturating_sub(now);
+    QUIET_UNTIL.get()[cpu] = as_long_again.max(now + crate::time::from_us(MIN_TIMER_PERIOD_US as u64));
 }

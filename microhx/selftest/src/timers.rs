@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use microhx_sys::abi::bootinfo::SLOT_CNODE;
+use microhx_sys::abi::object::MIN_TIMER_PERIOD_US;
 use microhx_sys::abi::{Error, ObjectType, Rights};
 use microhx_sys::invoke::*;
 use microhx_sys::{counter, println};
@@ -19,6 +20,11 @@ const HEAP_SPAN_MS: u64 = 20;
 const HEAP_SLACK_MS: u64 = 3;
 const HEAP_LEAD_MS: u64 = 20;
 const MISSED_MS: u64 = 5;
+const FLOOD_TIMERS: usize = 1024;
+const FLOOD_LEAD_MS: u64 = 50;
+const FLOOD_MS: u64 = 100;
+const STEADY_STEP_US: u64 = 5;
+const LEAST_SHARE_PERCENT: u64 = 10;
 
 static TICKS_PER_MS: AtomicU64 = AtomicU64::new(0);
 static REMOTE_TIMER: AtomicUsize = AtomicUsize::new(0);
@@ -215,6 +221,41 @@ fn missed_periods(f: &Fixture) {
     microhx_sys::poll(f.ntfn);
 }
 
+fn flood(env: &mut Env, f: &Fixture) {
+    let mark = env.next;
+    let timers: [usize; FLOOD_TIMERS] = core::array::from_fn(|_| env.retype(ObjectType::Timer, 0).unwrap());
+    let period = ms(MIN_TIMER_PERIOD_US as u64).div_ceil(1000);
+    let base = counter() + ms(FLOOD_LEAD_MS);
+    for &t in &timers {
+        timer_set_notification(t, f.badged).unwrap();
+        timer_arm(t, base, period).unwrap();
+    }
+    let end = base + ms(FLOOD_MS);
+    let step = ms(STEADY_STEP_US).div_ceil(1000);
+    let (mut last, mut ours) = (base, 0);
+    spin(base.saturating_sub(counter()));
+    while last < end {
+        let now = counter();
+        if now - last < step {
+            ours += now - last;
+        }
+        last = now;
+    }
+    let share = ours * 100 / (last - base);
+    let silent = timers
+        .iter()
+        .filter(|&&t| timer_read(t).unwrap().expirations == 0)
+        .count();
+    for &t in &timers {
+        timer_cancel(t).unwrap();
+    }
+    println!("  {FLOOD_TIMERS} periodic timers left {share}% of the processor");
+    check!(share >= LEAST_SHARE_PERCENT, "timers took the processor: {share}% left");
+    check!(silent == 0, "{silent} timers never fired");
+    env.release(mark);
+    microhx_sys::poll(f.ntfn);
+}
+
 extern "C" fn remote_timer(_: usize) -> ! {
     let deadline = counter() + ms(2);
     let result = match timer_arm(REMOTE_TIMER.load(Ordering::Relaxed), deadline, 0) {
@@ -256,6 +297,7 @@ pub fn test_timers(env: &mut Env) {
     queue_integrity(env, &f);
     heap_order(env, &f);
     missed_periods(&f);
+    flood(env, &f);
     revoked(&f);
     if env.cpus() > 1 {
         on_another_cpu(env);
