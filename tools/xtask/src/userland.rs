@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 42] = [
+pub const PROGRAMS: [Program; 43] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -75,6 +75,11 @@ pub const PROGRAMS: [Program; 42] = [
         package: "hxproto",
         bin: "hxproto-test",
         path: "bin/hxproto-test",
+    },
+    Program {
+        package: "hxproto",
+        bin: "hxproto-storm",
+        path: "bin/hxproto-storm",
     },
     Program {
         package: "hxroot",

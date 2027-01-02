@@ -88,6 +88,7 @@ const COMPONENTS: [Described; 7] = [
         paths: &[
             "bin/*-test",
             "bin/*-probe",
+            "bin/hxproto-storm",
             "bin/microhx-selftest",
             "etc/selftest/*",
             "usr/lib/hxlibc-test/*",

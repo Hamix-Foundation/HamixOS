@@ -15,6 +15,12 @@ path = "selftest/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "hxproto-storm"
+path = "storm/main.rs"
+test = false
+bench = false
+
 [dependencies]
 microhx-abi = { path = "../../microhx/abi" }
 

@@ -2561,7 +2561,18 @@ fn unlock_root(machine: &mut Machine) -> Result<(), String> {
     machine.run(
         "su user -c /bin/hxdisplay-test",
         "hxdisplay-test: Display(NotPermitted)",
-    )
+    )?;
+    storm_of_messages(machine)
+}
+
+fn storm_of_messages(machine: &mut Machine) -> Result<(), String> {
+    for service in ["vfs", "proc", "net", "swap", "time"] {
+        machine.run(
+            &format!("su user -c '/bin/hxproto-storm {service}'"),
+            "calmed after 20000",
+        )?;
+    }
+    machine.run("su user -c 'echo still $((40 + 2))'", "still 42")
 }
 
 fn session(opts: &Options, scratch: PathBuf) -> Result<(), String> {
