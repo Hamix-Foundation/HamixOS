@@ -1,0 +1,23 @@
+[package]
+name = "nook-install"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "nook-install"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "hamixos")'.dependencies]
+hxdisplay = { path = "../../../servers/display" }
+hxinstall-plan = { path = "../../../install" }
+hxparts = { path = "../../../parts" }
+hxproto = { path = "../../../proto" }
+hxrt = { path = "../../../rt" }
+nook-ui-framework = { path = "../../ui" }
+
+[lints]
+workspace = true

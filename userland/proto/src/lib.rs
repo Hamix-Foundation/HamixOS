@@ -33,6 +33,7 @@ pub mod ring;
 pub mod role;
 pub mod root;
 pub mod selftest;
+pub mod setup;
 pub mod slot;
 pub mod swap;
 pub mod time;

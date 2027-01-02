@@ -1,0 +1,25 @@
+[package]
+name = "hxinstall"
+license = "GPL-3.0-or-later"
+version = "1.0.0"
+edition = "2024"
+publish = false
+workspace = "../std"
+
+[[bin]]
+name = "hxinstall"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+hxauth = { path = "../auth" }
+hxfs-volume = { path = "../fs" }
+hxinstall-plan = { path = "../install" }
+hxlibc-link = { path = "../std/link" }
+hxpantry = { path = "../pantry-format" }
+hxparts = { path = "../parts" }
+hxposix = { path = "../posix" }
+hxslots = { path = "../slots" }
+hxswap-store = { path = "../swap" }
+hxvault = { path = "../vault" }

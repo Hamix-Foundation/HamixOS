@@ -10,7 +10,9 @@ use microhx_boot::panic_screen::Colour;
 use crate::board::Board;
 use crate::builder::{self, Account, Plan, Product};
 use crate::screen::{self, Image};
-use crate::{Arch, Boot, NetCard, Options, UsbBus, build, qemu_command, radio, release};
+use crate::{
+    Arch, Boot, Firmware, IsoStart, Medium, NetCard, Options, UsbBus, build, qemu_command, radio, release, userland,
+};
 
 pub const MENU_TIMEOUT: u32 = 30;
 const MENU_COUNTDOWN: &str = "Booting the selected entry in";
@@ -375,7 +377,7 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
         .arg("-qmp")
         .arg(monitor)
         .stdin(match opts.boot {
-            Boot::Installed => Stdio::piped(),
+            Boot::Installed(_) => Stdio::piped(),
             _ => Stdio::null(),
         })
         .stdout(Stdio::piped())
@@ -573,7 +575,7 @@ fn windows(machine: &mut Machine, dump: &Path) -> Result<(), String> {
 
 const NOOK_PANEL: Colour = Colour(0x3d, 0x34, 0x2d);
 const NOOK_READY: &str = "nook-welcome: ready, try at ";
-const ABOVE_FOOTER: usize = 60;
+const BELOW_CARDS: usize = 84;
 const WALLPAPER_SKY: (usize, usize) = (4, 4);
 const SKY_BRIGHTEST: u8 = 0x60;
 
@@ -644,7 +646,7 @@ fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, record
     started(machine, "nook: startup sound playing")?;
     let (x, y) = reported(machine, NOOK_READY)?;
     let image = dump_screen(machine, dump, None)?;
-    let panel = image.at(x, y - ABOVE_FOOTER);
+    let panel = image.at(x, y + BELOW_CARDS);
     if panel != NOOK_PANEL {
         return Err(format!("the welcome window shows {panel:?} instead of the theme panel"));
     }
@@ -1161,8 +1163,61 @@ fn edit_taskbar(machine: &mut Machine, screen: (usize, usize)) -> Result<(), Str
         machine.expect(answer, STEP_BUDGET)?;
         machine.expect("nook: taskbar item Clock at ", STEP_BUDGET)?;
     }
+    taskbar_at_the_sides(machine, screen)?;
+    hiding_taskbar(machine, screen)?;
     machine.press("ctrl-q")?;
     machine.expect("nook: 0 windows on the taskbar", STEP_BUDGET)
+}
+
+fn choose_for_taskbar(machine: &mut Machine, choice: &str, screen: (usize, usize)) -> Result<(), String> {
+    let spot = reported(machine, &format!("nook-settings: taskbar {choice} at "))?;
+    click(machine, spot, screen.0, screen.1)?;
+    machine.expect("nook: taskbar moved", STEP_BUDGET)?;
+    machine.expect("nook: taskbar item Clock at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    Ok(())
+}
+
+fn taskbar_at_the_sides(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    for side in ["left", "right"] {
+        choose_for_taskbar(machine, side, screen)?;
+        machine.snapshot(&format!("taskbar-{side}"))?;
+        let start = reported(machine, "nook: taskbar item Applications at ")?;
+        click(machine, start, screen.0, screen.1)?;
+        machine.expect(NOOK_MENU, STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot(&format!("taskbar-{side}-menu"))?;
+        machine.press("esc")?;
+        let network = reported(machine, "nook: tray Network at ")?;
+        click(machine, network, screen.0, screen.1)?;
+        machine.expect("nook: network popover open", STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot(&format!("taskbar-{side}-network"))?;
+        click(machine, network, screen.0, screen.1)?;
+        let clock = reported(machine, "nook: taskbar item Clock at ")?;
+        click_with(machine, clock, screen, "right")?;
+        machine.expect("nook: taskbar menu open", STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot(&format!("taskbar-{side}-context"))?;
+        machine.press("esc")?;
+    }
+    Ok(())
+}
+
+fn hiding_taskbar(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    choose_for_taskbar(machine, "bottom", screen)?;
+    choose_for_taskbar(machine, "hiding", screen)?;
+    machine.expect("nook: taskbar hidden", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("taskbar-hidden")?;
+    move_pointer(machine, (screen.0 / 2, screen.1 - 1), screen)?;
+    machine.expect("nook: taskbar shown", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("taskbar-revealed")?;
+    move_pointer(machine, (screen.0 / 2, screen.1 / 2), screen)?;
+    machine.expect("nook: taskbar hidden", STEP_BUDGET)?;
+    choose_for_taskbar(machine, "hiding", screen)
 }
 
 fn taskbar(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
@@ -1433,6 +1488,22 @@ impl ScreenTrial {
     }
 }
 
+fn watch_screen_from_wayland(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, screen.0, screen.1)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    type_text(machine, "terminal\n")?;
+    machine.expect("nook-terminal: the program answered", STEP_BUDGET)?;
+    type_text(machine, "hxwayland-test screen & exit\n")?;
+    machine.expect("hxwayland: client 1 shows \"hello\"", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    let settings = reported(machine, "nook: taskbar button 1 at ")?;
+    click(machine, settings, screen.0, screen.1)?;
+    machine.expect("nook: activated ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("settings-beside-wayland")
+}
+
 fn resolutions(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
     if screen != (1280, 800) {
         return Err(format!("expected a 1280x800 screen, not {}x{}", screen.0, screen.1));
@@ -1450,7 +1521,12 @@ fn resolutions(machine: &mut Machine, screen: (usize, usize)) -> Result<(), Stri
         shown: screen,
         is_stretched,
     };
+    watch_screen_from_wayland(machine, screen)?;
     trial.choose(machine, row, other)?;
+    let seen = format!("hxwayland: client 1 sees {}x{}", other.0, other.1);
+    if !machine.log.contains(&seen) {
+        return Err(format!("no \"{seen}\""));
+    }
     machine.expect("nook-settings: back to 1280x800", STEP_BUDGET)?;
     machine.expect("nook: desktop is 1280x800", STEP_BUDGET)?;
     trial.shown = screen;
@@ -1810,8 +1886,37 @@ fn files(machine: &mut Machine, width: usize, height: usize) -> Result<(), Strin
     machine.expect("/work (0 items)", STEP_BUDGET)?;
     machine.press("ctrl-u")?;
     machine.expect("nook-files: showing ", STEP_BUDGET)?;
-    machine.press("ctrl-q")?;
+    machine.expect("nook-files: background at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    carry_between_windows(machine, (width, height))?;
+    let empty = reported(machine, "nook-files: background at ")?;
+    click(machine, empty, width, height)?;
+    machine.press("esc")?;
+    machine.press("ctrl-u")?;
+    machine.expect("nook-files: showing /home (", STEP_BUDGET)?;
+    machine.press("alt-f4")?;
     machine.expect("nook-files: closed", STEP_BUDGET)
+}
+
+fn carry_between_windows(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let item = reported(machine, "nook-files: item work at ")?;
+    let background = reported(machine, "nook-files: background at ")?;
+    let column = screen.0 / ICON_PITCH.0 - 1;
+    let cell = (
+        column * ICON_PITCH.0 + ICON_PITCH.0 / 2,
+        4 * ICON_PITCH.1 + ICON_PITCH.1 / 2,
+    );
+    carry_icon(machine, item, cell, screen, "file-over-desktop")?;
+    machine.expect("nook-files: carrying work", STEP_BUDGET)?;
+    machine.expect("/Desktop as work", STEP_BUDGET)?;
+    machine.expect("nook-files: showing ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("file-on-desktop")?;
+    carry_icon(machine, cell, background, screen, "icon-over-files")?;
+    machine.expect("/Desktop/work came into ", STEP_BUDGET)?;
+    machine.expect("nook-files: item work at ", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("icon-in-files")
 }
 
 fn pictures(machine: &mut Machine, width: usize, height: usize) -> Result<(), String> {
@@ -2459,7 +2564,7 @@ pub fn installed(opts: &Options, scratch: PathBuf) -> Result<(), String> {
     builder::installed(&plan, opts, &image)?;
     leave_room_after(&image, ROOM_FOR_SWAP_MIB)?;
     let opts = Options {
-        boot: Boot::Installed,
+        boot: Boot::Installed(Firmware::Uefi),
         ..opts.clone()
     };
     let configured = match opts.first_start {
@@ -2484,6 +2589,219 @@ pub fn installed(opts: &Options, scratch: PathBuf) -> Result<(), String> {
         .and_then(|()| with_screen(console_login_to_desktop));
     let _ = std::fs::remove_file(&image);
     result
+}
+
+const TARGET_MIB: u64 = 3072;
+const INSTALL_BUDGET: Duration = Duration::from_secs(600);
+
+fn empty_disk(path: &Path) -> Result<(), String> {
+    std::fs::File::create(path)
+        .and_then(|file| file.set_len(TARGET_MIB << 20))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn target_number(machine: &Machine) -> Result<String, String> {
+    let size = format!(") {TARGET_MIB} MiB, empty");
+    let line = machine.log.lines().rev().find(|line| line.contains(&size));
+    line.and_then(|line| line.trim().split(')').next())
+        .map(str::to_string)
+        .ok_or_else(|| "the installer does not offer the empty disk".into())
+}
+
+fn live_medium(opts: &Options, scratch: &Path) -> Result<Machine, String> {
+    let mut machine = start(opts, scratch)?;
+    machine.expect(USER_PROMPT, BOOT_BUDGET)?;
+    if !opts.serial_only {
+        started(&mut machine, "hxgpu: adapter Red Hat Virtio 1.0 GPU")?;
+    }
+    let deadline = Instant::now() + SETTLE;
+    while Instant::now() < deadline {
+        machine.pump()?;
+    }
+    Ok(machine)
+}
+
+fn install_in_console(opts: &Options, scratch: &Path, is_encrypted: bool) -> Result<(), String> {
+    let mut machine = live_medium(opts, scratch)?;
+    machine.type_line("hxinstall")?;
+    machine.expect("Disk number: ", STEP_BUDGET)?;
+    let number = target_number(&machine)?;
+    machine.type_line("99")?;
+    machine.expect("Choose a disk from the list", STEP_BUDGET)?;
+    machine.answer("Disk number: ", &number)?;
+    machine.answer("Swap size in MiB", "128")?;
+    machine.answer("Computer name [hamixos]: ", INSTALLED_HOST)?;
+    machine.answer("User name: ", "Root")?;
+    machine.expect("a user name has up to 31", STEP_BUDGET)?;
+    machine.answer("User name: ", INSTALLED_USER)?;
+    machine.answer_new_password(INSTALLED_PASSWORD)?;
+    machine.answer("Encrypt the disk?", if is_encrypted { "y" } else { "" })?;
+    if is_encrypted {
+        machine.answer_new_password(DISK_PASSWORD)?;
+    }
+    machine.answer("Type erase to continue: ", "erase")?;
+    machine.expect("hxsetup: disk", STEP_BUDGET)?;
+    let started = Instant::now();
+    machine.expect("HamixOS is installed", INSTALL_BUDGET)?;
+    println!("xtask: installed in {:?}", started.elapsed());
+    machine.expect("Restart the computer", STEP_BUDGET)
+}
+
+fn press_in_wizard(machine: &mut Machine, name: &str, screen: (usize, usize)) -> Result<(), String> {
+    let at = reported(machine, &format!("nook-install: {name} at "))?;
+    click(machine, at, screen.0, screen.1)
+}
+
+fn turn_wizard(machine: &mut Machine, name: &str, screen: (usize, usize)) -> Result<(), String> {
+    press_in_wizard(machine, name, screen)?;
+    machine.expect("nook-install: page is shown", STEP_BUDGET)
+}
+
+fn install_in_window(opts: &Options, scratch: &Path, is_encrypted: bool) -> Result<(), String> {
+    let mut machine = live_medium(opts, scratch)?;
+    machine.type_line("doas /bin/sh -c '/bin/login -f live /bin/nook & /bin/login -f live /bin/nook-welcome'")?;
+    machine.expect("doas (live) password:", STEP_BUDGET)?;
+    machine.type_line("")?;
+    machine.expect(NOOK_READY, STEP_BUDGET)?;
+    started(&mut machine, "hxdisplay: took the screen")?;
+    started(&mut machine, "nook: desktop ready")?;
+    let image = dump_screen(&mut machine, &scratch.join("installer.ppm"), None)?;
+    let screen = (image.width(), image.height());
+    machine.snapshot("welcome")?;
+    let install = reported(&machine, "nook-welcome: install at ")?;
+    click(&mut machine, install, screen.0, screen.1)?;
+    machine.expect("nook-install: disk 0 at ", STEP_BUDGET)?;
+    machine.expect("nook-install: page is shown", STEP_BUDGET)?;
+    machine.snapshot("install-disk")?;
+    turn_wizard(&mut machine, "manual", screen)?;
+    turn_wizard(&mut machine, "next", screen)?;
+    machine.snapshot("install-parts")?;
+    turn_wizard(&mut machine, "part 1", screen)?;
+    machine.snapshot("install-part-chosen")?;
+    turn_wizard(&mut machine, "fill", screen)?;
+    machine.snapshot("install-parts-filled")?;
+    turn_wizard(&mut machine, "next", screen)?;
+    press_in_wizard(&mut machine, "host", screen)?;
+    machine.press("ctrl-a")?;
+    type_text(&mut machine, INSTALLED_HOST)?;
+    for (entry, text) in [
+        ("name", INSTALLED_USER),
+        ("password", INSTALLED_PASSWORD),
+        ("repeat", "different"),
+    ] {
+        press_in_wizard(&mut machine, entry, screen)?;
+        type_text(&mut machine, text)?;
+    }
+    press_in_wizard(&mut machine, "next", screen)?;
+    std::thread::sleep(SETTLE);
+    machine.snapshot("install-account-refused")?;
+    press_in_wizard(&mut machine, "repeat", screen)?;
+    machine.press("ctrl-a")?;
+    type_text(&mut machine, INSTALLED_PASSWORD)?;
+    if is_encrypted {
+        turn_wizard(&mut machine, "encrypt", screen)?;
+        for entry in ["disk password", "disk repeat"] {
+            press_in_wizard(&mut machine, entry, screen)?;
+            type_text(&mut machine, DISK_PASSWORD)?;
+        }
+    }
+    machine.snapshot("install-account")?;
+    turn_wizard(&mut machine, "next", screen)?;
+    turn_wizard(&mut machine, "agree", screen)?;
+    machine.snapshot("install-summary")?;
+    let started = Instant::now();
+    press_in_wizard(&mut machine, "next", screen)?;
+    machine.expect("nook-install: installing", STEP_BUDGET)?;
+    machine.expect("Copying the system", STEP_BUDGET)?;
+    machine.snapshot("install-working")?;
+    machine.expect("nook-install: installed", INSTALL_BUDGET)?;
+    println!("xtask: installed in {:?}", started.elapsed());
+    machine.expect("nook-install: page is shown", STEP_BUDGET)?;
+    machine.snapshot("install-done")?;
+    press_in_wizard(&mut machine, "next", screen)?;
+    match machine.stopped(STEP_BUDGET) {
+        true => Ok(()),
+        false => Err("the computer does not restart after the installation".into()),
+    }
+}
+
+fn check_installed(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    let steps = [
+        ("id", "uid=1000(oleh) gid=1000(oleh) groups=1000(oleh),0(wheel)"),
+        ("hostname", "\ntest-board"),
+        ("ls -ld /home/oleh", "drwx------"),
+        ("ls /etc/setup-pending", "No such file"),
+        ("ls /bin/hxinstall", "No such file"),
+        ("ls /bin/nook-install", "No such file"),
+        ("ls /usr/share/install", "No such file"),
+        ("ls -l /bin/hxauth", "-rwsr-xr-x"),
+        ("swapinfo -h", if opts.serial_only { "128M" } else { "disk" }),
+        (
+            "echo kept over a restart > note; sync; cat note",
+            "\nkept over a restart",
+        ),
+    ];
+    for (line, answer) in steps {
+        machine.run_at(USER_PROMPT, line, answer)?;
+    }
+    if !machine.log.contains("MiB on disk") {
+        return Err("the swap partition made by the installer is not used".into());
+    }
+    as_administrator(&mut machine, "touch /bin/x", "Read-only file system")?;
+    as_administrator(&mut machine, "pantry system", release::version())?;
+    shut_down(&mut machine)
+}
+
+pub fn installer(opts: &Options, scratch: &Path) -> Result<(), String> {
+    crate::volume::for_test(&test_volume(opts.arch))?;
+    let target = installed_volume(opts.arch);
+    match opts.serial_only {
+        true => empty_disk(&target)?,
+        false => crate::volume::with_neighbour(&target, TARGET_MIB << 20)?,
+    }
+    let live = Options {
+        boot: Boot::Iso(IsoStart {
+            firmware: Firmware::Uefi,
+            medium: Medium::Disc,
+        }),
+        cmdline: userland::SYSTEM_CMDLINE.to_string(),
+        extra: vec![
+            "-drive".into(),
+            format!("if=none,id=target,format=raw,file={}", target.display()),
+            "-device".into(),
+            "virtio-blk-pci,drive=target".into(),
+        ],
+        ..opts.clone()
+    };
+    let on = |firmware| Options {
+        boot: Boot::Installed(firmware),
+        ..opts.clone()
+    };
+    let live = Options {
+        encrypted: false,
+        ..live
+    };
+    let installed = match opts.serial_only {
+        true => install_in_console(&live, scratch, opts.encrypted),
+        false => {
+            install_in_window(&live, scratch, opts.encrypted).and_then(|()| crate::volume::check_neighbour(&target))
+        }
+    };
+    let result = installed
+        .and_then(|()| check_installed(&on(Firmware::Uefi), scratch))
+        .and_then(|()| match (opts.arch, opts.serial_only) {
+            (Arch::X86_64, true) => second_login(&on(Firmware::Bios), scratch),
+            _ => Ok(()),
+        });
+    let _ = std::fs::remove_file(&target);
+    result
+}
+
+fn second_login(opts: &Options, scratch: &Path) -> Result<(), String> {
+    let mut machine = installed_login(opts, scratch)?;
+    machine.run_at(USER_PROMPT, "cat note", "\nkept over a restart")?;
+    shut_down(&mut machine)
 }
 
 fn leave_room_after(image: &Path, mebibytes: u64) -> Result<(), String> {

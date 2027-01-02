@@ -2,8 +2,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use hxblk_disk::{Device, Port};
-use hxfs_volume::Disk as _;
 use hxfs_volume::partition::Range;
+use hxfs_volume::{BLOCK, Disk as _};
+use hxparts::{Kind, SECTORS_PER_BLOCK, Table};
 use hxproto::blk;
 use hxproto::transport::Bulk;
 use hxrt::ipc::Endpoint;
@@ -62,9 +63,22 @@ pub fn drives() -> Option<Vec<Drive>> {
 
 pub fn existing(drives: &[Drive]) -> Option<Drive> {
     drives.iter().find_map(|drive| {
-        let area = partition::find(&mut drive.clone()).ok()??;
-        Some(drive.part(area))
+        let area = partition::find(&mut drive.clone()).ok().flatten();
+        area.or_else(|| labelled(drive)).map(|area| drive.part(area))
     })
+}
+
+fn labelled(drive: &Drive) -> Option<Area> {
+    let mut disk = drive.0.clone();
+    let parts = Table::read(&mut disk).ok()??.parts();
+    let range = parts.into_iter().find(|part| part.kind == Kind::Swap)?.range;
+    let area = Area {
+        first: range.start / SECTORS_PER_BLOCK,
+        blocks: range.sectors / SECTORS_PER_BLOCK,
+    };
+    let mut header = [0; BLOCK];
+    disk.read(area.first, &mut header).ok()?;
+    (range.start.is_multiple_of(SECTORS_PER_BLOCK) && header.starts_with(partition::MAGIC)).then_some(area)
 }
 
 pub fn room(drives: &[Drive]) -> u64 {

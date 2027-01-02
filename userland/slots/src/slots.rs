@@ -1,18 +1,11 @@
 use alloc::vec;
-use alloc::vec::Vec;
 
 use hxfs_volume::Disk;
+use hxparts::{Kind, SECTOR, Table};
 
-use crate::fat::{Fat, FatError, File, SECTOR};
+use crate::fat::{Fat, FatError, File};
 
 const MARKER: &str = "boot/active";
-const PARTITION_TABLE_AT: usize = 446;
-const PARTITION_ENTRY: usize = 16;
-const PARTITIONS: usize = 4;
-const KIND_AT: usize = 4;
-const START_AT: usize = 8;
-const KIND_EFI: u8 = 0xef;
-const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -89,26 +82,11 @@ pub struct Slots<D> {
     active: Slot,
 }
 
-fn efi_partitions(sector: &[u8; SECTOR]) -> Vec<u64> {
-    if sector[SECTOR - MBR_SIGNATURE.len()..] != MBR_SIGNATURE {
-        return Vec::new();
-    }
-    sector[PARTITION_TABLE_AT..][..PARTITIONS * PARTITION_ENTRY]
-        .as_chunks::<PARTITION_ENTRY>()
-        .0
-        .iter()
-        .filter(|entry| entry[KIND_AT] == KIND_EFI)
-        .filter_map(|entry| entry[START_AT..].first_chunk().copied())
-        .map(|start| u32::from_le_bytes(start).into())
-        .collect()
-}
-
 impl<D: Disk + Clone> Slots<D> {
     pub fn find(mut disk: D) -> Result<Self, SlotError> {
-        let mut sector = [0; SECTOR];
-        crate::fat::read_sectors(&mut disk, 0, &mut sector).map_err(FatError::Disk)?;
-        efi_partitions(&sector)
-            .into_iter()
+        let table = Table::read(&mut disk).ok().flatten().ok_or(SlotError::NoSlots)?;
+        let boot = table.parts().into_iter().filter(|part| part.kind == Kind::Boot);
+        boot.map(|part| part.range.start)
             .find_map(|start| Self::open(Fat::open(disk.clone(), start).ok()?).ok())
             .ok_or(SlotError::NoSlots)
     }

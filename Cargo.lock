@@ -231,6 +231,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxinstall-plan"
+version = "1.0.0"
+dependencies = [
+ "hxfs-volume",
+ "hxparts",
+ "hxvault",
+]
+
+[[package]]
 name = "hxip"
 version = "1.0.0"
 dependencies = [
@@ -317,6 +326,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxparts"
+version = "1.0.0"
+dependencies = [
+ "hxfs-volume",
+]
+
+[[package]]
 name = "hxpci-names"
 version = "1.0.0"
 
@@ -367,6 +383,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hxsetup"
+version = "1.0.0"
+dependencies = [
+ "hxblk-disk",
+ "hxfs-volume",
+ "hxproto",
+ "hxrt",
+]
+
+[[package]]
 name = "hxsign"
 version = "1.0.0"
 
@@ -387,6 +413,7 @@ name = "hxslots"
 version = "1.0.0"
 dependencies = [
  "hxfs-volume",
+ "hxparts",
 ]
 
 [[package]]
@@ -409,6 +436,7 @@ dependencies = [
  "hxblk-disk",
  "hxcipher",
  "hxfs-volume",
+ "hxparts",
  "hxproto",
  "hxrt",
  "hxswap-store",
@@ -617,6 +645,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-install"
+version = "1.0.0"
+dependencies = [
+ "hxdisplay",
+ "hxinstall-plan",
+ "hxparts",
+ "hxproto",
+ "hxrt",
+ "nook-ui-framework",
+]
+
+[[package]]
 name = "nook-notepad"
 version = "1.0.0"
 dependencies = [
@@ -690,6 +730,7 @@ dependencies = [
  "hxfont",
  "hxfs-volume",
  "hxpantry",
+ "hxparts",
  "hxproto",
  "hxsign",
  "hxvault",

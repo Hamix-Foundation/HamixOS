@@ -5,7 +5,7 @@ pub const SERVICE: &str = "/svc/fs";
 
 crate::protocol! {
     name "hxfs";
-    version (1, 0);
+    version (1, 1);
     errors {
         NotFound = 1,
         Exists = 2,
@@ -43,5 +43,6 @@ crate::protocol! {
         34 sync() -> ();
         35 pin(node: u64) -> ();
         36 unpin(node: u64) -> ();
+        37 release() -> ();
     }
 }

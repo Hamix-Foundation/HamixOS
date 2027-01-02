@@ -242,6 +242,8 @@ pub fn on_volume(cmdline: &str, volume: &str, version: &str) -> Result<String, S
         ),
         (":overlay=64<", format!(":root=volume:base={version}<")),
         ("!/cap/asid>/svc/proc<", "!/cap/asid>/svc/proc</svc/slot<".to_string()),
+        ("bin/hxsetup@2</svc/blk</svc/fs</svc/swap>/svc/setup,", String::new()),
+        ("</svc/setup", String::new()),
     ] {
         if !line.contains(from) {
             return Err(format!("the system command line has no {from:?}"));
@@ -315,6 +317,6 @@ mod tests {
         assert!(line.contains(&format!("bin/hxslot@2:volume={volume}</svc/blk>/svc/slot,")));
         assert!(line.contains(">/svc/proc</svc/slot<"));
         assert!(line.contains(":tmp=32:root=volume:base=1.2</svc/initrd"));
-        assert!(!line.contains("overlay"));
+        assert!(!line.contains("overlay") && !line.contains("setup"));
     }
 }

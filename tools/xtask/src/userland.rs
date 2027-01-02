@@ -10,7 +10,7 @@ pub struct Program {
     pub path: &'static str,
 }
 
-pub const PROGRAMS: [Program; 43] = [
+pub const PROGRAMS: [Program; 45] = [
     Program {
         package: "hxdev",
         bin: "hxdev",
@@ -30,6 +30,11 @@ pub const PROGRAMS: [Program; 43] = [
         package: "hxslot",
         bin: "hxslot",
         path: "bin/hxslot",
+    },
+    Program {
+        package: "hxsetup",
+        bin: "hxsetup",
+        path: "bin/hxsetup",
     },
     Program {
         package: "hxswap",
@@ -212,6 +217,11 @@ pub const PROGRAMS: [Program; 43] = [
         path: "bin/nook-about",
     },
     Program {
+        package: "nook-install",
+        bin: "nook-install",
+        path: "bin/nook-install",
+    },
+    Program {
         package: "nook-terminal",
         bin: "nook-terminal",
         path: "bin/nook-terminal",
@@ -341,7 +351,7 @@ const SHARED_LINK_FLAGS: [&str; 14] = [
 ];
 const PLUGIN_HOST_FLAGS: [&str; 2] = ["--export-dynamic", "--hash-style=both"];
 
-pub const STD_PROGRAMS: [Program; 9] = [
+pub const STD_PROGRAMS: [Program; 10] = [
     Program {
         package: "hxstd-test",
         bin: "hxstd-test",
@@ -386,6 +396,11 @@ pub const STD_PROGRAMS: [Program; 9] = [
         package: "pantry",
         bin: "pantry",
         path: "bin/pantry",
+    },
+    Program {
+        package: "hxinstall",
+        bin: "hxinstall",
+        path: "bin/hxinstall",
     },
 ];
 
@@ -642,13 +657,16 @@ pub const NETWORK_FILES: [(&str, &str); 3] = [
 pub const MASTER_PASSWD: &str = include_str!("../../../userland/etc/master.passwd");
 pub const HOMES: [(&str, u32, u32); 2] = [("home/user", 1000, 1000), ("home/live", 1001, 1001)];
 const SETUID_PROGRAMS: [&str; 1] = ["bin/hxauth"];
+const INSTALLER: &str = "bin/hxinstall";
 const SETUID_MODE: u32 = 0o4755;
+const INSTALLER_MODE: u32 = 0o4750;
 const PROGRAM_MODE: u32 = 0o755;
 
 pub fn mode_of(path: &str) -> u32 {
-    match SETUID_PROGRAMS.contains(&path) {
-        true => SETUID_MODE,
-        false => PROGRAM_MODE,
+    match path {
+        INSTALLER => INSTALLER_MODE,
+        path if SETUID_PROGRAMS.contains(&path) => SETUID_MODE,
+        _ => PROGRAM_MODE,
     }
 }
 pub const TEST_INIT_CONFIG: &str = include_str!("../../../userland/init/hxinit-test.conf");
@@ -706,7 +724,7 @@ pub const ASSET_DIRECTORIES: [&str; 11] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 18] = [
+const ASSET_SOURCES: [(&str, &str, &str); 20] = [
     (
         "userland/nook/wallpapers/previews",
         ".jpg",
@@ -741,6 +759,12 @@ const ASSET_SOURCES: [(&str, &str, &str); 18] = [
     ("userland/nook/apps/about/data", ".desktop", "usr/share/applications"),
     (
         "userland/nook/apps/about/data",
+        ".svg",
+        "usr/share/icons/hicolor/scalable/apps",
+    ),
+    ("userland/nook/apps/install/data", ".desktop", "usr/share/applications"),
+    (
+        "userland/nook/apps/install/data",
         ".svg",
         "usr/share/icons/hicolor/scalable/apps",
     ),
@@ -811,7 +835,8 @@ pub const SYSTEM_CMDLINE: &str = "splash=logo hxroot.quota=320 hxroot.vital=/svc
     bin/hxfs@2</svc/blk</svc/time>/svc/fs,\
     bin/hxvfs@2:shm=128:tmp=32:overlay=64</svc/initrd</svc/time</svc/fs</svc/proc>/svc/vfs,\
     bin/hxswap@2</svc/blk>/svc/swap,\
-    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio</svc/battery</svc/gpu-info</svc/soft-off";
+    bin/hxsetup@2</svc/blk</svc/fs</svc/swap>/svc/setup,\
+    bin/hxproc@4%*:quota=50%:init=bin/hxinit!/cap/asid>/svc/proc</svc/swap</svc/setup</svc/initrd</svc/vfs</svc/console</svc/power</svc/time</svc/clock</svc/display</svc/net</svc/audio</svc/battery</svc/gpu-info</svc/soft-off";
 
 const INPUT_START: &str = "bin/hxinput@2</svc/dev/input>/svc/input>/svc/input-feed,";
 
@@ -822,11 +847,12 @@ pub fn system_test_cmdline() -> String {
     )
 }
 
-pub const PACKAGES: [&str; 46] = [
+pub const PACKAGES: [&str; 48] = [
     "hxunlock",
     "hxacpi",
     "hxdev",
     "hxslot",
+    "hxsetup",
     "hxswap",
     "hxpager",
     "hxblk",
@@ -867,6 +893,7 @@ pub const PACKAGES: [&str; 46] = [
     "nook-dm",
     "nook-settings",
     "nook-about",
+    "nook-install",
     "nook-terminal",
     "hxwayland",
 ];

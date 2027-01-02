@@ -10,6 +10,7 @@ bench = false
 
 [dependencies]
 hxfs-volume = { path = "../fs" }
+hxparts = { path = "../parts" }
 
 [lints]
 workspace = true

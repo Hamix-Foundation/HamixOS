@@ -549,7 +549,7 @@ protocol hxunlock 2.0
   error 11 Invalid
   error 12 NoMemory
   error 15 Io
-protocol hxswap 1.1
+protocol hxswap 1.2
   struct Usage { held_bytes: u64, memory_bytes: u64, memory_limit: u64, disk_used: u64, disk_limit: u64 }
   message 16 session() -> cap
   message 17 window_page(index: u8) -> cap
@@ -560,6 +560,7 @@ protocol hxswap 1.1
   message 22 create(mebibytes: u64) -> ()
   message 23 room() -> u64
   message 24 trade(wanted: u64, given: u64) -> ()
+  message 25 release_disk() -> ()
   error 1 Full
   error 2 Absent
   error 3 Lost
@@ -568,10 +569,11 @@ protocol hxswap 1.1
   error 6 Exists
   error 7 NoDisk
   error 11 Invalid
+  error 12 Busy
   error 13 NoMemory
   error 15 Io
   error 20 NotPermitted
-protocol hxwin 1.15
+protocol hxwin 1.16
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
@@ -627,6 +629,10 @@ protocol hxwin 1.15
   message 59 appoint_shell(process: u64) -> ()
   message 60 resolution(index: u32) -> option<Size>
   message 61 set_resolution(width: u32, height: u32) -> ()
+  message 62 reserve_sides(surface: u32, left: u32, right: u32) -> ()
+  message 63 drag_write(surface: u32, offset: u32, data: bytes<768>, last: bool) -> ()
+  message 64 drop_read(offset: u32) -> bytes<768>
+  message 65 drop_done() -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions
@@ -774,7 +780,7 @@ protocol hxblk 1.0
   error 6 ReadOnly
   error 11 Invalid
   error 15 Io
-protocol hxfs 1.0
+protocol hxfs 1.1
   struct FsStat { block_size: u32, blocks: u64, free: u64, files: u64, free_files: u64, read_only: bool }
   struct Time { seconds: i64, nanos: u32 }
   struct Status { device: u64, inode: u64, kind: u8, mode: u16, links: u32, size: u64, blocks: u64, uid: u32, gid: u32, accessed: Time, modified: Time, changed: Time, version: u64 }
@@ -800,6 +806,7 @@ protocol hxfs 1.0
   message 34 sync() -> ()
   message 35 pin(node: u64) -> ()
   message 36 unpin(node: u64) -> ()
+  message 37 release() -> ()
   error 1 NotFound
   error 2 Exists
   error 3 NotDirectory

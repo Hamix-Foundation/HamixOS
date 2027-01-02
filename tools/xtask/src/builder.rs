@@ -316,10 +316,100 @@ fn live(plan: &Plan, base: &Options) -> Result<PathBuf, String> {
         replaced: plan.replaced()?,
     };
     let initrd = root().join("target/images").join(format!("{}.cpio", plan.file_name()));
-    write(&initrd, &cpio::rebuild(&selection.apply(&records))?)?;
+    let mut wanted = selection.apply(&records);
+    let installer = Installer::new(plan, base, &kernel, &records)?;
+    wanted.extend(installer.records());
+    write(&initrd, &cpio::rebuild(&wanted)?)?;
     let iso = crate::prepare_iso(&opts, &kernel, Some(&initrd));
     let _ = std::fs::remove_file(&initrd);
     iso
+}
+
+const INSTALLER: &str = "usr/share/install";
+const INSTALLER_INODES: u32 = 1 << 28;
+const DIRECTORY_MODE: u32 = 0o755;
+const FILE_MODE: u32 = 0o644;
+
+struct Installer(Vec<(String, Vec<u8>)>);
+
+impl Installer {
+    fn new(live: &Plan, base: &Options, kernel: &Path, records: &[Record]) -> Result<Self, String> {
+        let read = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+        let mut software = Software::defaults(live.arch);
+        for (component, chosen) in &live.software.components {
+            software.set(&component.key, *chosen)?;
+        }
+        let plan = Plan {
+            software,
+            ..Plan::new(live.arch, live.board, Product::Installed)
+        };
+        let version = release::version();
+        let replaced = plan.replaced()?;
+        let system = selected(&plan, records, &replaced);
+        let cmdline = menu_line(&plan, base, version)?;
+        let initrd = image::boot_archive(&system, &cmdline)?;
+        let menu = Menu {
+            version,
+            cmdline: &cmdline,
+            initrd_bytes: initrd.len(),
+        };
+        let release = release::describe(version, plan.arch, plan.board, plan.software.is_whole(plan.arch));
+        let opts = build_options(live, base);
+        let mut files = vec![
+            ("menu", menu.template().into_bytes()),
+            ("release", release.render().into_bytes()),
+            ("live-only", release::LIVE_ONLY.join("\n").into_bytes()),
+            ("skeleton", Tree::installed(&system, &system, &release).skeleton()?),
+            ("microhx", read(kernel)?),
+            ("loader.name", plan.arch.efi_name().into()),
+            ("loader.efi", read(&crate::build_hxboot(&opts)?)?),
+        ];
+        if plan.arch == Arch::X86_64 {
+            files.push(("loader.bios", read(&crate::build_hxboot_bios(&opts)?)?));
+        }
+        files.push(("initrd", initrd));
+        let named = files
+            .into_iter()
+            .map(|(name, data)| (format!("{INSTALLER}/{name}"), data));
+        Ok(Self(
+            [(INSTALLER.to_string(), Vec::new())].into_iter().chain(named).collect(),
+        ))
+    }
+
+    fn records(&self) -> impl Iterator<Item = Record<'_>> {
+        (INSTALLER_INODES..).zip(&self.0).map(|(inode, (name, data))| Record {
+            inode,
+            name,
+            mode: match name == INSTALLER {
+                true => cpio::DIRECTORY | DIRECTORY_MODE,
+                false => cpio::REGULAR | FILE_MODE,
+            },
+            uid: 0,
+            gid: 0,
+            data,
+        })
+    }
+}
+
+pub fn with_installer(opts: &Options, kernel: &Path, initrd: &Path) -> Result<PathBuf, String> {
+    let archive = std::fs::read(initrd).map_err(|e| format!("{}: {e}", initrd.display()))?;
+    let mut records = cpio::records(&archive)?;
+    let base = Options {
+        cmdline: String::new(),
+        ..opts.clone()
+    };
+    let installer = Installer::new(
+        &Plan::new(opts.arch, opts.board, Product::Live),
+        &base,
+        kernel,
+        &records,
+    )?;
+    records.extend(installer.records());
+    let path = root()
+        .join("target/images")
+        .join(format!("live-{}.cpio", opts.arch.name()));
+    write(&path, &cpio::rebuild(&records)?)?;
+    Ok(path)
 }
 
 fn system_archive(opts: &Options) -> Result<Vec<u8>, String> {
@@ -356,7 +446,8 @@ fn selected<'a>(plan: &Plan, records: &[Record<'a>], replaced: &'a BTreeMap<&str
     let homes = userland::HOMES.map(|(path, ..)| path);
     records
         .iter()
-        .filter(|record| plan.software.includes(record.name) && !homes.contains(&record.name))
+        .filter(|record| plan.software.includes(record.name))
+        .filter(|record| !homes.contains(&record.name) && !release::LIVE_ONLY.contains(&record.name))
         .map(|record| Record {
             data: replaced.get(record.name).map_or(record.data, Vec::as_slice),
             ..*record

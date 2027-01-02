@@ -13,7 +13,7 @@ const KIND_VOLUME: u8 = 0x7f;
 const KIND_SWAP: u8 = 0x7e;
 const BEYOND_CYLINDERS: [u8; 3] = [0xfe, 0xff, 0xff];
 const ALIGNMENT: u64 = 256;
-const MAGIC: &[u8; 16] = b"HamixOS swap 1\r\n";
+pub const MAGIC: &[u8; 16] = b"HamixOS swap 1\r\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {

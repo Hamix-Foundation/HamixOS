@@ -1,0 +1,17 @@
+[package]
+name = "hxinstall-plan"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+bench = false
+
+[dependencies]
+hxfs-volume = { path = "../fs" }
+hxparts = { path = "../parts" }
+hxvault = { path = "../vault" }
+
+[lints]
+workspace = true

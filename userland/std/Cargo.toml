@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry"]
+members = ["link", "test", "../posix", "../sh", "../utils", "../auth", "../top", "../pantry", "../installer"]
 
 [workspace.package]
 version = "1.0.0"

@@ -15,7 +15,7 @@ mod superblock;
 mod volume;
 
 pub use check::Report;
-pub use checksum::{assume_accelerated, is_accelerated};
+pub use checksum::{assume_accelerated, crc32, is_accelerated};
 pub use disk::{BLOCK, Disk, DiskError};
 pub use inode::{Inode, Kind, Owner, Time};
 pub use space::MINIMUM_BLOCKS;

@@ -181,6 +181,20 @@ impl Server for Swap {
         }
     }
 
+    fn release_disk(&mut self, caller: &Caller) -> Result<(), Error> {
+        if !role::is_superuser(caller.badge) || caller.badge & SESSION_BADGE != 0 {
+            return Err(Error::NotPermitted);
+        }
+        if !self.store.has_disk() {
+            self.drives.clear();
+            return Err(Error::NoDisk);
+        }
+        self.store.detach().then_some(()).ok_or(Error::Busy)?;
+        self.drives.clear();
+        println!("hxswap: the partition is released");
+        Ok(())
+    }
+
     fn create(&mut self, caller: &Caller, mebibytes: u64) -> Result<(), Error> {
         if !role::is_superuser(caller.badge) || caller.badge & SESSION_BADGE != 0 {
             return Err(Error::NotPermitted);

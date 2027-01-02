@@ -165,7 +165,7 @@ enum Boot {
     Hxboot,
     Bios,
     Iso(IsoStart),
-    Installed,
+    Installed(Firmware),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -193,7 +193,7 @@ impl Boot {
             "direct" => Self::Direct,
             "hxboot" => Self::Hxboot,
             "bios" => Self::Bios,
-            "installed" => Self::Installed,
+            "installed" => Self::Installed(Firmware::Uefi),
             "iso" => iso(Firmware::Uefi, Medium::Disc),
             "iso-usb" => iso(Firmware::Uefi, Medium::Stick),
             "iso-bios" => iso(Firmware::Bios, Medium::Disc),
@@ -206,6 +206,7 @@ impl Boot {
         match self {
             Self::Bios => true,
             Self::Iso(start) => start.firmware == Firmware::Bios,
+            Self::Installed(firmware) => firmware == Firmware::Bios,
             _ => false,
         }
     }
@@ -1040,7 +1041,7 @@ fn build(opts: &Options, with_selftest: bool) -> Result<Images, String> {
     let mut iso = None;
     let (esp, disk, other) = match opts.boot {
         Boot::Direct => (None, None, None),
-        Boot::Installed => (None, Some(system::installed_volume(opts.arch)), None),
+        Boot::Installed(_) => (None, Some(system::installed_volume(opts.arch)), None),
         Boot::Hxboot => {
             let loader = build_hxboot(opts)?;
             let esp = prepare_esp(opts, &kernel, initrd.as_deref(), &loader)?;
@@ -1063,6 +1064,10 @@ fn build(opts: &Options, with_selftest: bool) -> Result<Images, String> {
             (None, Some(prepare_bios_disk(&files, &loader)?), other)
         }
         Boot::Iso(_) => {
+            let initrd = match (&initrd, opts.system) {
+                (Some(initrd), true) => Some(builder::with_installer(opts, &kernel, initrd)?),
+                _ => initrd.clone(),
+            };
             iso = Some(prepare_iso(opts, &kernel, initrd.as_deref())?);
             (None, None, None)
         }
@@ -1216,13 +1221,13 @@ fn qemu_command(opts: &Options, images: &Images) -> Result<Command, String> {
     }
     match &images.esp {
         None if images.disk.is_some() => {
-            if opts.boot == Boot::Installed {
+            if opts.boot == Boot::Installed(Firmware::Uefi) {
                 add_firmware(&mut cmd, opts, &root().join("target/system/installed.vars.fd"))?;
             }
             for image in images.disk.iter().chain(images.other.iter()) {
                 let mut drive = std::ffi::OsString::from("format=raw,file=");
                 drive.push(image);
-                if opts.boot == Boot::Installed {
+                if matches!(opts.boot, Boot::Installed(_)) {
                     drive.push(",if=none,id=installed");
                     cmd.args(["-device", "virtio-blk-pci,drive=installed,bootindex=0"]);
                 }
@@ -1536,7 +1541,9 @@ fn run_step(name: &str, cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-const HOST_LINTED: [&str; 35] = [
+const HOST_LINTED: [&str; 37] = [
+    "hxparts",
+    "hxinstall-plan",
     "hxip",
     "hxsunxi",
     "hxswap-store",
@@ -1574,7 +1581,9 @@ const HOST_LINTED: [&str; 35] = [
     "hxfuzz",
 ];
 
-const HOST_TESTED: [&str; 33] = [
+const HOST_TESTED: [&str; 35] = [
+    "hxparts",
+    "hxinstall-plan",
     "hxip",
     "hxsunxi",
     "hxswap-store",
@@ -1610,7 +1619,8 @@ const HOST_TESTED: [&str; 33] = [
     "hximage",
 ];
 
-const STD_MEMBERS: [&str; 8] = [
+const STD_MEMBERS: [&str; 9] = [
+    "hxinstall",
     "hxlibc-link",
     "hxposix",
     "hxsh",
@@ -1803,7 +1813,8 @@ fn usage() -> ExitCode {
          nook-browser-linux  open Nook Browser in a Wayland window of this computer (nook-browser-linux [address])\n  \
          builder  choose the architecture, hardware and software and build an ISO or an installed .img.xz\n           \
          (asks questions; cargo xtask builder --help lists the options)\n  \
-         installed  build an installed system, log in, write files, start it again and read them back\n  \
+         installed  build an installed system, log in, write files, start it again and read them back\n           \
+         installer  start the live ISO, install it on an empty disk and start the result (--encrypted)\n  \
          iso      build a live image that boots from a disc, a USB stick and Ventoy, through UEFI and BIOS\n  \
          panic-screen  boot hxboot with panic_test and read the panic screen back from a QEMU screendump\n  \
          boot-screen   boot hxboot without hxcon and read the kernel log back from the screen\n  \
@@ -2104,6 +2115,22 @@ fn main() -> ExitCode {
             match &r {
                 Ok(()) => println!("\n== {} installed system: PASS ==\n", arch.name()),
                 Err(e) => println!("\n== {} installed system: {e} ==\n", arch.name()),
+            }
+            r
+        }),
+        "installer" => arches.into_iter().try_for_each(|arch| {
+            let o = Options {
+                arch,
+                smp: if smp_given { opts.smp } else { 2 },
+                iommu: opts.iommu.for_system(arch),
+                system: true,
+                menu_timeout: 0,
+                ..opts.clone()
+            };
+            let r = system::installer(&o, &root().join("target/system"));
+            match &r {
+                Ok(()) => println!("\n== {} installer: PASS ==\n", arch.name()),
+                Err(e) => println!("\n== {} installer: {e} ==\n", arch.name()),
             }
             r
         }),

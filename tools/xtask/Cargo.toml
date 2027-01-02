@@ -10,6 +10,7 @@ microhx-abi = { path = "../../microhx/abi" }
 microhx-boot = { path = "../../microhx/boot" }
 hxfs-volume = { path = "../../userland/fs" }
 hxvault = { path = "../../userland/vault" }
+hxparts = { path = "../../userland/parts" }
 hxabi = { path = "../../userland/abi" }
 hxproto = { path = "../../userland/proto" }
 hxfont = { path = "../../userland/font" }

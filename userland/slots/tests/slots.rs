@@ -99,6 +99,7 @@ fn disk(name: &str) -> Memory {
     let mut bytes = vec![0; start];
     bytes[446 + 4] = 0xef;
     bytes[446 + 8..446 + 12].copy_from_slice(&(FIRST_SECTOR as u32).to_le_bytes());
+    bytes[446 + 12..446 + 16].copy_from_slice(&((PARTITION_BYTES / 512) as u32).to_le_bytes());
     bytes[510..512].copy_from_slice(&[0x55, 0xaa]);
     bytes.extend(std::fs::read(&image).unwrap());
     Memory {

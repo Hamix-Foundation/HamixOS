@@ -16,7 +16,7 @@ crate::structure! {
 
 crate::protocol! {
     name "hxswap";
-    version (1, 1);
+    version (1, 2);
     errors {
         Full = 1,
         Absent = 2,
@@ -26,6 +26,7 @@ crate::protocol! {
         Exists = 6,
         NoDisk = 7,
         Invalid = 11,
+        Busy = 12,
         NoMemory = 13,
         Io = 15,
         NotPermitted = 20,
@@ -40,5 +41,6 @@ crate::protocol! {
         22 create(mebibytes: u64) -> ();
         23 room() -> u64;
         24 trade(wanted: u64, given: u64) -> ();
+        25 release_disk() -> ();
     }
 }

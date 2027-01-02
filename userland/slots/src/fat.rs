@@ -2,9 +2,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use hxfs_volume::{BLOCK, Disk, DiskError};
+use hxparts::{SECTOR, SECTORS_PER_BLOCK, read_sectors};
 
-pub const SECTOR: usize = 512;
-const SECTORS_PER_BLOCK: u64 = (BLOCK / SECTOR) as u64;
 const SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const ENTRY: usize = 32;
 const SHORT_NAME: usize = 11;
@@ -70,14 +69,6 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-pub fn read_sectors(disk: &mut impl Disk, sector: u64, out: &mut [u8]) -> Result<(), DiskError> {
-    let skip = (sector % SECTORS_PER_BLOCK) as usize * SECTOR;
-    let mut blocks = vec![0; (skip + out.len()).next_multiple_of(BLOCK)];
-    disk.read(sector / SECTORS_PER_BLOCK, &mut blocks)?;
-    out.copy_from_slice(&blocks[skip..skip + out.len()]);
-    Ok(())
-}
-
 fn write_bytes(disk: &mut impl Disk, at: u64, data: &[u8]) -> Result<(), DiskError> {
     let skip = (at % BLOCK as u64) as usize;
     let first = at / BLOCK as u64;
@@ -89,7 +80,7 @@ fn write_bytes(disk: &mut impl Disk, at: u64, data: &[u8]) -> Result<(), DiskErr
     disk.write(first, &blocks)
 }
 
-fn short_name(name: &str) -> Option<[u8; SHORT_NAME]> {
+pub fn short_name(name: &str) -> Option<[u8; SHORT_NAME]> {
     let (stem, extension) = name.split_once('.').unwrap_or((name, ""));
     let fits = !stem.is_empty() && stem.len() <= STEM && extension.len() <= SHORT_NAME - STEM;
     fits.then(|| {

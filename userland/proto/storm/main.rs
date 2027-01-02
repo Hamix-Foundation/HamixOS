@@ -9,7 +9,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use hxproto::{Message, Protocol, Structure, audio, battery, gpu_info, net, proc, slot, swap, vfs, window};
+use hxproto::{Message, Protocol, Structure, audio, battery, gpu_info, net, proc, setup, slot, swap, vfs, window};
 use hxrt::ipc::{Endpoint, Msg, Notification};
 use hxrt::println;
 use hxrt::space;
@@ -22,7 +22,7 @@ use shapes::{Body, Random};
 
 hxrt::main!(main);
 
-const SERVICES: [(&str, &str, &Protocol); 10] = [
+const SERVICES: [(&str, &str, &Protocol); 11] = [
     ("vfs", vfs::ROOT_HANDLE, &vfs::PROTOCOL),
     ("proc", proc::SERVICE, &proc::PROTOCOL),
     ("net", net::SERVICE, &net::PROTOCOL),
@@ -32,6 +32,7 @@ const SERVICES: [(&str, &str, &Protocol); 10] = [
     ("time", "/svc/time", &hxproto::time::PROTOCOL),
     ("battery", battery::SERVICE, &battery::PROTOCOL),
     ("gpu-info", gpu_info::SERVICE, &gpu_info::PROTOCOL),
+    ("setup", setup::SERVICE, &setup::PROTOCOL),
     ("slot", slot::SERVICE, &slot::PROTOCOL),
 ];
 const SUICIDAL: [&str; 16] = [

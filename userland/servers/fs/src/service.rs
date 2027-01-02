@@ -215,6 +215,13 @@ impl Server for Files {
         self.with(Volume::commit)
     }
 
+    fn release(&mut self, _: &Caller) -> Result<(), Error> {
+        self.with(Volume::commit)?;
+        *self.volume.lock() = None;
+        println!("hxfs: the volume is released");
+        Ok(())
+    }
+
     fn pin(&mut self, _: &Caller, node: u64) -> Result<(), Error> {
         self.with(|v| {
             v.pin(node);

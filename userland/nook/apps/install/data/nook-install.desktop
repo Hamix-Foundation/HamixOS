@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install HamixOS
+Comment=Put the system on a disk of this computer
+Exec=nook-install
+Icon=nook-install
+Terminal=false
+Categories=System;
+Keywords=install;disk;partition;setup;

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hxfs_volume::{BLOCK, Disk, DiskError, FsError, Identity, Kind, LABEL_BYTES, Owner, ROOT, Time, Volume};
+use hxparts::{Kind as PartKind, Range, SECTOR, Scheme, Table};
 use hxvault::{Keyhole, Lock, Locked, TYPICAL_COST};
 
 use crate::cpio::{self, Record};
@@ -54,6 +55,50 @@ impl Image {
         File::create(path).and_then(|f| f.set_len(bytes)).map_err(named)?;
         Self::open(path)
     }
+}
+
+const NEIGHBOUR_START: u64 = 2048;
+const NEIGHBOUR_SECTORS: u64 = 1 << 20;
+const NEIGHBOUR_STEP: u64 = 512;
+
+fn neighbour_sector(at: u64) -> Vec<u8> {
+    at.to_le_bytes().repeat(SECTOR / size_of::<u64>())
+}
+
+pub fn with_neighbour(path: &Path, bytes: u64) -> Result<(), String> {
+    let named = |e| format!("{}: {e:?}", path.display());
+    let mut image = Image::create(path, bytes)?;
+    let mut table = Table::empty(Scheme::Guid, &image, [7; 16]).map_err(named)?;
+    let range = Range {
+        start: NEIGHBOUR_START,
+        sectors: NEIGHBOUR_SECTORS,
+    };
+    table.add(PartKind::Volume, range, [8; 16]).map_err(named)?;
+    table.write(&mut image).map_err(named)?;
+    for at in (range.start..range.end()).step_by(NEIGHBOUR_STEP as usize) {
+        hxparts::write_sectors(&mut image, at, &neighbour_sector(at)).map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}
+
+pub fn check_neighbour(path: &Path) -> Result<(), String> {
+    let mut image = Image::open(path)?;
+    let table = Table::read(&mut image).map_err(|e| format!("{e:?}"))?;
+    let parts = table.ok_or("the partition table is gone")?.parts();
+    let kinds: Vec<PartKind> = parts.iter().map(|part| part.kind).collect();
+    if kinds != [PartKind::Volume, PartKind::Boot, PartKind::Swap, PartKind::Volume]
+        || parts[0].range.start != NEIGHBOUR_START
+    {
+        return Err(format!("the disk holds {parts:?}"));
+    }
+    for at in (NEIGHBOUR_START..parts[0].range.end()).step_by(NEIGHBOUR_STEP as usize) {
+        let mut sector = [0; SECTOR];
+        hxparts::read_sectors(&mut image, at, &mut sector).map_err(|e| format!("{e:?}"))?;
+        if sector[..] != neighbour_sector(at) {
+            return Err(format!("sector {at} of the other partition has changed"));
+        }
+    }
+    Ok(())
 }
 
 impl Disk for Image {

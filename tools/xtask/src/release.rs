@@ -76,6 +76,20 @@ pub fn describe(version: &str, arch: Arch, board: Board, is_whole: bool) -> Rele
     }
 }
 
+pub const LIVE_ONLY: [&str; 5] = [
+    "bin/hxsetup",
+    "bin/hxinstall",
+    "bin/nook-install",
+    "usr/share/applications/nook-install.desktop",
+    "usr/share/icons/hicolor/scalable/apps/nook-install.svg",
+];
+const COPIED: [&str; 3] = ["bin", "usr", "lib"];
+const PACKAGE_STATE: &str = "var/lib/pantry/";
+
+fn is_copied(name: &str) -> bool {
+    name.starts_with(PACKAGE_STATE) || COPIED.iter().any(|dir| name.split('/').next() == Some(dir))
+}
+
 fn is_base(name: &str) -> bool {
     let is_local = name == "usr/local" || name.starts_with("usr/local/");
     !is_local && ["bin", "usr"].iter().any(|dir| name.split('/').next() == Some(dir))
@@ -143,6 +157,13 @@ impl<'a> Tree<'a> {
         tree
     }
 
+    pub fn skeleton(mut self) -> Result<Vec<u8>, String> {
+        let is_bare = |record: &Record| record.mode & cpio::DIRECTORY != 0 || !is_copied(record.name);
+        self.kept.retain(is_bare);
+        self.moved.retain(|(_, record)| is_bare(record));
+        cpio::rebuild(&self.records())
+    }
+
     pub fn records(&self) -> Vec<Record<'_>> {
         let own = (OWN_INODES..).zip(&self.own).map(|(inode, own)| Record {
             inode,
@@ -166,7 +187,7 @@ pub struct Menu<'a> {
 }
 
 impl Menu<'_> {
-    fn template(&self) -> String {
+    pub fn template(&self) -> String {
         let entry = |title: &str, extra: &str| {
             format!(
                 "entry HamixOS {}{title}\nkernel /boot/{SLOT_MARK}/microhx {}{extra}\nmodule /boot/{SLOT_MARK}/initrd {}\n",

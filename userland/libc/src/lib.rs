@@ -92,6 +92,7 @@ pub mod search;
 pub mod seat;
 pub mod select;
 pub mod semaphore;
+pub mod setup;
 pub mod signal;
 pub mod sort;
 pub mod spawn;

@@ -13,7 +13,7 @@ use hxproto::proc::{
 use hxproto::proc::{LoadAverage, msg};
 use hxproto::time;
 use hxproto::{Bytes, Caller, Cap, Dispatch, Protocol, Reader, Response, Status, rule};
-use hxproto::{audio, battery, gpu_info, initrd, net, proc, role, slot, swap, vfs, window};
+use hxproto::{audio, battery, gpu_info, initrd, net, proc, role, setup, slot, swap, vfs, window};
 use hxrt::ipc::{Endpoint, Msg};
 use hxrt::space;
 use hxrt::sync::Mutex;
@@ -293,7 +293,7 @@ impl Processes {
             swap::SERVICE | TIME => true,
             net::SERVICE => promises.meets(Promises::INTERNET.or(Promises::NAMES)),
             audio::SERVICE => promises.meets(Promises::SOUND),
-            slot::SERVICE => promises.meets(Promises::DISKS),
+            slot::SERVICE | setup::SERVICE => promises.meets(Promises::DISKS),
             window::SERVICE => promises.meets(Promises::LOCAL_SOCKETS),
             battery::SERVICE | gpu_info::SERVICE => promises.meets(Promises::STATISTICS),
             _ => !promises.is_limited(),

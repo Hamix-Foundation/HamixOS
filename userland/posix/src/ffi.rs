@@ -274,6 +274,12 @@ unsafe extern "C" {
     pub fn hxswap_usage(out: *mut crate::swap::Usage) -> c_int;
     pub fn hxswap_room() -> i64;
     pub fn hxswap_create(mebibytes: u64) -> c_int;
+    pub fn hxsetup_disks() -> c_int;
+    pub fn hxsetup_target(disk: c_int, out: *mut crate::setup::Target) -> c_int;
+    pub fn hxsetup_claim(disk: c_int) -> c_int;
+    pub fn hxsetup_read(disk: c_int, out: *mut c_void, size: usize, first: u64) -> isize;
+    pub fn hxsetup_write(disk: c_int, data: *const c_void, size: usize, first: u64) -> isize;
+    pub fn hxsetup_flush(disk: c_int) -> c_int;
     pub fn hxslot_active() -> c_int;
     pub fn hxslot_switch() -> c_int;
     pub fn hxslot_capacity(part: c_int) -> i64;

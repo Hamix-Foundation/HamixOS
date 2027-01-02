@@ -241,6 +241,14 @@ impl<D: Disk> Store<D> {
         }
     }
 
+    pub fn detach(&mut self) -> bool {
+        let is_idle = self.backing.as_ref().is_none_or(|backing| backing.map.taken == 0);
+        if is_idle {
+            self.backing = None;
+        }
+        is_idle
+    }
+
     pub fn usage(&self) -> Usage {
         let (disk_blocks, disk_limit) = self.backing.as_ref().map_or((0, 0), |b| (b.map.taken, b.map.blocks));
         Usage {
