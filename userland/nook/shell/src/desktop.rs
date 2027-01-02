@@ -215,13 +215,13 @@ impl<'c> Desktop<'c> {
     pub fn settle(&mut self, size: (u32, u32), usable: Rect) -> Result<(), WindowError> {
         self.usable = usable;
         if size != self.size {
-            self.size = size;
             self.press = None;
             self.drag = None;
             self.ghost.hide()?;
             self.window
                 .set_underlay(wallpaper_pixels(self.wallpaper, size.0, size.1));
             self.window.reshape(Rect::sized(size.0, size.1))?;
+            self.size = size;
         }
         self.refresh(true);
         Ok(())

@@ -96,6 +96,7 @@ struct Shell<'c> {
     context: ContextMenu<'c>,
     config: String,
     ticked: Option<u64>,
+    is_unsettled: bool,
     panel: Panel<'c>,
     menu: Menu<'c>,
     popover: Popover<'c>,
@@ -313,14 +314,17 @@ impl Shell<'_> {
     fn follow_screen(&mut self) -> Result<(), WindowError> {
         let screen = self.connection.screen()?;
         let strip = Strip::chosen((screen.width, screen.height));
-        if strip == self.panel.strip {
+        if strip == self.panel.strip && !self.is_unsettled {
             return Ok(());
         }
         self.set_menu(false)?;
         self.context.hide()?;
-        self.panel.desktops.settle(screen)?;
-        self.settle(strip)?;
-        println!("nook: desktop is {}x{}", screen.width, screen.height);
+        let settled = self.panel.desktops.settle(screen).and_then(|()| self.settle(strip));
+        self.is_unsettled = settled.is_err();
+        match settled {
+            Ok(()) => println!("nook: desktop is {}x{}", screen.width, screen.height),
+            Err(e) => println!("nook: cannot fit {}x{} yet: {e:?}", screen.width, screen.height),
+        }
         Ok(())
     }
 
@@ -610,6 +614,9 @@ impl Shell<'_> {
         }
         self.ticked = Some(now);
         self.reconfigure()?;
+        if self.is_unsettled {
+            self.follow_screen()?;
+        }
         self.desktop.refresh(false);
         if self.panel.tray.refresh(self.panel.window.ui()) {
             self.popover.sync(&self.panel.tray);
@@ -699,6 +706,7 @@ fn run() -> Result<Action, WindowError> {
         context: ContextMenu::new(&connection, usable)?,
         config: read_config(),
         ticked: None,
+        is_unsettled: false,
         panel: Panel::new(&connection, strip)?,
         menu: Menu::new(&connection, strip, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,

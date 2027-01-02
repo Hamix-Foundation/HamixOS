@@ -134,7 +134,15 @@ impl DisplayPage {
             before.width,
             before.height
         );
-        window.message(KEEP_QUESTION, "Keep this resolution?", &text, &["Revert", "Keep"])
+        window.message(KEEP_QUESTION, "Keep this resolution?", &text, &["Revert", "Keep"])?;
+        for (name, at) in ["revert", "keep"].iter().zip(window.dialog_spots()) {
+            println!(
+                "nook-settings: {name} at {},{}",
+                at.x + at.width as i32 / 2,
+                at.y + at.height as i32 / 2
+            );
+        }
+        Ok(())
     }
 
     fn keep(&mut self, window: &AppWindow) {

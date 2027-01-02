@@ -1405,15 +1405,19 @@ struct ScreenTrial {
 }
 
 impl ScreenTrial {
-    fn choose(&mut self, machine: &mut Machine, rows_down: usize, chosen: (usize, usize)) -> Result<(), String> {
-        let (x, y) = reported(machine, "nook-settings: resolution at ")?;
+    fn click(&self, machine: &mut Machine, spot: &str) -> Result<(), String> {
+        let (x, y) = reported(machine, &format!("nook-settings: {spot} at "))?;
         match self.is_stretched {
             true => {
                 let (beside, above) = (self.screen.0 - self.shown.0, self.screen.1 - self.shown.1);
-                click(machine, (x + beside / 2, y + above / 2), self.screen.0, self.screen.1)?;
+                click(machine, (x + beside / 2, y + above / 2), self.screen.0, self.screen.1)
             }
-            false => click(machine, (x, y), self.shown.0, self.shown.1)?,
+            false => click(machine, (x, y), self.shown.0, self.shown.1),
         }
+    }
+
+    fn choose(&mut self, machine: &mut Machine, rows_down: usize, chosen: (usize, usize)) -> Result<(), String> {
+        self.click(machine, "resolution")?;
         std::thread::sleep(HOVER_SETTLE);
         machine.snapshot("settings-resolutions")?;
         press_keys(machine, &vec!["down"; rows_down])?;
@@ -1422,6 +1426,7 @@ impl ScreenTrial {
         machine.expect(&format!("hxdisplay: the screen is {size}"), STEP_BUDGET)?;
         machine.expect(&format!("nook-settings: trying {size}"), STEP_BUDGET)?;
         machine.expect(&format!("nook: desktop is {size}"), STEP_BUDGET)?;
+        machine.expect("nook: taskbar item Clock at ", STEP_BUDGET)?;
         self.shown = chosen;
         std::thread::sleep(HOVER_SETTLE);
         machine.snapshot(&format!("resolution-{size}"))
@@ -1438,7 +1443,7 @@ fn resolutions(machine: &mut Machine, screen: (usize, usize)) -> Result<(), Stri
     let is_stretched = machine.log.contains("hxgpu: output 0: framebuffer");
     let (row, other) = match is_stretched {
         true => (2, (1280, 720)),
-        false => (5, (1920, 1080)),
+        false => (2, (2560, 1600)),
     };
     let mut trial = ScreenTrial {
         screen,
@@ -1450,6 +1455,13 @@ fn resolutions(machine: &mut Machine, screen: (usize, usize)) -> Result<(), Stri
     machine.expect("nook: desktop is 1280x800", STEP_BUDGET)?;
     trial.shown = screen;
     std::thread::sleep(HOVER_SETTLE);
+    trial.choose(machine, row, other)?;
+    trial.click(machine, "revert")?;
+    machine.expect("nook-settings: back to 1280x800", STEP_BUDGET)?;
+    machine.expect("nook: desktop is 1280x800", STEP_BUDGET)?;
+    trial.shown = screen;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("resolution-reverted")?;
     trial.choose(machine, row, other)?;
     machine.press("ret")?;
     let kept = format!("nook-settings: resolution {}x{}", other.0, other.1);

@@ -338,6 +338,13 @@ impl Display {
         Rect::sized(self.size.width, self.size.height)
     }
 
+    fn largest_screen(&self) -> u64 {
+        let presets = self.screen.iter().flat_map(|screen| &screen.presets);
+        let offered = presets.map(|preset| Rect::sized(preset.width, preset.height).area());
+        let native = Rect::sized(self.native.width, self.native.height).area();
+        offered.fold(native.max(self.bounds().area()), u64::max)
+    }
+
     fn activate(&self) -> Result<Screen, &'static str> {
         let client = gpu::Client::connect(self.gpu).map_err(|_| "cannot reach the gpu")?;
         let canvas = Canvas::open(client).map_err(|e| {
@@ -1814,11 +1821,7 @@ impl Display {
         if !(1..=MAX_EDGE).contains(&width) || !(1..=MAX_EDGE).contains(&height) {
             return Err(Error::BadSize);
         }
-        let budget = SCREENS_PER_SESSION
-            * self
-                .bounds()
-                .area()
-                .max(Rect::sized(self.native.width, self.native.height).area());
+        let budget = SCREENS_PER_SESSION * self.largest_screen();
         let owned = self.surfaces.values().filter(|s| s.owner == badge).count();
         let pixels = u64::from(width) * u64::from(height);
         if owned >= MAX_SURFACES || self.session(badge)?.pixels + pixels > budget {
