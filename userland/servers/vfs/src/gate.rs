@@ -22,7 +22,8 @@ const RULES: &[Rule] = &[
     rule!(Promises::RECEIVE_FILES; take_right),
     rule!(Promises::TERMINAL; terminal_set, terminal_attach, terminal_set_group, terminal_resize),
     rule!(Promises::UNVEIL; unveil, seal_view),
-    rule!(Promises::NONE; change_root, attach, attach_as, sync_all),
+    rule!(Promises::WRITE_PATH; sync_all),
+    rule!(Promises::NONE; change_root, attach, attach_as),
 ];
 
 pub struct Gate(pub Service<Vfs>);

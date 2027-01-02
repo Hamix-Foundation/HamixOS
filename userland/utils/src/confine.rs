@@ -69,7 +69,8 @@ fn promises(tool: &str) -> Option<&'static str> {
         (&["env"], "stdio rpath exec"),
         (&["nice"], "stdio rpath proc exec"),
         (&["nohup"], "stdio rpath wpath cpath tty exec"),
-        (&["swapinfo"], "stdio"),
+        (&["swapctl", "swapinfo"], "stdio"),
+        (&["sync"], "stdio wpath"),
         (EDITORS, "stdio rpath wpath cpath fattr getpw tty proc exec"),
         (NETWORK_READERS, "stdio rpath inet"),
         (&["ping"], "stdio rpath inet dns"),
@@ -86,10 +87,15 @@ fn promises(tool: &str) -> Option<&'static str> {
         .map(|(_, promises)| promises)
 }
 
-fn only_asks(tool: &str, args: &[String]) -> Option<&'static str> {
-    match (tool, args) {
+fn by_arguments(tool: &str, args: &[String]) -> Option<&'static str> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match (tool, words.as_slice()) {
         ("hostname", []) => Some("stdio"),
         ("halt" | "poweroff" | "reboot", []) => Some("stdio unix"),
+        ("halt" | "poweroff" | "reboot", ["-q"]) => Some("stdio wpath unix"),
+        ("wlanctl", [] | ["status" | "scan" | "leave"] | ["forget", _]) => Some("stdio inet"),
+        ("wlanctl", ["join", _]) => Some("stdio tty inet"),
+        ("wlanctl", ["keep"]) => Some("stdio rpath wpath cpath inet"),
         _ => None,
     }
 }
@@ -99,6 +105,6 @@ pub fn restrict(tool: &str, args: &[String]) -> hxposix::Result<()> {
         hxposix::confine::see_only_network_files()?;
     }
     promises(tool)
-        .or_else(|| only_asks(tool, args))
+        .or_else(|| by_arguments(tool, args))
         .map_or(Ok(()), hxposix::confine::pledge)
 }

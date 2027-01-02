@@ -134,13 +134,8 @@ pub extern "C" fn ulimit(command: c_int, blocks: c_long) -> c_long {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn syncfs(fd: c_int) -> c_int {
-    match crate::stat::of_fd(fd) {
-        Ok(_) => {
-            crate::stat::sync();
-            0
-        }
-        Err(e) => errno::status(Err(e)),
-    }
+    let synced = crate::stat::of_fd(fd).and_then(|_| crate::stat::sync_everything());
+    errno::status(synced.map(|()| 0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ffi::{CStr, VaList, c_char, c_int, c_long, c_uint, c_void};
 use core::iter::repeat_n;
 
-use crate::errno::{EILSEQ, EINVAL, Errno};
+use crate::errno::{EILSEQ, EINVAL, ENOMEM, EOVERFLOW, Errno};
 use crate::long::Long;
 use crate::long::text::{self, Binary};
 use crate::wide::WChar;
@@ -630,6 +630,20 @@ unsafe fn wide_string(out: &mut Vec<u8>, spec: &Spec, text: *const WChar) -> Res
     Ok(())
 }
 
+const LONGEST_OUTPUT: usize = c_int::MAX as usize;
+
+fn reserve(out: &mut Vec<u8>, spec: &Spec, conversion: u8) -> Result<(), Errno> {
+    let precision = match conversion {
+        b's' | b'c' | b'p' | b'%' => 0,
+        _ => spec.precision.unwrap_or(0),
+    };
+    let field = spec.width.max(precision);
+    if field > LONGEST_OUTPUT.saturating_sub(out.len()) {
+        return Err(Errno(EOVERFLOW));
+    }
+    out.try_reserve(field).map_err(|_| Errno(ENOMEM))
+}
+
 pub unsafe fn format(out: &mut Vec<u8>, fmt: *const c_char, args: &mut VaList) -> Result<(), Errno> {
     unsafe { format_counting(out, fmt, args, false) }
 }
@@ -661,6 +675,7 @@ pub unsafe fn format_counting(
         };
         let len = length(&mut p);
         let conversion = p.bump().ok_or(Errno(EINVAL))?;
+        reserve(out, &s, conversion)?;
         match conversion {
             b'%' => out.push(b'%'),
             b'd' | b'i' => {

@@ -647,6 +647,15 @@ static void formatting(void)
 	check(snprintf(NULL, 0, "%d", 12345) == 5, "snprintf counts without a buffer");
 	check(asprintf(&made, "%s-%d", "made", 7) == 6 && strcmp(made, "made-7") == 0, "asprintf");
 	free(made);
+	const char *volatile wide = "%2147483648d";
+	const char *volatile starred = "%*d";
+	const char *volatile precise = "%.4294967296d";
+	const char *volatile after = "x%2147483647d";
+	check(fails_with(snprintf(NULL, 0, wide, 1), EOVERFLOW), "a width beyond INT_MAX");
+	check(fails_with(snprintf(NULL, 0, starred, INT_MIN, 1), EOVERFLOW), "a star width beyond INT_MAX");
+	check(fails_with(snprintf(NULL, 0, precise, 1), EOVERFLOW), "a precision beyond INT_MAX");
+	check(fails_with(snprintf(NULL, 0, after, 1), EOVERFLOW), "output beyond INT_MAX");
+	check(formats("ab", "%.4294967296s", "ab"), "a string precision only limits");
 }
 
 static void memory(void)
@@ -3897,11 +3906,15 @@ static void alarms_and_stacks(void)
 	while (alarms == 0)
 		pause();
 	check(alarms == 1 && alarm_on_alternate, "the alarm handler ran on the alternate stack");
-	struct itimerval periodic = {{0, 10000}, {0, 10000}}, off = {{0, 0}, {0, 0}};
+	struct itimerval periodic = {{0, 10000}, {0, 10000}}, off = {{0, 0}, {0, 0}},
+	                 rapid = {{0, 1}, {10, 0}};
 	check(setitimer(ITIMER_REAL, &periodic, NULL) == 0, "periodic timer");
 	while (alarms < 4)
 		pause();
 	check(setitimer(ITIMER_REAL, &off, &now) == 0 && now.it_interval.tv_usec == 10000, "setitimer returns the old interval");
+	check(setitimer(ITIMER_REAL, &rapid, NULL) == 0 && setitimer(ITIMER_REAL, &off, &now) == 0 &&
+	          now.it_interval.tv_usec >= 1 && now.it_interval.tv_usec < 1000,
+	      "a period shorter than the clock allows is rounded up");
 	check(fails_with(setitimer(ITIMER_VIRTUAL, &off, NULL), EINVAL), "only ITIMER_REAL");
 	signal(SIGALRM, SIG_DFL);
 	stack_t disable = {NULL, 0, SS_DISABLE};
@@ -6318,6 +6331,11 @@ static void timer_descriptors(void)
 	check(read(wall, &rounds, sizeof(rounds)) == -1 && errno == EAGAIN, "a timer that does not wait");
 	check(timerfd_settime(wall, TFD_TIMER_ABSTIME, &set, NULL) == 0 && readable_within(wall, 1000), "a time in the past");
 	check(timerfd_settime(0, 0, &set, NULL) == -1 && errno == EINVAL, "not a timer");
+	set = (struct itimerspec){.it_value.tv_nsec = 1, .it_interval.tv_nsec = 1};
+	check(timerfd_settime(fd, 0, &set, NULL) == 0 && readable_within(fd, 1000) && access("/bin/sh", X_OK) == 0,
+	      "the shortest period leaves the system alive");
+	check(read(fd, &rounds, sizeof(rounds)) == sizeof(rounds) && rounds > 1 && readable_within(fd, 1000),
+	      "the shortest period goes on after a read");
 	close(fd);
 	close(wall);
 }
@@ -6694,6 +6712,26 @@ static void sound(void)
 	check(ioctl(mixer, SOUND_MIXER_WRITE_VOLUME, &saved) == 0, "restore the volume");
 	check(fails_with(ioctl(mixer, SNDCTL_DSP_SYNC), EINVAL), "the mixer does not play");
 	close(mixer);
+}
+
+static void stream_limit(void)
+{
+	int status, count = 0;
+	pid_t child;
+
+	int probe = open("/dev/dsp", O_WRONLY);
+
+	if (probe < 0)
+		return;
+	close(probe);
+	child = fork();
+	if (child == 0) {
+		while (count < 64 && open("/dev/dsp", O_WRONLY) >= 0)
+			count++;
+		_exit(count > 0 && errno == EBUSY ? count : 100);
+	}
+	check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 8,
+	      "one process holds at most eight audio streams");
 }
 
 static int tone(int seconds)
@@ -8244,6 +8282,18 @@ static void names_only(void)
 	expect(answer == EAI_NONAME || answer == EAI_AGAIN);
 }
 
+static void syncing(void)
+{
+	int fd = open("/etc/passwd", O_RDONLY);
+	struct stat about;
+
+	expect(fd >= 0 && pledge("stdio rpath wpath", NULL) == 0);
+	expect(stat("/dev/dsp", &about) == 0 && S_ISCHR(about.st_mode));
+	expect(syncfs(fd) == 0);
+	expect(pledge("stdio rpath", NULL) == 0);
+	expect(syncfs(fd) == -1 && errno == EPERM);
+}
+
 static void pledges(void)
 {
 	int step = pledged(only_stdio);
@@ -8260,6 +8310,10 @@ static void pledges(void)
 	if (step != 0)
 		printf("pledge step %d\n", step);
 	check(step == 0, "a program pledged to name lookups opens no socket");
+	step = pledged(syncing);
+	if (step != 0)
+		printf("pledge step %d\n", step);
+	check(step == 0, "only a program that may write flushes the disks");
 }
 
 static int constraint_error;
@@ -10414,6 +10468,7 @@ int main(int argc, char **argv)
 	waiting_for_signals();
 	printf("hxlibc-test: sound\n");
 	sound();
+	stream_limit();
 	printf("hxlibc-test: networking\n");
 	networking();
 	printf("hxlibc-test: time zones\n");
