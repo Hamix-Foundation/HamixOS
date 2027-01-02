@@ -16,7 +16,7 @@ crate::structure! {
 
 crate::protocol! {
     name "hxswap";
-    version (1, 0);
+    version (1, 1);
     errors {
         Full = 1,
         Absent = 2,
@@ -39,5 +39,6 @@ crate::protocol! {
         21 usage() -> Usage;
         22 create(mebibytes: u64) -> ();
         23 room() -> u64;
+        24 trade(wanted: u64, given: u64) -> ();
     }
 }

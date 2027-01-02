@@ -546,7 +546,7 @@ protocol hxunlock 2.0
   error 11 Invalid
   error 12 NoMemory
   error 15 Io
-protocol hxswap 1.0
+protocol hxswap 1.1
   struct Usage { held_bytes: u64, memory_bytes: u64, memory_limit: u64, disk_used: u64, disk_limit: u64 }
   message 16 session() -> cap
   message 17 window_page(index: u8) -> cap
@@ -556,6 +556,7 @@ protocol hxswap 1.0
   message 21 usage() -> Usage
   message 22 create(mebibytes: u64) -> ()
   message 23 room() -> u64
+  message 24 trade(wanted: u64, given: u64) -> ()
   error 1 Full
   error 2 Absent
   error 3 Lost

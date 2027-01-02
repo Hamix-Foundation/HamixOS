@@ -32,6 +32,12 @@ enum Failure {
     Lost,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gained {
+    Empty,
+    Filled,
+}
+
 pub struct Tools {
     pub endpoint: Endpoint,
     pub reply: Reply,
@@ -275,9 +281,9 @@ impl Worker {
             .is_some_and(|(index, page)| Self::hide(page) && self.evict(index, page))
     }
 
-    fn borrow(&self, lease: Lease) -> bool {
+    fn borrow(&self, lease: Lease, urgent: bool) -> bool {
         let endpoint = self.tools.proc.endpoint().0;
-        lend(endpoint, self.tools.unlocked.cnode, lease.untyped, lease.id, true)
+        lend(endpoint, self.tools.unlocked.cnode, lease.untyped, lease.id, urgent)
             && self
                 .tools
                 .unlocked
@@ -285,27 +291,87 @@ impl Worker {
                 .is_ok()
     }
 
-    fn exchange(&mut self, index: usize, page: &Entry) -> bool {
+    fn trade_segment(&mut self, part: usize, wanted: u64, given: u64) -> bool {
+        let held = self.segment_in_window(part);
+        unsafe { core::ptr::copy_nonoverlapping(held, self.bulk.bytes_mut().as_mut_ptr(), SEGMENT_BYTES) };
+        let traded = self.tools.swap.trade(wanted, given).is_ok();
+        if traded {
+            unsafe { core::ptr::copy_nonoverlapping(self.bulk.bytes().as_ptr(), held, SEGMENT_BYTES) };
+        }
+        traded
+    }
+
+    fn trade(&mut self, index: usize, other_index: usize, other: &Entry) -> Result<bool, Failure> {
+        let frame = other.lease().frame;
+        if self.tools.unlocked.map(frame, self.tools.window).is_err() {
+            return Ok(false);
+        }
+        let mut traded = 0;
+        while traded < SEGMENTS && self.trade_segment(traded, segment(index, traded), segment(other_index, traded)) {
+            traded += 1;
+        }
+        let is_whole = traded == SEGMENTS;
+        let mut undone = true;
+        if !is_whole {
+            for part in 0..traded {
+                let mut left = NAPS_FOR_MEMORY;
+                while left > 0 && !self.trade_segment(part, segment(other_index, part), segment(index, part)) {
+                    left -= 1;
+                    self.nap();
+                }
+                undone &= left > 0;
+            }
+        }
+        let _ = frame_unmap(frame);
+        match undone {
+            true => Ok(is_whole),
+            false => {
+                other.set_state(AWAY);
+                Err(Failure::Lost)
+            }
+        }
+    }
+
+    fn exchange(&mut self, index: usize, page: &Entry) -> Result<Option<Gained>, Failure> {
         let Some((other_index, other)) = self.next_resident(index) else {
-            return false;
+            return Ok(None);
         };
         if !Self::hide(other) {
-            return false;
+            return Ok(None);
         }
-        if self.store(other_index, other).is_err() {
-            self.show(other_index, other);
-            return false;
-        }
+        let gained = match self.store(other_index, other) {
+            Ok(()) => Gained::Empty,
+            Err(_) if self.is_full && self.trade(index, other_index, other)? => Gained::Filled,
+            Err(_) => {
+                self.show(other_index, other);
+                return Ok(None);
+            }
+        };
         other.set_state(AWAY);
         let (freed, vacant) = (other.lease(), page.lease());
         page.set_lease(freed);
         other.set_lease(vacant);
-        true
+        Ok(Some(gained))
+    }
+
+    fn reveal(&self, index: usize, page: &Entry) -> Result<(), Failure> {
+        match self.show(index, page) {
+            true => Ok(()),
+            false => Err(Failure::Lost),
+        }
     }
 
     fn bring(&mut self, index: usize, page: &Entry, naps: usize) -> Result<(), Failure> {
         let mut left = naps;
-        while !self.borrow(page.lease()) && !(naps != 0 && self.exchange(index, page)) {
+        while !self.borrow(page.lease(), false) {
+            if naps != 0 {
+                match self.exchange(index, page)? {
+                    Some(Gained::Empty) => break,
+                    Some(Gained::Filled) => return self.reveal(index, page),
+                    None if self.borrow(page.lease(), true) => break,
+                    None => {}
+                }
+            }
             left = left.checked_sub(1).ok_or(Failure::NoMemory)?;
             self.nap();
         }
@@ -320,10 +386,7 @@ impl Worker {
             unsafe { core::ptr::copy_nonoverlapping(self.bulk.bytes().as_ptr(), to, SEGMENT_BYTES) };
         }
         let _ = frame_unmap(frame);
-        match self.show(index, page) {
-            true => Ok(()),
-            false => Err(Failure::Lost),
-        }
+        self.reveal(index, page)
     }
 
     fn gather(&mut self) -> bool {

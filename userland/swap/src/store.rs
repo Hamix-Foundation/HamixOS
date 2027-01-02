@@ -66,9 +66,40 @@ impl Extent {
     }
 }
 
+struct Packed {
+    pages: Vec<Box<[u8; BLOCK]>>,
+    length: usize,
+}
+
+impl Packed {
+    fn new(data: &[u8]) -> Option<Self> {
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(data.len().div_ceil(BLOCK)).ok()?;
+        for part in data.chunks(BLOCK) {
+            let mut page = Vec::new();
+            page.try_reserve_exact(BLOCK).ok()?;
+            page.extend_from_slice(part);
+            page.resize(BLOCK, 0);
+            pages.push(page.into_boxed_slice().try_into().ok()?);
+        }
+        Some(Self {
+            pages,
+            length: data.len(),
+        })
+    }
+
+    fn unfold<'a>(&self, out: &'a mut [u8]) -> &'a [u8] {
+        let whole = &mut out[..self.length];
+        for (part, page) in whole.chunks_mut(BLOCK).zip(&self.pages) {
+            part.copy_from_slice(&page[..part.len()]);
+        }
+        whole
+    }
+}
+
 enum Place {
     Filled(u64),
-    Memory(Box<[u8]>, u64),
+    Memory(Packed, u64),
     Disk(Extent),
 }
 
@@ -154,6 +185,8 @@ pub struct Store<D> {
     serial: u64,
     compressor: Box<Compressor>,
     scratch: Box<[u8]>,
+    spare: Box<[u8]>,
+    bookkeeping_room: Vec<u8>,
 }
 
 fn filled(data: &[u8; SEGMENT]) -> Option<u64> {
@@ -162,10 +195,6 @@ fn filled(data: &[u8; SEGMENT]) -> Option<u64> {
         .iter()
         .all(|word| *word == words[0])
         .then(|| u64::from_ne_bytes(words[0]))
-}
-
-fn has_room_for_bookkeeping() -> bool {
-    Vec::<u8>::new().try_reserve_exact(BOOKKEEPING_ROOM).is_ok()
 }
 
 fn context(name: Name) -> [u8; 16] {
@@ -192,6 +221,8 @@ impl<D: Disk> Store<D> {
             serial: 0,
             compressor: Box::default(),
             scratch: alloc::vec![0; SEGMENT].into_boxed_slice(),
+            spare: alloc::vec![0; SEGMENT].into_boxed_slice(),
+            bookkeeping_room: Vec::with_capacity(BOOKKEEPING_ROOM),
         }
     }
 
@@ -260,19 +291,19 @@ impl<D: Disk> Store<D> {
             return Err(StoreError::Full);
         }
         let name = self.oldest_in_memory().ok_or(StoreError::Full)?;
-        let Some(Place::Memory(packed, age)) = self.places.remove(&name) else {
+        let Some(Place::Memory(packed, age)) = self.places.get(&name) else {
             return Err(StoreError::Full);
         };
-        self.scratch[..packed.len()].copy_from_slice(&packed);
-        match self.write_out(name, packed.len()) {
+        let (length, age) = (packed.length, *age);
+        packed.unfold(&mut self.scratch);
+        match self.write_out(name, length) {
             Ok(extent) => {
-                self.memory -= packed.len();
+                self.memory -= length;
                 self.places.insert(name, Place::Disk(extent));
                 Ok(())
             }
             Err(e) => {
                 self.ages.push_front((age, name));
-                self.places.insert(name, Place::Memory(packed, age));
                 Err(e)
             }
         }
@@ -292,15 +323,13 @@ impl<D: Disk> Store<D> {
     }
 
     fn keep(&mut self, name: Name, length: usize) -> Option<Place> {
-        let mut packed = Vec::new();
-        packed.try_reserve_exact(length).ok()?;
+        let packed = Packed::new(&self.scratch[..length])?;
         self.drop_stale_ages();
         self.ages.try_reserve(1).ok()?;
-        packed.extend_from_slice(&self.scratch[..length]);
         self.memory += length;
         self.age += 1;
         self.ages.push_back((self.age, name));
-        Some(Place::Memory(packed.into_boxed_slice(), self.age))
+        Some(Place::Memory(packed, self.age))
     }
 
     fn pack(&mut self, data: &[u8; SEGMENT]) -> usize {
@@ -315,14 +344,19 @@ impl<D: Disk> Store<D> {
 
     pub fn put(&mut self, name: Name, data: &[u8; SEGMENT]) -> Result<(), StoreError> {
         self.remove(name);
-        if self.places.len() >= self.places_limit() || !has_room_for_bookkeeping() {
+        if self.places.len() >= self.places_limit() {
             return Err(StoreError::Full);
         }
+        self.bookkeeping_room
+            .try_reserve_exact(BOOKKEEPING_ROOM)
+            .map_err(|_| StoreError::Full)?;
         let place = match filled(data) {
             Some(word) => Place::Filled(word),
             None => self.place(name, data)?,
         };
+        self.bookkeeping_room = Vec::new();
         self.places.insert(name, place);
+        let _ = self.bookkeeping_room.try_reserve_exact(BOOKKEEPING_ROOM);
         Ok(())
     }
 
@@ -346,7 +380,46 @@ impl<D: Disk> Store<D> {
     }
 
     pub fn take(&mut self, name: Name, out: &mut [u8; SEGMENT]) -> Result<(), StoreError> {
-        let read = match self.places.get(&name).ok_or(StoreError::Absent)? {
+        let read = self.read(name, out);
+        if read.is_ok() {
+            self.remove(name);
+        }
+        read
+    }
+
+    pub fn trade(&mut self, wanted: Name, given: Name, data: &mut [u8; SEGMENT]) -> Result<(), StoreError> {
+        let mut spare = core::mem::take(&mut self.spare);
+        let traded = match spare.first_chunk_mut() {
+            Some(kept) => self.trade_keeping(wanted, given, data, kept),
+            None => Err(StoreError::Full),
+        };
+        self.spare = spare;
+        traded
+    }
+
+    fn trade_keeping(
+        &mut self,
+        wanted: Name,
+        given: Name,
+        data: &mut [u8; SEGMENT],
+        kept: &mut [u8; SEGMENT],
+    ) -> Result<(), StoreError> {
+        kept.copy_from_slice(data);
+        if let Err(e) = self.read(wanted, data) {
+            data.copy_from_slice(kept);
+            return Err(e);
+        }
+        self.remove(wanted);
+        let Err(refused) = self.put(given, kept) else {
+            return Ok(());
+        };
+        let restored = self.put(wanted, data);
+        data.copy_from_slice(kept);
+        Err(restored.err().map_or(refused, |_| StoreError::Lost))
+    }
+
+    fn read(&mut self, name: Name, out: &mut [u8; SEGMENT]) -> Result<(), StoreError> {
+        match self.places.get(&name).ok_or(StoreError::Absent)? {
             Place::Filled(word) => {
                 out.as_chunks_mut::<8>()
                     .0
@@ -354,16 +427,12 @@ impl<D: Disk> Store<D> {
                     .for_each(|chunk| *chunk = word.to_ne_bytes());
                 Ok(())
             }
-            Place::Memory(packed, _) => decompress(packed, out).ok_or(StoreError::Lost),
+            Place::Memory(packed, _) => decompress(packed.unfold(&mut self.scratch), out).ok_or(StoreError::Lost),
             Place::Disk(extent) => {
                 let extent = *extent;
                 self.read_back(name, extent, out)
             }
-        };
-        if read.is_ok() {
-            self.remove(name);
         }
-        read
     }
 
     fn read_back(&mut self, name: Name, extent: Extent, out: &mut [u8; SEGMENT]) -> Result<(), StoreError> {
@@ -385,7 +454,7 @@ impl<D: Disk> Store<D> {
 
     pub fn remove(&mut self, name: Name) {
         match self.places.remove(&name) {
-            Some(Place::Memory(packed, _)) => self.memory -= packed.len(),
+            Some(Place::Memory(packed, _)) => self.memory -= packed.length,
             Some(Place::Disk(extent)) => {
                 if let Some(backing) = &mut self.backing {
                     backing.map.mark(extent.first, extent.blocks(), false);

@@ -298,3 +298,27 @@ fn a_huge_range_is_discarded_at_once() {
     store.forget(1);
     assert_eq!(store.usage().segments, 1);
 }
+
+#[test]
+fn a_full_store_still_trades_one_segment_for_another() {
+    let mut random = Random(0x7ade);
+    let mut store: Store<Memory> = Store::new(&[3; 32], 2 * SEGMENT);
+    let kept = [noise(&mut random), noise(&mut random)];
+    assert!(store.attach(Memory::new(1 + SEGMENT / BLOCK)));
+    store.put(name(1, 0), &kept[0]).unwrap();
+    assert_eq!(store.put(name(1, 1), &kept[1]), Err(StoreError::Full));
+
+    let mut data = kept[1].clone();
+    store.trade(name(1, 0), name(1, 1), &mut data).unwrap();
+    assert!(data == kept[0]);
+
+    let mut missing = data.clone();
+    assert_eq!(
+        store.trade(name(1, 0), name(1, 2), &mut missing),
+        Err(StoreError::Absent)
+    );
+    assert!(missing == data);
+
+    store.take(name(1, 1), &mut data).unwrap();
+    assert!(data == kept[1]);
+}

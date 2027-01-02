@@ -148,6 +148,13 @@ impl Server for Swap {
         store.take(Name { owner, segment }, out).map_err(failure)
     }
 
+    fn trade(&mut self, caller: &Caller, wanted: u64, given: u64) -> Result<(), Error> {
+        let (owner, window, store) = self.session_of(caller.badge)?;
+        let data = window.bytes_mut().first_chunk_mut().ok_or(Error::Invalid)?;
+        let name = |segment| Name { owner, segment };
+        store.trade(name(wanted), name(given), data).map_err(failure)
+    }
+
     fn discard(&mut self, caller: &Caller, first: u64, count: u32) -> Result<(), Error> {
         let (owner, _, store) = self.session_of(caller.badge)?;
         let end = first.checked_add(count.into()).ok_or(Error::Invalid)?;
