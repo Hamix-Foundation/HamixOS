@@ -115,86 +115,75 @@ fn bracket(pattern: &[u8], c: u8, rules: &Rules) -> Option<(bool, usize)> {
     }
 }
 
-fn matches(pattern: &[u8], name: &[u8], mut n: usize, rules: &Rules) -> bool {
-    let mut p = 0;
-    while p < pattern.len() {
-        match pattern[p] {
-            b'*' => {
-                while pattern.get(p) == Some(&b'*') {
-                    p += 1;
-                }
-                if rules.hidden(name, n) {
-                    return false;
-                }
-                if p == pattern.len() {
-                    return !rules.pathname || rules.leading_dir || !name[n..].contains(&b'/');
-                }
-                let mut start = n;
-                loop {
-                    if matches(&pattern[p..], name, start, rules) {
-                        return true;
-                    }
-                    match name.get(start) {
-                        None => return false,
-                        Some(b'/') if rules.pathname => return false,
-                        Some(_) => start += 1,
-                    }
-                }
+fn element(pattern: &[u8], p: usize, name: &[u8], n: usize, rules: &Rules) -> Option<usize> {
+    let c = *name.get(n)?;
+    match pattern[p] {
+        b'?' => {
+            let refused = (c == b'/' && rules.pathname) || rules.hidden(name, n);
+            (!refused).then_some(p + 1)
+        }
+        b'[' => {
+            if (c == b'/' && rules.pathname) || rules.hidden(name, n) {
+                return None;
             }
-            b'?' => {
-                match name.get(n) {
-                    None => return false,
-                    Some(b'/') if rules.pathname => return false,
-                    Some(_) if rules.hidden(name, n) => return false,
-                    Some(_) => {}
-                }
-                n += 1;
-                p += 1;
-            }
-            b'[' => {
-                let Some(&c) = name.get(n) else {
-                    return false;
-                };
-                if (c == b'/' && rules.pathname) || rules.hidden(name, n) {
-                    return false;
-                }
-                match bracket(&pattern[p + 1..], c, rules) {
-                    Some((true, used)) => {
-                        p += 1 + used;
-                        n += 1;
-                    }
-                    Some((false, _)) => return false,
-                    None if c == b'[' => {
-                        p += 1;
-                        n += 1;
-                    }
-                    None => return false,
-                }
-            }
-            b'\\' if rules.escape && p + 1 < pattern.len() => {
-                if !name.get(n).is_some_and(|&c| rules.same(c, pattern[p + 1])) {
-                    return false;
-                }
-                p += 2;
-                n += 1;
-            }
-            literal => {
-                if !name.get(n).is_some_and(|&c| rules.same(c, literal)) {
-                    return false;
-                }
-                p += 1;
-                n += 1;
+            match bracket(&pattern[p + 1..], c, rules) {
+                Some((matched, used)) => matched.then_some(p + 1 + used),
+                None => (c == b'[').then_some(p + 1),
             }
         }
+        b'\\' if rules.escape && p + 1 < pattern.len() => rules.same(c, pattern[p + 1]).then_some(p + 2),
+        literal => rules.same(c, literal).then_some(p + 1),
     }
-    n == name.len() || (rules.leading_dir && name[n] == b'/')
+}
+
+struct Star {
+    after: usize,
+    start: usize,
+}
+
+fn matches(pattern: &[u8], name: &[u8], rules: &Rules) -> bool {
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<Star> = None;
+    loop {
+        if pattern.get(p) == Some(&b'*') {
+            while pattern.get(p) == Some(&b'*') {
+                p += 1;
+            }
+            if !rules.hidden(name, n) {
+                if p < pattern.len() {
+                    star = Some(Star { after: p, start: n });
+                    continue;
+                }
+                if !rules.pathname || rules.leading_dir || !name[n..].contains(&b'/') {
+                    return true;
+                }
+            }
+        } else if p == pattern.len() {
+            if n == name.len() || (rules.leading_dir && name[n] == b'/') {
+                return true;
+            }
+        } else if let Some(next) = element(pattern, p, name, n, rules) {
+            p = next;
+            n += 1;
+            continue;
+        }
+        let Some(last) = &mut star else {
+            return false;
+        };
+        match name.get(last.start) {
+            None => return false,
+            Some(b'/') if rules.pathname => return false,
+            Some(_) => last.start += 1,
+        }
+        (p, n) = (last.after, last.start);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fnmatch(pattern: *const c_char, name: *const c_char, flags: c_int) -> c_int {
     let pattern = unsafe { CStr::from_ptr(pattern) }.to_bytes();
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    match matches(pattern, name, 0, &Rules::of(flags)) {
+    match matches(pattern, name, &Rules::of(flags)) {
         true => 0,
         false => FNM_NOMATCH,
     }

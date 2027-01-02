@@ -6,8 +6,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use hxproto::cred::Credentials;
+use hxproto::drafts::Drafts;
 use hxproto::selftest::{Client, DATA_BYTES, Error, Extent, Grant, NAME_BYTES, PROTOCOL, Record, Server, Service, msg};
 use hxproto::transport::{Endpoint, Listener};
+use hxproto::window::ShellRight;
 use hxproto::{Bytes, Caller, Cap, Deferred, HELLO, ProtoError, REPLY, Request, Wire, role};
 use hxrt::ipc::{Msg, Notification};
 use hxrt::space;
@@ -207,6 +209,8 @@ fn main() -> i32 {
     badges(&client, ep);
     println!("hxproto-test: roles");
     roles();
+    shell_right();
+    drafts_of_the_gone();
     println!("hxproto-test: bytes");
     bytes(&client);
     println!("hxproto-test: structures");
@@ -246,6 +250,40 @@ fn badges(c: &Client, ep: Endpoint) {
     check!(c.whoami() == Ok(CLIENT_BADGE), "badged client");
     let plain = ok(Client::connect(ep), "connect unbadged");
     check!(plain.whoami() == Err(Error::Denied), "unbadged client");
+}
+
+fn drafts_of_the_gone() {
+    let mut drafts = Drafts::new(16);
+    check!(
+        drafts.stage(1, b"kept", true).is_ok() && drafts.stage(2, b"lost", true).is_ok(),
+        "two drafts are staged"
+    );
+    drafts.retain(|owner| owner == 1);
+    check!(
+        drafts.finish(1, b"!", true).is_ok_and(|m| m == b"kept!"),
+        "a living owner keeps its draft"
+    );
+    check!(
+        drafts.finish(2, b"!", true).is_ok_and(|m| m == b"!"),
+        "the draft of a gone owner is freed"
+    );
+}
+
+fn shell_right() {
+    let shell = role::badge_of(&Credentials::ROOT, 7);
+    let other = role::badge_of(&Credentials::ROOT, 8);
+    let mut right = ShellRight::default();
+    check!(
+        right.admits(shell) && right.admits(other),
+        "with no shell appointed anyone manages"
+    );
+    right.appoint(7);
+    check!(
+        right.admits(shell) && !right.admits(other) && !right.admits(CLIENT_BADGE),
+        "only the appointed shell manages"
+    );
+    right.appoint(0);
+    check!(right.admits(other), "a released right is free again");
 }
 
 fn roles() {

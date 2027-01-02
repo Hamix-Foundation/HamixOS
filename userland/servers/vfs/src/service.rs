@@ -25,7 +25,7 @@ use crate::clock::{self, Times};
 use crate::counter::{CounterId, Counters, Purpose};
 use crate::fifo::{Fifo, Fifos};
 use crate::fs::{Kind, Name, Owner};
-use crate::handles::{Access, Description, HANDLE_BADGE, HandleId, Object, Table};
+use crate::handles::{Access, Description, Event, HANDLE_BADGE, HandleId, Object, Table};
 use crate::locks::{Lock, Locks, Owner as LockOwner, Range};
 use crate::namespace::{Namespace, Parent, SYMLINK_LIMIT, Vnode};
 use crate::pipe::{End, Framing, Pipes, Wait};
@@ -438,6 +438,10 @@ impl Vfs {
 
     fn settle_locks(&mut self) {
         let events = self.table.take_events();
+        if events.iter().any(|event| matches!(event, Event::HandleClosed(_))) {
+            let table = &self.table;
+            self.drafts.retain(|badge| table.resolve(badge).is_ok());
+        }
         self.sleepers.settle(&events);
         self.changes.settle(&events);
         self.locks.settle(events);

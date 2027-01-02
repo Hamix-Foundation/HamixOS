@@ -6564,6 +6564,24 @@ static void long_options(void)
 	opterr = 1;
 }
 
+static void many_stars(void)
+{
+	const char *pattern = "*a*a*a*a*a*a*a*a*a*a*a*a*b";
+	char name[201];
+
+	memset(name, 'a', sizeof(name) - 1);
+	name[sizeof(name) - 1] = '\0';
+	check(fnmatch(pattern, name, 0) == FNM_NOMATCH, "many stars give up in time");
+	name[sizeof(name) - 2] = 'b';
+	check(fnmatch(pattern, name, 0) == 0, "many stars still match");
+	check(fnmatch("a*/*b", "ax/yb", FNM_PATHNAME) == 0 && fnmatch("a*b", "a/b", FNM_PATHNAME) == FNM_NOMATCH &&
+		      fnmatch("*ab", "aab", 0) == 0 && fnmatch("a*b*c", "abbbcbc", 0) == 0 &&
+		      fnmatch("*/*", "a/.b", FNM_PATHNAME | FNM_PERIOD) == FNM_NOMATCH &&
+		      fnmatch("*b", "abc/d", FNM_LEADING_DIR) == FNM_NOMATCH &&
+		      fnmatch("*c", "abc/d", FNM_LEADING_DIR) == 0,
+	      "stars going back");
+}
+
 static void globbing(void)
 {
 	glob_t g;
@@ -10384,6 +10402,7 @@ int main(int argc, char **argv)
 	printf("hxlibc-test: regular expressions\n");
 	regular_expressions();
 	long_options();
+	many_stars();
 	globbing();
 	conformance();
 	glibc_and_bsd_agree();

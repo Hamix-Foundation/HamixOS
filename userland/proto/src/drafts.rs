@@ -68,6 +68,11 @@ impl Drafts {
         Bytes::from_slice(&part).unwrap_or_default()
     }
 
+    pub fn retain(&mut self, live: impl Fn(usize) -> bool) {
+        self.outgoing.retain(|&owner, _| live(owner));
+        self.incoming.retain(|&owner, _| live(owner));
+    }
+
     pub fn forget(&mut self, owner: usize) {
         self.outgoing.remove(&owner);
         self.incoming.remove(&owner);
