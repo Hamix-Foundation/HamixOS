@@ -128,7 +128,11 @@ impl<H: Host> Interpreter<H> {
             Source::Region(node) => {
                 let region = self.region(node)?;
                 let end = at.checked_add(bytes).ok_or(Error::OutOfRange)?;
-                if end > region.length.next_multiple_of(bytes) {
+                if region
+                    .length
+                    .checked_next_multiple_of(bytes)
+                    .is_some_and(|whole| end > whole)
+                {
                     return Err(Error::OutOfRange);
                 }
                 let space = self.space_of(node, &region)?;

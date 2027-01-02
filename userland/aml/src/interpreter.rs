@@ -7,13 +7,14 @@ use crate::field::{read_bits, write_bits};
 use crate::namespace::{Field, Namespace, NodeId, Object, ROOT, Region, RegionSpace, Source};
 use crate::reader::{Path, Reader, starts_name};
 use crate::table::HEADER_BYTES;
-use crate::value::Value;
+use crate::value::{Cell as Holder, Value, Variable};
 use crate::{Error, Header, Host, Space, convert};
 
 const MOST_STEPS: u64 = 4_000_000;
 const DEEPEST_CALL: usize = 48;
-const DEEPEST_TERM: usize = 200;
+const DEEPEST_TERM: usize = 96;
 const LARGEST_OBJECT: u64 = 1 << 20;
+const MOST_COPIED: u64 = 1 << 26;
 const LONGEST_LOOP_US: u64 = 5_000_000;
 const REVISION: u64 = 2;
 const KNOWN_SYSTEMS: [&str; 12] = [
@@ -38,8 +39,6 @@ const ARGUMENT_FIRST: u8 = 0x68;
 const ARGUMENT_LAST: u8 = 0x6e;
 const LOCALS: usize = 8;
 const ARGUMENTS: usize = 7;
-
-type Variable = Rc<RefCell<Value>>;
 
 enum Flow {
     Next(Value),
@@ -68,7 +67,7 @@ impl Frame {
         Self {
             scope,
             locals: core::array::from_fn(|_| Variable::default()),
-            arguments: core::array::from_fn(|_| Rc::new(RefCell::new(given.next().unwrap_or_default()))),
+            arguments: core::array::from_fn(|_| Rc::new(Holder::new(given.next().unwrap_or_default()))),
         }
     }
 
@@ -85,6 +84,7 @@ pub struct Interpreter<H: Host> {
     pub host: H,
     pub(crate) names: Namespace,
     steps: u64,
+    copied: u64,
     calls: usize,
     terms: usize,
     is_wide: bool,
@@ -109,6 +109,7 @@ impl<H: Host> Interpreter<H> {
             host,
             names,
             steps: 0,
+            copied: 0,
             calls: 0,
             terms: 0,
             is_wide: true,
@@ -131,6 +132,7 @@ impl<H: Host> Interpreter<H> {
             self.is_wide = header.revision >= 2;
         }
         self.steps = 0;
+        self.copied = 0;
         let mut reader = Reader::new(code.into());
         let frame = Frame::new(ROOT, Vec::new());
         self.run_block(&mut reader, &frame).map(drop)
@@ -168,6 +170,7 @@ impl<H: Host> Interpreter<H> {
 
     pub fn run(&mut self, method: NodeId, arguments: Vec<Value>) -> Result<Value, Error> {
         self.steps = 0;
+        self.copied = 0;
         self.evaluate(method, arguments)
     }
 
@@ -246,7 +249,17 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    fn charge(&mut self, value: &Value) -> Result<(), Error> {
+        let size = value.size();
+        self.copied = self.copied.saturating_add(size);
+        match size > LARGEST_OBJECT || self.copied > MOST_COPIED {
+            true => Err(Error::TooLarge),
+            false => Ok(()),
+        }
+    }
+
     fn store(&mut self, target: &Target, value: Value, is_copy: bool) -> Result<(), Error> {
+        self.charge(&value)?;
         match target {
             Target::Discard => Ok(()),
             Target::Variable(variable) => {
@@ -454,7 +467,9 @@ impl<H: Host> Interpreter<H> {
             return Err(Error::TooLarge);
         }
         bytes.resize(bytes.len().max(size as usize), 0);
-        Ok(Value::buffer(bytes))
+        let made = Value::buffer(bytes);
+        self.charge(&made)?;
+        Ok(made)
     }
 
     fn package(&mut self, reader: &mut Reader, frame: &Frame, is_variable: bool) -> Result<Value, Error> {
@@ -474,7 +489,9 @@ impl<H: Host> Interpreter<H> {
             });
         }
         items.resize_with(count as usize, Value::default);
-        Ok(Value::package(items))
+        let made = Value::package(items);
+        self.charge(&made)?;
+        Ok(made)
     }
 
     fn create(&mut self, frame: &Frame, path: &Path, object: Object) -> Result<NodeId, Error> {
@@ -492,6 +509,7 @@ impl<H: Host> Interpreter<H> {
             0x08 => {
                 let path = reader.path()?;
                 let value = self.operand(reader, frame)?;
+                self.charge(&value)?;
                 self.create(frame, &path, Object::Value(value.detached()))?;
             }
             0x10 => {
