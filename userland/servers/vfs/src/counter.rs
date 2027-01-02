@@ -11,6 +11,7 @@ use crate::pipe::Wait;
 
 const COUNT_BYTES: usize = size_of::<u64>();
 const HIGHEST: u64 = u64::MAX - 1;
+const SHORTEST_REST_NS: u64 = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CounterId(usize);
@@ -167,6 +168,7 @@ impl Counters {
         if counter.value != 0 && counter.readers.is_empty() {
             let data = counter.take();
             counter.settle();
+            self.arm(time::ticks());
             return Ok(data);
         }
         if wait == Wait::Never {
@@ -231,22 +233,30 @@ impl Counters {
     }
 
     pub fn expire(&mut self) {
-        let Some(timer) = &self.timer else { return };
+        if self.timer.is_none() {
+            return;
+        }
         let now = time::ticks();
         for counter in self.counters.iter_mut().flatten() {
             if counter.expire(now) {
                 counter.settle();
             }
         }
+        self.arm(now);
+    }
+
+    fn arm(&self, now: u64) {
+        let Some(timer) = &self.timer else { return };
         let next = self
             .counters
             .iter()
             .flatten()
+            .filter(|c| c.value == 0)
             .map(|c| c.alarm.deadline)
             .filter(|&deadline| deadline != 0)
             .min();
         if let Some(deadline) = next {
-            timer.at(deadline);
+            timer.at(deadline.max(now.saturating_add(time::ns_to_ticks(SHORTEST_REST_NS))));
         }
     }
 

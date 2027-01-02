@@ -310,7 +310,7 @@ fn current(entry: &mut Entry) -> Result<Itimerspec, Errno> {
 
 fn set(timer: TimerT, flags: c_int, value: &Itimerspec) -> Result<Itimerspec, Errno> {
     let index = index_of(timer)?;
-    let interval = ticks_of(value.it_interval.to_ns()?);
+    let interval = time::period_of(ticks_of(value.it_interval.to_ns()?));
     let disarm = value.it_value.to_ns()? == 0;
     TIMERS.with(|t| {
         let entry = t[index].as_mut().ok_or(Errno(EINVAL))?;

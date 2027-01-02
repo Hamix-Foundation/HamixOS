@@ -61,7 +61,7 @@ fn read_real() -> Result<Itimerval, Errno> {
 
 fn arm_real(new: Itimerval) -> Result<Itimerval, Errno> {
     let value = to_ticks(new.it_value)?;
-    let interval = to_ticks(new.it_interval)?;
+    let interval = time::period_of(to_ticks(new.it_interval)?);
     let old = read_real()?;
     let runtime = ensure_running()?;
     let armed = match value {

@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 
+use microhx_sys::abi::object::MIN_TIMER_PERIOD_US;
 use microhx_sys::abi::{CPtr, Error, ObjectType};
 use microhx_sys::invoke::{timer_arm, timer_cancel, timer_set_notification};
 
@@ -36,6 +37,13 @@ pub fn ticks_to_ns(ticks: u64) -> u64 {
 pub fn ns_to_ticks(ns: u64) -> u64 {
     let ticks = (u128::from(ns) * u128::from(frequency())).div_ceil(u128::from(NANOS_PER_SECOND));
     u64::try_from(ticks).unwrap_or(u64::MAX)
+}
+
+pub fn period_of(ticks: u64) -> u64 {
+    match ticks {
+        0 => 0,
+        _ => ticks.max(ns_to_ticks(MIN_TIMER_PERIOD_US as u64 * 1000)),
+    }
 }
 
 pub fn monotonic_ns() -> u64 {
