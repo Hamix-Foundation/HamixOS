@@ -348,3 +348,9 @@ fn strips_paint_the_same_picture() {
     strips.iter_mut().for_each(paint);
     assert_eq!(whole, pieces);
 }
+
+#[test]
+fn a_rectangle_from_outside_is_held_within_reach() {
+    let wild = Rect::new(i32::MAX, i32::MIN, u32::MAX, 5);
+    assert_eq!(wild.held_within(100), Rect::new(100, -100, 100, 5));
+}

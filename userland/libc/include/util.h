@@ -32,6 +32,7 @@ int humanize_number(char *out, size_t size, int64_t number, const char *unit, in
 int expand_number(const char *text, uint64_t *out);
 
 int hxseat_give(uid_t user);
+int hxseat_shell(pid_t process);
 
 #define HXSLOT_MENU 0
 #define HXSLOT_KERNEL 1

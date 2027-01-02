@@ -548,6 +548,7 @@ util.h humanize_number
 sys/futex.h hx_futex_wait
 sys/futex.h hx_futex_wake
 util.h hxseat_give
+util.h hxseat_shell
 util.h hxslot_active
 util.h hxslot_capacity
 util.h hxslot_finish

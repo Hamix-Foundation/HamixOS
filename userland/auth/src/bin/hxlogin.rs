@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hxauth::accounts::Standing;
 use hxauth::greeter::Ending;
-use hxauth::mode::Mode;
+use hxauth::mode::{DESKTOP, Mode};
 use hxauth::{accounts, greeter, password, session, setup, tty};
 use hxposix::system::{Severity, ask_init, log_authentication};
 use hxposix::{confine, fd, process, terminal, user};
@@ -117,6 +117,11 @@ fn enter(u: &user::User, command: &[String]) -> ! {
     session::enter_home(u);
     let mut env = session::login_environment(u);
     env.extend(session::open_seat(u));
+    match command {
+        [] => session::appoint_shell(None),
+        [program, ..] if program == DESKTOP => session::appoint_shell(Some(process::id())),
+        _ => {}
+    }
     match command {
         [] => session::start_shell("login", u, true, env, &[]),
         _ => session::start_command("login", u, &env, command),

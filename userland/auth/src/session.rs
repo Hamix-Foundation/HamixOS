@@ -111,6 +111,12 @@ pub fn open_seat(u: &User) -> Option<String> {
     }
 }
 
+pub fn appoint_shell(process: Option<hxposix::process::Pid>) {
+    if let Err(e) = hxposix::system::appoint_shell(process.unwrap_or(0)) {
+        eprintln!("login: the display keeps its shell: {}", e.describe());
+    }
+}
+
 pub fn start_command(program: &str, u: &User, env: &[String], argv: &[String]) -> ! {
     if let Err(e) = user::become_user(u) {
         crate::fail(program, &format!("cannot become {}: {}", u.name, e.describe()));

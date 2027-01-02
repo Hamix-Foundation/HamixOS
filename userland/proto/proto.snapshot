@@ -567,7 +567,7 @@ protocol hxswap 1.0
   error 13 NoMemory
   error 15 Io
   error 20 NotPermitted
-protocol hxwin 1.13
+protocol hxwin 1.14
   struct Size { width: u32, height: u32 }
   struct Event { kind: u8, surface: u32, x: i32, y: i32, code: u16, value: u32 }
   struct Area { x: i32, y: i32, width: u32, height: u32 }
@@ -620,6 +620,7 @@ protocol hxwin 1.13
   message 56 brightness() -> u8
   message 57 set_brightness(percent: u8) -> ()
   message 58 set_rest(idle_seconds: u32) -> ()
+  message 59 appoint_shell(process: u64) -> ()
   error 1 NoMemory
   error 2 NoScreen
   error 3 TooManySessions

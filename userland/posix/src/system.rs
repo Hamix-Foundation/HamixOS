@@ -172,6 +172,13 @@ pub enum Seat {
     NoDisplay,
 }
 
+pub fn appoint_shell(process: crate::process::Pid) -> Result<()> {
+    match check(unsafe { ffi::hxseat_shell(process) }) {
+        Err(Errno(ENODEV)) => Ok(()),
+        appointed => appointed.map(drop),
+    }
+}
+
 pub fn give_seat(user: u32) -> Result<Seat> {
     match check(unsafe { ffi::hxseat_give(user) }) {
         Err(Errno(ENODEV)) => Ok(Seat::NoDisplay),

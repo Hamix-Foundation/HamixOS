@@ -16,7 +16,7 @@ use hxproto::window::{
     CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
     LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS,
     MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCROLL, SCROLL_MOVED, SCROLL_RELEASED,
-    SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED,
+    SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, ShellRight, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED,
     TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
@@ -58,6 +58,7 @@ const PLAIN_EFFECTS: Effects = Effects {
     lifts_windows: true,
 };
 const DIMMED: u32 = 96;
+const FARTHEST: u16 = 32_767;
 const INVITATION_NS: u64 = 10_000_000_000;
 
 fn eased(elapsed: u64, span: u64) -> u32 {
@@ -239,6 +240,7 @@ pub struct Display {
     seat: Option<u32>,
     invitation: Option<Invitation>,
     manager: Option<u32>,
+    shell: ShellRight,
     outline: Option<(u32, Rect)>,
     confined: Option<(u32, u8)>,
     raw: (i32, i32),
@@ -299,6 +301,7 @@ impl Display {
             focus: None,
             focused_before: Vec::new(),
             manager: None,
+            shell: ShellRight::default(),
             outline: None,
             hover: None,
             held_on: None,
@@ -1554,6 +1557,7 @@ impl Display {
         }
         if self.seat.replace(user) != Some(user) {
             self.clipboard.clear();
+            self.shell = ShellRight::default();
             let ended: Vec<usize> = self
                 .sessions
                 .iter()
@@ -1562,6 +1566,21 @@ impl Display {
                 .collect();
             ended.into_iter().for_each(|badge| self.end_session(badge));
             println!("hxdisplay: the seat belongs to user {user}");
+        }
+        Ok(())
+    }
+
+    fn appoint_shell(&mut self, lobby: usize, process: u64) -> Result<(), Error> {
+        if !role::is_superuser(lobby) || self.sessions.contains_key(&lobby) {
+            return Err(Error::NotPermitted);
+        }
+        self.shell.appoint(process);
+        let is_usurped = self
+            .manager_session()
+            .and_then(|badge| self.sessions.get(&badge))
+            .is_some_and(|session| !self.shell.admits(session.lobby));
+        if is_usurped {
+            self.manager = None;
         }
         Ok(())
     }
@@ -1810,7 +1829,7 @@ impl Display {
 
     fn set_outline(&mut self, badge: usize, surface: u32, frame: Rect) -> Result<(), Error> {
         self.owned(badge, surface)?;
-        let shown = (!frame.is_empty()).then_some((surface, frame));
+        let shown = (!frame.is_empty()).then_some((surface, frame.held_within(FARTHEST)));
         self.replace_outline(shown);
         Ok(())
     }
@@ -1978,8 +1997,9 @@ impl Display {
         self.drop_act(surface);
         let s = self.owned(badge, surface)?;
         let old = s.area();
-        s.x = x;
-        s.y = y;
+        let held = Rect::new(x, y, 0, 0).held_within(FARTHEST);
+        s.x = held.x;
+        s.y = held.y;
         let new = s.area();
         if is_leaving || self.stack.contains(&surface) {
             self.damage.add(old);
@@ -2085,6 +2105,10 @@ impl Display {
 
     fn manage(&mut self, badge: usize, surface: u32) -> Result<(), Error> {
         self.owned(badge, surface)?;
+        let lobby = self.session(badge)?.lobby;
+        if !self.shell.admits(lobby) {
+            return Err(Error::NotPermitted);
+        }
         match self.manager.filter(|&m| m != surface && self.surfaces.contains_key(&m)) {
             Some(_) => Err(Error::Taken),
             None => {
@@ -2166,6 +2190,10 @@ impl Server for Windows {
 
     fn seat(&mut self, caller: &Caller, user: u32) -> Result<(), Error> {
         self.0.lock().assign_seat(caller.badge, user)
+    }
+
+    fn appoint_shell(&mut self, caller: &Caller, process: u64) -> Result<(), Error> {
+        self.0.lock().appoint_shell(caller.badge, process)
     }
 
     fn invite(&mut self, caller: &Caller, process: u64) -> Result<(), Error> {

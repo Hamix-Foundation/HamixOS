@@ -261,6 +261,7 @@ unsafe extern "C" {
     pub fn getsid(pid: Pid) -> Pid;
     pub fn openlog(ident: *const c_char, options: c_int, facility: c_int);
     pub fn hxseat_give(user: u32) -> c_int;
+    pub fn hxseat_shell(process: Pid) -> c_int;
     pub fn hxwlan_scan() -> c_int;
     pub fn hxwlan_network(position: c_uint, out: *mut crate::wireless::NetworkRecord) -> c_int;
     pub fn hxwlan_state(out: *mut crate::wireless::StateRecord) -> c_int;

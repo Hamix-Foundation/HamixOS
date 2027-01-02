@@ -26,6 +26,11 @@ const ANCHOR_LEFT: [u32; 3] = [3, 5, 6];
 const ANCHOR_RIGHT: [u32; 3] = [4, 7, 8];
 const FLIP_X: u32 = 4;
 const FLIP_Y: u32 = 8;
+const FARTHEST: i32 = 32_767;
+
+fn held_within_reach(value: i32) -> i32 {
+    value.clamp(-FARTHEST, FARTHEST)
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Positioner {
@@ -607,13 +612,18 @@ impl<'c> Client<'c> {
                 self.forget(object);
             }
             1 => {
-                p.size = (args.int()?, args.int()?);
+                p.size = (held_within_reach(args.int()?), held_within_reach(args.int()?));
                 if p.size.0 <= 0 || p.size.1 <= 0 {
                     return Err(invalid(object, "positioner size must be positive"));
                 }
             }
             2 => {
-                p.anchor_rect = (args.int()?, args.int()?, args.int()?, args.int()?);
+                p.anchor_rect = (
+                    held_within_reach(args.int()?),
+                    held_within_reach(args.int()?),
+                    held_within_reach(args.int()?),
+                    held_within_reach(args.int()?),
+                );
                 if p.anchor_rect.2 < 0 || p.anchor_rect.3 < 0 {
                     return Err(invalid(object, "anchor rectangle must not be negative"));
                 }
@@ -621,7 +631,7 @@ impl<'c> Client<'c> {
             3 => p.anchor = args.uint()?.min(8),
             4 => p.gravity = args.uint()?.min(8),
             5 => p.adjustment = args.uint()?,
-            6 => p.offset = (args.int()?, args.int()?),
+            6 => p.offset = (held_within_reach(args.int()?), held_within_reach(args.int()?)),
             7 => {}
             8 => {
                 let _size = (args.int()?, args.int()?);

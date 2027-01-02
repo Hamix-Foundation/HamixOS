@@ -1,4 +1,4 @@
-use crate::{Bytes, Cap};
+use crate::{Bytes, Cap, role};
 
 pub const SERVICE: &str = "/svc/display";
 pub const MAX_SESSIONS: usize = 32;
@@ -8,6 +8,22 @@ pub const CLIP_CHUNK: usize = 768;
 pub const CLIP_MAX: usize = 64 * 1024;
 pub const TITLE_MAX: usize = 96;
 pub const APP_MAX: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShellRight {
+    appointed: Option<usize>,
+}
+
+impl ShellRight {
+    pub fn appoint(&mut self, process: u64) {
+        self.appointed = (process != 0).then(|| role::process_tag(process));
+    }
+
+    pub fn admits(&self, lobby: usize) -> bool {
+        self.appointed
+            .is_none_or(|appointed| role::process_of(lobby) == Some(appointed))
+    }
+}
 
 pub const KEY: u8 = 1;
 pub const MOTION: u8 = 2;
@@ -240,7 +256,7 @@ pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 13);
+    version (1, 14);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -309,5 +325,6 @@ crate::protocol! {
         56 brightness() -> u8;
         57 set_brightness(percent: u8) -> ();
         58 set_rest(idle_seconds: u32) -> ();
+        59 appoint_shell(process: u64) -> ();
     }
 }

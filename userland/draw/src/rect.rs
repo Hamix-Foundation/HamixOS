@@ -71,6 +71,17 @@ impl Rect {
         )
     }
 
+    pub fn held_within(&self, reach: u16) -> Self {
+        let span = u32::from(reach);
+        let reach = i32::from(reach);
+        Self::new(
+            self.x.clamp(-reach, reach),
+            self.y.clamp(-reach, reach),
+            self.width.min(span),
+            self.height.min(span),
+        )
+    }
+
     pub fn area(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
