@@ -244,7 +244,7 @@ pub struct CProgram {
     pub link: CLink,
 }
 
-pub const C_PROGRAMS: [CProgram; 9] = [
+pub const C_PROGRAMS: [CProgram; 10] = [
     CProgram {
         source: "userland/libc/loader/ld-hamix.c",
         bin: "ld-hamix",
@@ -297,6 +297,12 @@ pub const C_PROGRAMS: [CProgram; 9] = [
         source: "userland/servers/wayland/test/client.c",
         bin: "hxwayland-test",
         path: "bin/hxwayland-test",
+        link: CLink::Program,
+    },
+    CProgram {
+        source: "userland/servers/wayland/test/storm.c",
+        bin: "hxwayland-storm",
+        path: "bin/hxwayland-storm",
         link: CLink::Program,
     },
 ];
