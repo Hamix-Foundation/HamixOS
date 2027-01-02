@@ -1038,12 +1038,7 @@ impl Ui {
             };
             size = (w + with_icon, h.max(icon));
         }
-        let visible: Vec<NodeId> = node
-            .children
-            .iter()
-            .copied()
-            .filter(|&c| !self.styles[c].hidden)
-            .collect();
+        let visible = self.visible(id);
         if visible.is_empty() {
             return size;
         }
@@ -1086,11 +1081,11 @@ impl Ui {
     }
 
     fn grown(&self, children: &[NodeId], free: u32) -> Vec<u32> {
-        let total: u32 = children.iter().map(|&c| self.nodes[c].spec.grow).sum();
-        let last = children.iter().rposition(|&c| self.nodes[c].spec.grow > 0);
+        let total: u32 = children.iter().map(|&c| self.growth(c)).sum();
+        let last = children.iter().rposition(|&c| self.growth(c) > 0);
         let mut handed = 0;
         let share = |(i, &child): (usize, &NodeId)| {
-            let extra = match self.nodes[child].spec.grow {
+            let extra = match self.growth(child) {
                 0 => 0,
                 _ if Some(i) == last => free - handed,
                 grow => free * grow / total,
@@ -1121,12 +1116,17 @@ impl Ui {
     }
 
     fn visible(&self, id: NodeId) -> Vec<NodeId> {
-        self.nodes[id]
-            .children
-            .iter()
-            .copied()
-            .filter(|&c| !self.styles[c].hidden)
-            .collect()
+        let children = self.nodes[id].children.iter().copied();
+        let mut visible: Vec<NodeId> = children.filter(|&c| !self.styles[c].hidden).collect();
+        visible.sort_by_key(|&c| self.styles[c].order);
+        if self.styles[id].reversed {
+            visible.reverse();
+        }
+        visible
+    }
+
+    fn growth(&self, id: NodeId) -> u32 {
+        self.styles[id].grow.unwrap_or(self.nodes[id].spec.grow)
     }
 
     fn grid_heights(&self, cells: &[NodeId], columns: usize, width: Option<u32>) -> Vec<u32> {
@@ -1196,15 +1196,7 @@ impl Ui {
             self.arrange_grid(id, inner, cell, style.gap);
             return;
         }
-        let mut visible: Vec<NodeId> = self.nodes[id]
-            .children
-            .iter()
-            .copied()
-            .filter(|&c| !self.styles[c].hidden)
-            .collect();
-        if style.reversed {
-            visible.reverse();
-        }
+        let visible = self.visible(id);
         let child_width = match direction {
             Direction::Column => Some(inner.width),
             Direction::Row => None,

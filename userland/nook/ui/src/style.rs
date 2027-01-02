@@ -12,6 +12,9 @@ pub const DEFAULT_FONT_SIZE: u32 = 14;
 pub const DEFAULT_ICON_SIZE: u32 = 18;
 const BOLD_WEIGHT: u32 = 600;
 const MAX_TRANSITION_MS: f32 = 2000.0;
+const MOST_GROWTH: u32 = 100;
+pub const TRACKING_UNIT: f32 = 100.0;
+const MOST_TRACKING: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edges {
@@ -60,14 +63,89 @@ impl Borders {
     }
 }
 
+pub const FULL_WEIGHT: u32 = 256;
+const MOST_STOPS: usize = 6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stop {
+    pub at: u32,
+    pub color: Color,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ramp {
+    stops: [Stop; MOST_STOPS],
+    len: usize,
+}
+
+impl Ramp {
+    pub fn new(stops: &[Stop]) -> Option<Self> {
+        let in_order = stops.is_sorted_by_key(|stop| stop.at);
+        if stops.is_empty() || stops.len() > MOST_STOPS || !in_order {
+            return None;
+        }
+        let mut ramp = Self {
+            len: stops.len(),
+            ..Self::default()
+        };
+        ramp.stops[..stops.len()].copy_from_slice(stops);
+        Some(ramp)
+    }
+
+    pub fn solid(color: Color) -> Self {
+        let mut ramp = Self {
+            len: 1,
+            ..Self::default()
+        };
+        ramp.stops[0].color = color;
+        ramp
+    }
+
+    pub fn stops(&self) -> &[Stop] {
+        &self.stops[..self.len]
+    }
+
+    pub fn at(&self, weight: u32) -> Color {
+        let stops = self.stops();
+        let next = stops.partition_point(|stop| stop.at <= weight);
+        match (next.checked_sub(1).and_then(|i| stops.get(i)), stops.get(next)) {
+            (Some(before), Some(after)) => before.color.mix(
+                after.color,
+                (weight - before.at) * FULL_WEIGHT / (after.at - before.at).max(1),
+            ),
+            (Some(only), None) | (None, Some(only)) => only.color,
+            (None, None) => Color::TRANSPARENT,
+        }
+    }
+
+    pub fn mix(&self, other: &Self, weight: u32) -> Self {
+        let mut mixed = match self.len > other.len {
+            true => *self,
+            false => *other,
+        };
+        for stop in &mut mixed.stops[..mixed.len] {
+            stop.color = self.at(stop.at).mix(other.at(stop.at), weight);
+        }
+        mixed
+    }
+
+    fn reversed(mut self) -> Self {
+        let stops = &mut self.stops[..self.len];
+        stops.reverse();
+        for stop in stops {
+            stop.at = FULL_WEIGHT - stop.at;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fill {
     #[default]
     None,
     Solid(Color),
     Gradient {
-        from: Color,
-        to: Color,
+        ramp: Ramp,
         axis: Axis,
     },
 }
@@ -127,6 +205,9 @@ pub struct Style {
     pub cursor: Option<Cursor>,
     pub radii: Radii,
     pub reversed: bool,
+    pub order: i32,
+    pub grow: Option<u32>,
+    pub tracking: i32,
     pub variables: Variables,
 }
 
@@ -160,6 +241,9 @@ impl Default for Style {
             cursor: None,
             radii: Radii::default(),
             reversed: false,
+            order: 0,
+            grow: None,
+            tracking: 0,
             variables: Rc::default(),
         }
     }
@@ -309,6 +393,50 @@ fn transition(value: &str) -> Option<Transition> {
     })
 }
 
+fn tracking(value: &str, font_size: u32) -> Option<i32> {
+    let word = value.trim();
+    if matches!(word, "normal" | "0") {
+        return Some(0);
+    }
+    let pixels = match word.strip_suffix("em") {
+        Some(number) => number.parse::<f32>().ok()? * font_size as f32,
+        None => word.strip_suffix("px")?.parse::<f32>().ok()?,
+    };
+    (-MOST_TRACKING..=MOST_TRACKING)
+        .contains(&pixels)
+        .then_some((pixels * TRACKING_UNIT) as i32)
+}
+
+fn stop(text: &str, usual: u32, current: Color) -> Option<Stop> {
+    let parts = words(text);
+    let (shade, place) = match parts.as_slice() {
+        [shade] => (*shade, None),
+        [shade, place] => (*shade, Some(*place)),
+        _ => return None,
+    };
+    let at = match place {
+        Some(place) => {
+            let share = place.strip_suffix('%')?.parse::<f32>().ok()?;
+            (share.clamp(0.0, 100.0) * FULL_WEIGHT as f32 / 100.0) as u32
+        }
+        None => usual,
+    };
+    Some(Stop {
+        at,
+        color: color(shade, current)?,
+    })
+}
+
+fn ramp(stops: &[&str], current: Color) -> Option<Ramp> {
+    let last = (stops.len() as u32).saturating_sub(1).max(1);
+    let stops: Option<Vec<Stop>> = stops
+        .iter()
+        .zip(0..)
+        .map(|(text, i)| stop(text, i * FULL_WEIGHT / last, current))
+        .collect();
+    Ramp::new(&stops?)
+}
+
 fn fill(value: &str, current: Color) -> Option<Fill> {
     let value = value.trim();
     if value == "none" {
@@ -316,29 +444,20 @@ fn fill(value: &str, current: Color) -> Option<Fill> {
     }
     if let Some(args) = function(value, "linear-gradient") {
         let parts = split_top(args, ',');
-        let (axis, stops) = match parts.first().and_then(|p| p.strip_prefix("to ")) {
-            Some(direction) => (
-                match direction.trim() {
-                    "right" | "left" => Axis::Horizontal,
-                    "bottom" | "top" => Axis::Vertical,
-                    _ => return None,
-                },
-                &parts[1..],
-            ),
-            None => (Axis::Vertical, &parts[..]),
+        let direction = parts.first()?.trim();
+        let (axis, is_backwards, stops) = match direction {
+            "to bottom" | "180deg" => (Axis::Vertical, false, &parts[1..]),
+            "to top" | "0deg" => (Axis::Vertical, true, &parts[1..]),
+            "to right" | "90deg" => (Axis::Horizontal, false, &parts[1..]),
+            "to left" | "270deg" => (Axis::Horizontal, true, &parts[1..]),
+            _ => (Axis::Vertical, false, &parts[..]),
         };
-        let reversed = parts.first().is_some_and(|p| matches!(p.trim(), "to left" | "to top"));
-        let first = stops
-            .first()
-            .and_then(|w| words(w).first().and_then(|c| color(c, current)))?;
-        let last = stops
-            .last()
-            .and_then(|w| words(w).first().and_then(|c| color(c, current)))?;
-        let (from, to) = match reversed {
-            true => (last, first),
-            false => (first, last),
+        let forward = ramp(stops, current)?;
+        let ramp = match is_backwards {
+            true => forward.reversed(),
+            false => forward,
         };
-        return Some(Fill::Gradient { from, to, axis });
+        return Some(Fill::Gradient { ramp, axis });
     }
     let words = words(value);
     let found = words.iter().find_map(|w| color(w, current))?;
@@ -407,6 +526,7 @@ impl Style {
             bold: parent.bold,
             mono: parent.mono,
             uppercase: parent.uppercase,
+            tracking: parent.tracking,
             icon_size: parent.icon_size,
             text_align: parent.text_align,
             text_shadow: parent.text_shadow,
@@ -482,6 +602,9 @@ impl Style {
                     _ => return None,
                 }
             }
+            "order" => self.order = value.trim().parse().ok()?,
+            "flex-grow" => self.grow = Some(value.trim().parse::<u32>().ok().filter(|&g| g <= MOST_GROWTH)?),
+            "letter-spacing" => self.tracking = tracking(value, font)?,
             "cursor" => self.cursor = Some(Cursor::parse(value)?),
             "text-transform" => {
                 self.uppercase = match value.trim() {

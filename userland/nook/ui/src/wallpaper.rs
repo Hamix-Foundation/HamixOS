@@ -16,7 +16,7 @@ const fn wallpaper(id: &'static str, name: &'static str, origin: &'static str) -
     Wallpaper { id, name, origin }
 }
 
-pub const WALLPAPERS: [Wallpaper; 8] = [
+pub const WALLPAPERS: [Wallpaper; 14] = [
     wallpaper("facets", "Facets", "HamixOS"),
     wallpaper("graphite", "Graphite", "HamixOS"),
     wallpaper(
@@ -41,6 +41,36 @@ pub const WALLPAPERS: [Wallpaper; 8] = [
     ),
     wallpaper("sunrise", "Sunrise", "Claude Monet, Impression, Sunrise, 1872"),
     wallpaper("earthrise", "Earthrise", "NASA, William Anders, Apollo 8, 1968"),
+    wallpaper(
+        "dnieper-morning",
+        "Dnieper Morning",
+        "Arkhip Kuindzhi, Dnieper in the Morning, 1881",
+    ),
+    wallpaper(
+        "lake-george",
+        "Lake George",
+        "John Frederick Kensett, Lake George, 1869",
+    ),
+    wallpaper(
+        "wilderness",
+        "Wilderness",
+        "Sanford Robinson Gifford, A Wilderness, 1860",
+    ),
+    wallpaper(
+        "yosemite",
+        "Yosemite",
+        "Albert Bierstadt, Looking Down Yosemite Valley, 1865",
+    ),
+    wallpaper(
+        "golden-bay",
+        "Golden Bay",
+        "Sanford Robinson Gifford, Sunset over New York Bay, 1873",
+    ),
+    wallpaper(
+        "shrewsbury",
+        "Shrewsbury River",
+        "John Frederick Kensett, View of the Shrewsbury River, 1859",
+    ),
 ];
 
 impl Wallpaper {

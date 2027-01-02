@@ -1,0 +1,44 @@
+@import "../Nook-Walnut/nook.css";
+
+:root {
+  --window: #eae1d3;
+  --view: #faf6ee;
+  --text: #2f261e;
+  --muted: #6b5b4a;
+  --disabled-text: #a3937f;
+  --border: #c4b299;
+  --edge: #bfae97;
+  --edge-soft: #bfae9799;
+  --drop: #00000066;
+  --accent-deep: color-mix(in srgb, var(--accent), black 38%);
+  --danger: #a83a2a;
+  --danger-text: #ffffff;
+  --folder: #c98a2b;
+  --selection-inactive-text: #2f261e;
+  --button-bg: #fffdf8;
+  --button-hover-bg: #ffffff;
+  --button-pressed-bg: #dccfbb;
+  --flat-hover-bg: #0000000f;
+  --flat-pressed-bg: #0000001a;
+  --title-bg: #eae1d3;
+  --title-idle-bg: #eae1d3;
+  --check-bg: #fdf9f1;
+  --tab-bg: #eae1d3;
+  --track-bg: #00000017;
+  --row-hover: #0000000a;
+  --thumb: #00000038;
+  --popover: #f6efe3;
+  --chosen-bg: color-mix(in srgb, var(--accent) 38%, transparent);
+  --raised: #f0e8db;
+  --row-line: #0000000d;
+  --panel-bg: #efe6d9f2;
+  --button-edge: #00000024;
+  --chip-bg: color-mix(in srgb, var(--accent) 50%, transparent);
+  --knob: #8b7a66;
+  --knob-on: #ffffff;
+  --gleam: #ffffff99;
+}
+
+button.side-item:checked, button.side-item:active, list.places item.side-item:checked { icon-color: var(--accent-deep); }
+entry, box.path, toolbar label.location, label.search { background: #fffdf8; }
+scale thumb, scale:hover thumb { border-color: var(--button-edge); }

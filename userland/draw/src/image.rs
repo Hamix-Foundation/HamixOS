@@ -247,6 +247,10 @@ impl<'a> ImageMut<'a> {
     }
 
     pub fn gradient(&mut self, area: Rect, from: Color, to: Color, axis: Axis) {
+        self.shade(area, axis, |weight| from.mix(to, weight));
+    }
+
+    pub fn shade(&mut self, area: Rect, axis: Axis, color_at: impl Fn(u32) -> Color) {
         let clip = area.intersect(&self.clip);
         if clip.is_empty() {
             return;
@@ -255,7 +259,7 @@ impl<'a> ImageMut<'a> {
             Axis::Vertical => area.height,
             Axis::Horizontal => area.width,
         };
-        let at = |offset: i64| from.mix(to, (offset * i64::from(FULL_COVER) / i64::from(span.max(2) - 1)) as u32);
+        let at = |offset: i64| color_at((offset * i64::from(FULL_COVER) / i64::from(span.max(2) - 1)) as u32);
         for y in clip.y..clip.y + clip.height as i32 {
             let row = self.span(clip.x as u32, y as u32, clip.width as usize);
             match axis {

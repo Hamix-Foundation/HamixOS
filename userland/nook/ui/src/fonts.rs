@@ -7,7 +7,7 @@ use core::cell::RefCell;
 use hxdraw::{Color, Font, ImageMut, Mask, Path, Rect, Transform, text_width};
 use hxfont::{Psf, TERMINUS, TrueType};
 
-use crate::style::Style;
+use crate::style::{Style, TRACKING_UNIT};
 
 pub const LINE_GAP: u32 = 4;
 const ELLIPSIS: &str = "...";
@@ -78,13 +78,21 @@ impl Face {
         f(entry)
     }
 
-    fn width(&self, size: u32, text: &str) -> f32 {
+    fn width(&self, size: u32, tracking: f32, text: &str) -> f32 {
         text.chars()
-            .map(|c| self.with_glyph(self.glyph_of(c), size, |g| g.advance))
+            .map(|c| self.with_glyph(self.glyph_of(c), size, |g| g.advance) + tracking)
             .sum()
     }
 
-    fn draw(&self, size: u32, target: &mut ImageMut, x: i32, y: i32, text: &str, color: Color) -> Rect {
+    fn draw(
+        &self,
+        (size, tracking): (u32, f32),
+        target: &mut ImageMut,
+        at: (i32, i32),
+        text: &str,
+        color: Color,
+    ) -> Rect {
+        let (x, y) = at;
         let baseline = y + self.ascent(size);
         let mut pen = x as f32;
         for c in text.chars() {
@@ -94,7 +102,7 @@ impl Face {
                 }
                 g.advance
             });
-            pen += advance;
+            pen += advance + tracking;
         }
         Rect::new(x, y, (pen - x as f32 + 0.5) as u32, self.line_height(size))
     }
@@ -133,8 +141,16 @@ impl Fonts {
 }
 
 enum Renderer<'f> {
-    Vector { face: &'f Face, size: u32, fake_bold: bool },
-    Bitmap { font: Font<'static>, bold: bool },
+    Vector {
+        face: &'f Face,
+        size: u32,
+        fake_bold: bool,
+        tracking: f32,
+    },
+    Bitmap {
+        font: Font<'static>,
+        bold: bool,
+    },
 }
 
 pub struct Text<'a> {
@@ -158,6 +174,7 @@ impl<'a> Text<'a> {
                 face,
                 size: style.font_size.max(1),
                 fake_bold,
+                tracking: style.tracking as f32 / TRACKING_UNIT,
             },
             None => Renderer::Bitmap {
                 font: fonts.terminus(style.font_size),
@@ -173,16 +190,19 @@ impl<'a> Text<'a> {
 
     pub fn width_of(&self, s: &str) -> u32 {
         match &self.renderer {
-            Renderer::Vector { face, size, fake_bold } => {
-                (face.width(*size, s) + 0.99) as u32 + u32::from(*fake_bold && !s.is_empty())
-            }
+            Renderer::Vector {
+                face,
+                size,
+                fake_bold,
+                tracking,
+            } => (face.width(*size, *tracking, s) + 0.99) as u32 + u32::from(*fake_bold && !s.is_empty()),
             Renderer::Bitmap { font, bold } => text_width(font, s) + u32::from(*bold && !s.is_empty()),
         }
     }
 
     pub fn column_width(&self) -> u32 {
         match &self.renderer {
-            Renderer::Vector { face, size, .. } => (face.width(*size, "M") + 0.5) as u32,
+            Renderer::Vector { face, size, .. } => (face.width(*size, 0.0, "M") + 0.5) as u32,
             Renderer::Bitmap { font, .. } => text_width(font, "M"),
         }
     }
@@ -249,11 +269,17 @@ impl<'a> Text<'a> {
 
     pub fn draw(&self, target: &mut ImageMut, x: i32, y: i32, line: &str, color: Color) -> Rect {
         match &self.renderer {
-            Renderer::Vector { face, size, fake_bold } => {
+            Renderer::Vector {
+                face,
+                size,
+                fake_bold,
+                tracking,
+            } => {
+                let form = (*size, *tracking);
                 if *fake_bold {
-                    face.draw(*size, target, x + 1, y, line, color);
+                    face.draw(form, target, (x + 1, y), line, color);
                 }
-                face.draw(*size, target, x, y, line, color)
+                face.draw(form, target, (x, y), line, color)
             }
             Renderer::Bitmap { font, bold: true } => font.draw_bold(target, x, y, line, color),
             Renderer::Bitmap { font, bold: false } => font.draw(target, x, y, line, color),

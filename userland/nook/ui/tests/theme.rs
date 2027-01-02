@@ -1,6 +1,6 @@
 use hxdraw::{Axis, Color, ImageMut, Rect};
 use nook_ui::css::{self, Combinator};
-use nook_ui::style::Fill;
+use nook_ui::style::{Fill, Ramp, Stop};
 use nook_ui::{DEFAULT_THEME, Element, Face, Fonts, Key, NodeId, ROOT, Response, Spec, State, Style, Theme, Ui, icons};
 
 fn element<'a>(tag: &'a str, classes: &'a [&'a str], state: State) -> Element<'a> {
@@ -63,8 +63,7 @@ fn cascade_resolves_variables_specificity_and_inheritance() {
     assert_eq!(
         button.fill,
         Fill::Gradient {
-            from: Color::WHITE,
-            to: Color::BLACK,
+            ramp: ramp(&[(0, Color::WHITE), (256, Color::BLACK)]),
             axis: Axis::Vertical
         }
     );
@@ -310,6 +309,65 @@ fn shipped_theme_underlines_the_focused_task() {
     assert_ne!(focused.borders.bottom.color, idle.borders.bottom.color);
 }
 
+fn ramp(stops: &[(u32, Color)]) -> Ramp {
+    let stops: Vec<Stop> = stops.iter().map(|&(at, color)| Stop { at, color }).collect();
+    Ramp::new(&stops).unwrap()
+}
+
+#[test]
+fn gradients_take_several_stops_and_every_side() {
+    let fill_of = |value: &str| {
+        let theme = Theme::parse(&format!("a {{ background: linear-gradient({value}) }}"));
+        theme
+            .style(&[element("a", &[], State::empty())], &Style::default())
+            .fill
+    };
+    let (white, black, red) = (Color::WHITE, Color::BLACK, Color::rgb(0xff, 0, 0));
+    let down = ramp(&[(0, white), (64, red), (256, black)]);
+    let axis = Axis::Vertical;
+    assert_eq!(fill_of("white, red 25%, black"), Fill::Gradient { ramp: down, axis });
+    assert_eq!(
+        fill_of("to left, white, black"),
+        Fill::Gradient {
+            ramp: ramp(&[(0, black), (256, white)]),
+            axis: Axis::Horizontal
+        }
+    );
+    assert_eq!(down.at(0), white);
+    assert_eq!(down.at(64), red);
+    assert_eq!(down.at(256), black);
+    assert_eq!(down.at(160), red.mix(black, 128));
+    assert_eq!(down.mix(&Ramp::solid(black), 256).at(0), black);
+    for broken in ["", "white, sand", "white 90%, black 10%", "white 10% 20%, black"] {
+        assert_eq!(fill_of(broken), Fill::None, "{broken}");
+    }
+}
+
+#[test]
+fn themes_reorder_and_stretch_children() {
+    let css = "row { min-width: 90px } a { order: 2; flex-grow: 1 } b { order: -1 } a, b, c { min-width: 10px }";
+    let mut ui = Ui::new(Theme::parse(css), Fonts::bitmap_only().unwrap(), Spec::new("row").row());
+    let [a, b, c] = ["a", "b", "c"].map(|tag| ui.add(ROOT, Spec::new(tag)));
+    let mut pixels = vec![0; 90 * 10];
+    let mut image = ImageMut::new(&mut pixels, 90, 10, 90).unwrap();
+    ui.render(&mut image, Rect::sized(90, 10));
+    let place = |id| (ui.frame(id).x, ui.frame(id).width);
+    assert_eq!([b, c, a].map(place), [(0, 10), (10, 10), (20, 70)]);
+}
+
+#[test]
+fn letter_spacing_widens_text() {
+    let fonts = noto();
+    let width = |css: &str| {
+        let style = Theme::parse(css).style(&[element("a", &[], State::empty())], &Style::default());
+        nook_ui::fonts::Text::of(&fonts, &style, "abcd").width_of("abcd")
+    };
+    let plain = width("a { font-size: 10px }");
+    assert_eq!(width("a { font-size: 10px; letter-spacing: 0.1em }"), plain + 4);
+    assert_eq!(width("a { font-size: 10px; letter-spacing: 2px }"), plain + 8);
+    assert_eq!(width("a { font-size: 10px; letter-spacing: wide }"), plain);
+}
+
 #[test]
 fn radii_mixing_and_reversed_rows_parse() {
     let theme = Theme::parse(
@@ -351,6 +409,10 @@ fn themes_scale_text_and_density_through_variables() {
     assert_eq!(label.font_size, 26);
 }
 
+fn luma(c: Color) -> u32 {
+    (c.0 >> 16 & 0xff) * 3 + (c.0 >> 8 & 0xff) * 6 + (c.0 & 0xff)
+}
+
 #[test]
 fn shipped_popup_items_highlight_clearly_on_hover() {
     let theme = Theme::parse(DEFAULT_THEME);
@@ -363,14 +425,13 @@ fn shipped_popup_items_highlight_clearly_on_hover() {
         ],
         &popup,
     );
-    let Fill::Gradient { from, to, .. } = hovered.fill else {
+    let Fill::Gradient { ramp, .. } = hovered.fill else {
         panic!("hovered menu item has no gradient background");
     };
     let Fill::Solid(paper) = popup.fill else {
         panic!("popup has no solid background");
     };
-    let luma = |c: Color| (c.0 >> 16 & 0xff) * 3 + (c.0 >> 8 & 0xff) * 6 + (c.0 & 0xff);
-    for background in [from, to] {
+    for background in ramp.stops().iter().map(|stop| stop.color) {
         assert!(luma(paper).abs_diff(luma(background)) > 1000);
         assert!(luma(hovered.color).abs_diff(luma(background)) > 1000);
     }
@@ -392,6 +453,11 @@ fn every_shipped_theme_loads_with_a_rendering_preview() {
             include_str!("../../themes/Nook-Walnut/preview.svg"),
         ),
         (
+            "Nook-Walnut-Light",
+            include_str!("../../themes/Nook-Walnut-Light/nook.css"),
+            include_str!("../../themes/Nook-Walnut-Light/preview.svg"),
+        ),
+        (
             "Nook-Slate",
             include_str!("../../themes/Nook-Slate/nook.css"),
             include_str!("../../themes/Nook-Slate/preview.svg"),
@@ -402,15 +468,30 @@ fn every_shipped_theme_loads_with_a_rendering_preview() {
             include_str!("../../themes/Nook-Paper/preview.svg"),
         ),
     ];
-    for (name, css, preview) in shipped {
-        let mut read = |path: &str| match path {
-            "/themes/Nook/nook.css" => Some(String::from(base)),
-            p if p == format!("/themes/{name}/nook.css") => Some(String::from(css)),
-            _ => None,
+    for (name, _, preview) in shipped {
+        let mut read = |path: &str| {
+            let id = path.strip_prefix("/themes/")?.strip_suffix("/nook.css")?;
+            let (_, css, _) = shipped.iter().find(|(name, ..)| *name == id)?;
+            Some(String::from(*css))
         };
         let theme = Theme::load(&format!("/themes/{name}/nook.css"), &mut read).unwrap();
         let window = theme.style(&[element("window", &[], State::empty())], &Style::default());
-        assert!(matches!(window.fill, Fill::Solid(_)), "{name}");
+        let Fill::Solid(paper) = window.fill else {
+            panic!("{name} has no solid window background");
+        };
+        let clock = theme.style(
+            &[
+                element("panel", &[], State::empty()),
+                element("label", &["clock"], State::empty()),
+            ],
+            &theme.style(&[element("panel", &[], State::empty())], &window),
+        );
+        let panel = theme.style(&[element("panel", &[], State::empty())], &window);
+        let Fill::Solid(bar) = panel.fill else {
+            panic!("{name} has no solid panel background");
+        };
+        assert!(luma(window.color).abs_diff(luma(paper)) > 1000, "{name} window text");
+        assert!(luma(clock.color).abs_diff(luma(bar)) > 1000, "{name} clock");
         let layers = nook_ui::svg::render(preview, 160).unwrap();
         assert!(layers.len() > 20, "{name} preview has {} layers", layers.len());
     }

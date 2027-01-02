@@ -573,7 +573,7 @@ fn windows(machine: &mut Machine, dump: &Path) -> Result<(), String> {
     machine.run("echo console is back", "\nconsole is back")
 }
 
-const NOOK_PANEL: Colour = Colour(0x3d, 0x34, 0x2d);
+const NOOK_PANEL: Colour = Colour(0x46, 0x3a, 0x30);
 const NOOK_READY: &str = "nook-welcome: ready, try at ";
 const BELOW_CARDS: usize = 84;
 const WALLPAPER_SKY: (usize, usize) = (4, 4);
@@ -1382,10 +1382,18 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     machine.expect("nook-settings: page theme", STEP_BUDGET)?;
     machine.expect("nook-settings: ready", STEP_BUDGET)?;
     machine.snapshot("settings")?;
-    for theme in ["Nook", "Nook-Paper", "Nook-Slate", "Nook-Dark", "Nook-Walnut"] {
+    for theme in [
+        "Nook",
+        "Nook-Walnut-Light",
+        "Nook-Paper",
+        "Nook-Slate",
+        "Nook-Dark",
+        "Nook-Walnut",
+    ] {
         let at = reported(machine, &format!("nook-settings: theme {theme} at "))?;
         click(machine, at, width, height)?;
         machine.expect(&format!("nook-settings: theme {theme}"), STEP_BUDGET)?;
+        machine.expect("nook: wallpaper ", STEP_BUDGET)?;
         machine.snapshot(&format!("settings-{}", theme.to_lowercase()))?;
     }
     login_mode_dialog(machine, (width, height))?;
@@ -1928,7 +1936,7 @@ fn pictures(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
     type_text(machine, "mkdir /tmp/shots\n")?;
     type_text(machine, "cp /usr/share/nook/wallpapers/s*.jpg /tmp/shots\n")?;
     type_text(machine, "nook-files /tmp/shots\n")?;
-    machine.expect("/shots (3 items)", STEP_BUDGET)?;
+    machine.expect("/shots (4 items)", STEP_BUDGET)?;
     std::thread::sleep(SETTLE);
     for key in ["down", "ret"] {
         machine.press(key)?;

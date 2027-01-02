@@ -4,7 +4,7 @@ use crate::colors::paint_tint;
 use crate::edit::row_column;
 use crate::fonts::Text;
 use crate::icons::{self, Icon};
-use crate::style::{Shadow, Style, TextAlign};
+use crate::style::{Ramp, Shadow, Style, TextAlign};
 use crate::svg::Paint;
 use crate::ui::{Direction, ICON_GAP, NodeId, Role, Ui, frame_edges, shrink};
 use alloc::borrow::Cow;
@@ -104,10 +104,10 @@ fn paint_inset(target: &mut ImageMut, inside: Rect, dx: i32, dy: i32, blur: u32,
 const INSET_LAYERS: u32 = 6;
 
 fn fill_color(fill: &crate::style::Fill, frame: Rect) -> Option<impl Fn(i32, i32) -> Color + use<>> {
-    let (from, to, axis) = match *fill {
+    let (ramp, axis) = match *fill {
         crate::style::Fill::None => return None,
-        crate::style::Fill::Solid(c) => (c, c, Axis::Vertical),
-        crate::style::Fill::Gradient { from, to, axis } => (from, to, axis),
+        crate::style::Fill::Solid(c) => (Ramp::solid(c), Axis::Vertical),
+        crate::style::Fill::Gradient { ramp, axis } => (ramp, axis),
     };
     Some(move |x: i32, y: i32| {
         let (offset, span) = match axis {
@@ -115,7 +115,7 @@ fn fill_color(fill: &crate::style::Fill, frame: Rect) -> Option<impl Fn(i32, i32
             Axis::Horizontal => (x - frame.x, frame.width),
         };
         let weight = (i64::from(offset.max(0)) * 256 / i64::from(span.max(2) - 1)).clamp(0, 256);
-        from.mix(to, weight as u32)
+        ramp.at(weight as u32)
     })
 }
 
@@ -154,7 +154,7 @@ fn fill_square(target: &mut ImageMut, fill: &crate::style::Fill, area: Rect, fra
     match *fill {
         crate::style::Fill::None => {}
         crate::style::Fill::Solid(c) => target.fill(frame, c),
-        crate::style::Fill::Gradient { from, to, axis } => target.gradient(frame, from, to, axis),
+        crate::style::Fill::Gradient { ramp, axis } => target.shade(frame, axis, |weight| ramp.at(weight)),
     }
     target.set_clip(outside);
 }
@@ -239,7 +239,7 @@ pub(crate) fn paint_box(target: &mut ImageMut, style: &Style, frame: Rect) {
     match style.fill {
         crate::style::Fill::None => {}
         crate::style::Fill::Solid(c) => target.fill(frame, c),
-        crate::style::Fill::Gradient { from, to, axis } => target.gradient(frame, from, to, axis),
+        crate::style::Fill::Gradient { ramp, axis } => target.shade(frame, axis, |weight| ramp.at(weight)),
     }
     let inside = shrink(frame, style.borders.widths());
     let outer_clip = target.set_clip(inside.intersect(&target.clip()));

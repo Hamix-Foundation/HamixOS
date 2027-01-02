@@ -7,35 +7,84 @@
   --text: #26241f;
   --muted: #5f5b50;
   --disabled-text: #98937f;
-  --border: #a59f8f;
-  --edge: #8d8776;
+  --border: var(--ink);
+  --edge: #6e6858;
   --edge-soft: #8d877699;
   --accent: #2f6f8f;
   --folder: #b5802a;
-  --button-bg: linear-gradient(#fffdf8, #e2ddd0);
-  --button-hover-bg: linear-gradient(#ffffff, #eeeadf);
+  --button-bg: #fbf9f3;
+  --button-hover-bg: var(--ink);
   --button-pressed-bg: #d3cdbe;
-  --title-bg: linear-gradient(#efebe2, #ddd8cb);
+  --title-bg: #e3dfd5;
   --title-idle-bg: #ddd8cb;
-  --check-bg: linear-gradient(#f3f0e8, #fbf9f3);
-  --tab-bg: linear-gradient(#ddd8cb, #d3cdbe);
+  --check-bg: #fbf9f3;
+  --tab-bg: #d8d3c6;
   --popover: #f7f4ec;
-  --panel-bg: #2b3942eb;
+  --panel-bg: #26241ff5;
   --task-glow: linear-gradient(transparent, #ffffff2b);
+  --ink: #26241f;
+  --radius: 0;
+  --radius-field: 0;
+  --radius-item: 0;
+  --radius-large: 0;
+  --radius-window: 0;
+  --radius-window-inner: 0;
+  --control-radius: 0;
+  --rim: transparent;
+  --lift: transparent;
+  --sunk: transparent;
+  --selected-bg: var(--accent);
+  --primary-bg: var(--accent);
+  --row-line: #26241f26;
+  --hard: #26241f59;
 }
 
+window, window:backdrop { box-shadow: 4px 4px 0 var(--hard); }
 titlebar, panel:root {
   --text: #f4f2ec;
-  --muted: #c3cbd0;
-  --disabled-text: #8a979e;
-  --edge: #6b7d87;
-  --border: #24313a;
-  --flat-hover-bg: #ffffff1a;
-  --flat-pressed-bg: #ffffff2b;
-  --view: #31424d;
-  --tab-bg: linear-gradient(#31424d, #2b3a44);
-  --button-bg: linear-gradient(#566a76, #435560);
-  --button-hover-bg: linear-gradient(#637985, #4f6470);
+  --muted: #c9c4b6;
+  --disabled-text: #8f8a7c;
+  --edge: #8f8a7c;
+  --flat-hover-bg: #ffffff1f;
+  --flat-pressed-bg: #ffffff33;
+  --view: #3a372f;
+  --button-bg: #3a372f;
+  --button-hover-bg: #57534a;
 }
-titlebar { background: linear-gradient(#465965, #364751); }
-titlebar:backdrop { background: #4e5f69; }
+titlebar { min-height: 36px; background: var(--ink); }
+titlebar:backdrop { background: #5b574c; }
+label.title-text { font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; }
+button.close, button.minimize, button.maximize, button.tool, button.main-menu { margin: 5px 0; }
+label.side-title, label.section-title { letter-spacing: 0.12em; }
+label.title, label.page-title { letter-spacing: -0.01em; }
+
+button, dropdown { border-color: var(--ink); }
+button:hover, dropdown:hover { color: var(--view); border-color: var(--ink); icon-color: var(--view); }
+button.close, button.minimize, button.maximize, button.tool, button.main-menu, button.crumb { border-color: transparent; }
+button.tool:hover, button.main-menu:hover, button.minimize:hover, button.maximize:hover, button.crumb:hover { color: var(--text); icon-color: var(--text); border-color: transparent; }
+button.close:hover { icon-color: var(--danger-text); }
+button.primary, button.primary:hover { border-color: var(--accent); }
+button.way:hover label.way-text, button.way:hover label.way-title { color: var(--view); }
+button.list-row, button.list-row:hover { color: var(--text); border-color: transparent; }
+
+button.side-item, button.side-item:hover, list.places item.side-item {
+  color: var(--text);
+  icon-color: var(--muted);
+  border: none;
+  border-left: 3px solid transparent;
+}
+button.side-item:checked, button.side-item:active, list.places item.side-item:checked, list.places item.side-item:checked:backdrop {
+  border: none;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+menu, popup, switcher { padding: 0; border-color: var(--ink); box-shadow: 3px 3px 0 var(--hard); }
+menu, switcher { padding: 4px; }
+card, box.rows { border-color: var(--ink); }
+card:hover { border-color: var(--ink); background: #fffefa; }
+card:checked, card:checked:hover { border-color: var(--accent); background: #fffefa; }
+
+panel button:hover { color: var(--text); icon-color: var(--text); }
+panel button.task { padding: 0 12px; border-bottom: none; }
+panel button.task:checked { color: var(--ink); border-bottom: none; background: #fbf9f3; }
+panel.side button.task.untitled, panel.side button.task.untitled:checked { border-left: none; }

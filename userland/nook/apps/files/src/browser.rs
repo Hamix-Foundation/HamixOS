@@ -285,6 +285,9 @@ impl<'c> Files<'c> {
         }
         let last = steps.len() - 1;
         let ui = self.window.ui();
+        for (node, place) in &self.places {
+            ui.set_checked(*node, place == directory);
+        }
         ui.remove_children(self.path);
         self.crumbs = steps
             .into_iter()

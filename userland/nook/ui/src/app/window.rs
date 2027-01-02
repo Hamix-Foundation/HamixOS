@@ -773,7 +773,7 @@ impl<'c> AppWindow<'c> {
         if let Some(target) = entry.or(ids.last().copied()) {
             ui.focus(target);
         }
-        if let Some(&accept) = ids.last().filter(|_| entry.is_some()) {
+        if let Some(&accept) = ids.last() {
             ui.set_class(accept, "primary", true);
         }
         self.show_dialog(Dialog {

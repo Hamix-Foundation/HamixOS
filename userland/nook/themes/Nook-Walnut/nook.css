@@ -1,17 +1,17 @@
 @import "../Nook/nook.css";
 
 :root {
-  --window: #332b25;
-  --view: #3d342d;
+  --window: #372d25;
+  --view: #463a30;
   --text: #f8f0e4;
   --muted: #d3c3ae;
   --disabled-text: #93846f;
-  --border: #75634f;
-  --edge: #8a7660;
-  --edge-soft: #75634f99;
-  --rim: #ffffff1a;
-  --sunk: #00000059;
-  --lift: #00000040;
+  --border: #64533f;
+  --edge: #7a6755;
+  --edge-soft: #7a675580;
+  --rim: transparent;
+  --sunk: transparent;
+  --lift: transparent;
   --drop: #00000080;
   --accent: #dca24e;
   --accent-deep: color-mix(in srgb, var(--accent), black 42%);
@@ -20,34 +20,129 @@
   --folder: #e6b765;
   --selection-inactive-text: #f2f2ee;
   --text-selection: color-mix(in srgb, var(--accent) 40%, transparent);
-
-  --button-bg: linear-gradient(#5e4f41, #4b3f34);
-  --button-hover-bg: linear-gradient(#6c5b4b, #57493c);
-  --button-pressed-bg: #352c25;
-  --primary-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
-  --primary-hover-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 18%), color-mix(in srgb, var(--accent-deep), white 6%));
-  --primary-pressed-bg: color-mix(in srgb, var(--accent-deep), black 12%);
+  --button-bg: #625344;
+  --button-hover-bg: #706050;
+  --button-pressed-bg: #4b3f34;
+  --primary-bg: var(--accent);
+  --primary-hover-bg: color-mix(in srgb, var(--accent), white 15%);
+  --primary-pressed-bg: color-mix(in srgb, var(--accent), black 12%);
   --flat-hover-bg: #ffffff0f;
   --flat-pressed-bg: #ffffff1f;
-  --selected-bg: linear-gradient(color-mix(in srgb, var(--accent-deep), white 10%), var(--accent-deep));
-  --title-bg: linear-gradient(#524438, #43382e);
-  --title-idle-bg: #3d342d;
-  --check-bg: linear-gradient(#4b3f34, #3d342d);
-  --tab-bg: linear-gradient(#4b3f34, #392f28);
-  --track-bg: #ffffff14;
+  --selected-bg: var(--accent-deep);
+  --title-bg: #372d25;
+  --title-idle-bg: #372d25;
+  --check-bg: #372d25;
+  --tab-bg: #372d25;
+  --track-bg: #00000038;
   --row-hover: #ffffff0a;
-  --row-line: #ffffff0d;
-  --thumb: #ffffff4c;
-  --popover: #45392f;
+  --row-line: #ffffff0a;
+  --thumb: #ffffff38;
+  --popover: #483c32;
   --menu-edge: color-mix(in srgb, var(--accent-deep), black 25%);
-  --menu-rim: #ffffff24;
   --desk-text: #f2f2ee;
   --desk-icon: #f2f2ee;
   --desk-shadow: 0 1px 2px #000000b3;
   --desk-hover: #ffffff14;
   --desk-hover-edge: #ffffff1f;
-  --desk-selected: color-mix(in srgb, var(--accent) 30%, transparent);
-  --desk-selected-edge: color-mix(in srgb, var(--accent) 55%, transparent);
-  --panel-bg: #2a221ce6;
-  --task-glow: linear-gradient(transparent, color-mix(in srgb, var(--accent) 30%, transparent));
+  --desk-selected: color-mix(in srgb, var(--accent) 20%, transparent);
+  --desk-selected-edge: color-mix(in srgb, var(--accent) 40%, transparent);
+  --panel-bg: #2e251ef0;
+  --radius: 6px;
+  --radius-field: 6px;
+  --radius-item: 5px;
+  --radius-large: 8px;
+  --radius-window: 10px;
+  --radius-window-inner: 9px;
+  --control-radius: 4px;
+  --chosen-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+  --bar-bg: var(--accent);
+  --bar-edge: transparent;
+  --raised: #54473b;
+  --menu-rim: transparent;
+  --accent-text: #2a1f14;
+  --button-edge: #ffffff14;
+  --chip-bg: color-mix(in srgb, var(--accent) 32%, transparent);
+  --knob: #cdbba4;
+  --knob-on: #fdf6ea;
+  --gleam: #ffffff12;
 }
+
+
+window { border-color: var(--border); box-shadow: inset 0 1px var(--gleam), 0 8px 28px var(--drop); }
+window:backdrop { box-shadow: 0 4px 14px var(--drop); }
+titlebar { border-bottom: none; padding: 0 8px 0 14px; }
+label.title-text { font-weight: 600; }
+label.document { border-left: none; padding: 0 0 0 4px; }
+button { border-color: var(--button-edge); box-shadow: none; }
+button:hover { border-color: var(--button-edge); }
+button:checked, button:active { box-shadow: none; }
+button.primary, button.primary:active { box-shadow: none; border-color: transparent; font-weight: 600; }
+dropdown, dropdown:hover, dropdown:active, dropdown:checked { border-color: var(--button-edge); box-shadow: none; }
+entry, list, label.search, box.path, toolbar label.location { box-shadow: none; }
+entry { padding: 4px 10px; }
+label.side-title, label.section-title { text-transform: none; font-size: 12px; font-weight: 600; }
+
+.sidebar { border-right: none; }
+.toolbar, toolbar { border-bottom: none; }
+.footer { border-top: none; }
+item { border-bottom: none; border-radius: var(--radius-item); }
+
+box.nav { border-right: none; padding: 2px 10px 4px; gap: 0; }
+button.side-item { min-height: 29px; padding: 2px 10px; gap: 10px; border: none; border-radius: var(--radius); }
+button.side-item:checked, button.side-item:active { font-weight: 600; border: none; background: var(--chosen-bg); icon-color: var(--accent); }
+box.nav label.side-title { margin: 6px 10px 2px; }
+box.nav entry.nav-search { border-color: transparent; margin: 0 0 2px; }
+box.settings-main { border-radius: var(--radius-window-inner) 0 var(--radius-window-inner) 0; }
+box.page-head { padding: 18px 24px 10px; }
+box.page { padding: 2px 24px 20px; gap: 12px; }
+label.page-title { font-size: 21px; }
+
+card { border-color: transparent; box-shadow: none; background: var(--raised); }
+card:hover { border-color: transparent; background: var(--button-hover-bg); }
+card:checked, card:checked:hover { border-color: var(--accent); }
+card:checked label { font-weight: 600; }
+box.rows { border-color: transparent; background: var(--raised); box-shadow: none; }
+box.segments { border-color: transparent; }
+segment:checked { border-color: transparent; background: var(--chip-bg); box-shadow: none; }
+switch track, switch track:hover { border-color: transparent; }
+switch:checked track { background: var(--accent); }
+switch knob, switch:hover knob { border-color: transparent; background: var(--knob); }
+switch:checked knob { background: var(--knob-on); }
+scale thumb, scale:hover thumb { border-color: transparent; background: var(--knob-on); }
+scale rest { border-color: transparent; }
+switch track, switch knob, scale thumb, checkbox indicator, radio indicator, progressbar, progressbar fill { box-shadow: none; }
+
+list.places { border-right: none; padding: 4px 10px 10px; }
+list.places label.side-title { margin: 6px 10px 6px; }
+list.places item.side-item { padding: 4px 10px; gap: 10px; border: none; }
+list.places item.side-item:checked, list.places item.side-item:checked:backdrop { border: none; background: var(--chosen-bg); icon-color: var(--accent); }
+list.places item.side-item:checked, list.places item.side-item:checked:backdrop, list.places item.side-item:checked label { font-weight: 600; }
+list.files { padding: 6px; border-radius: var(--radius-window-inner) 0 0 0; }
+list.files item.file { padding: 3px 10px; gap: 12px; }
+box.path, toolbar label.location { border-color: transparent; }
+
+panel { padding: 0 6px; }
+box.tasks { gap: 4px; margin: 0 0 0 8px; }
+panel button { margin: 4px 0; border-radius: var(--radius); }
+panel button.start { padding: 0 12px; }
+panel button.task { border-bottom: none; padding: 0 12px; }
+panel button.task:checked { border-bottom: none; background: var(--chosen-bg); }
+panel button.task.untitled { padding: 0 11px; }
+
+panel.side button, panel.large.side button { margin: 0 4px; }
+panel.side button.task.untitled, panel.side button.task.untitled:checked { border-left: none; }
+panel.large button.task { padding: 0 12px; }
+
+menu, popup { padding: 5px; box-shadow: 0 6px 20px var(--drop); border-color: var(--border); border-radius: var(--radius-large); }
+menu button, popup button { border-radius: var(--radius-item); padding: 1px 12px 1px 10px; gap: 10px; }
+popup button { min-height: 28px; }
+menu button:hover, menu button:focus-visible, popup button:hover, popup button:focus-visible, popup button:checked { box-shadow: none; border-color: transparent; }
+popup .separator, menu .separator { height: 1px; background: transparent; margin: 4px 8px; }
+menu box.categories { border-right: none; padding: 2px 4px 2px 2px; gap: 2px; }
+label.search { margin: 3px 3px 8px; border-color: transparent; }
+menu item.category:checked { background: var(--chosen-bg); }
+menu item.category:checked, menu item.category:checked label { color: var(--text); font-weight: 600; }
+menu.popover button { box-shadow: none; }
+switcher, tooltip { box-shadow: 0 6px 20px var(--drop); border-color: var(--border); }
+button.way { background: var(--raised); border-color: transparent; }
+button.way:hover { background: var(--button-hover-bg); }

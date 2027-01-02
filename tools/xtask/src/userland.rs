@@ -704,14 +704,16 @@ macro_rules! theme {
         )
     };
 }
-pub const NOOK_THEMES: [(&str, [&str; 3]); 5] = [
+pub const NOOK_THEMES: [(&str, [&str; 3]); 6] = [
     theme!("Nook"),
     theme!("Nook-Dark"),
     theme!("Nook-Walnut"),
+    theme!("Nook-Walnut-Light"),
     theme!("Nook-Slate"),
     theme!("Nook-Paper"),
 ];
-pub const ASSET_DIRECTORIES: [&str; 11] = [
+pub const ASSET_DIRECTORIES: [&str; 12] = [
+    "usr/share/nook/themes/Nook-Slate/icons",
     "etc/ssl",
     "usr/share/hwdata",
     "usr/share/X11",
@@ -724,7 +726,12 @@ pub const ASSET_DIRECTORIES: [&str; 11] = [
     "usr/share/icons/hicolor/scalable/apps",
     "usr/share/pixmaps",
 ];
-const ASSET_SOURCES: [(&str, &str, &str); 20] = [
+const ASSET_SOURCES: [(&str, &str, &str); 21] = [
+    (
+        "userland/nook/themes/Nook-Slate/icons",
+        ".svg",
+        "usr/share/nook/themes/Nook-Slate/icons",
+    ),
     (
         "userland/nook/wallpapers/previews",
         ".jpg",

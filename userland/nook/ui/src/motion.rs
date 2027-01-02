@@ -1,10 +1,10 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use hxdraw::{Axis, Color, Rect};
+use hxdraw::{Color, Rect};
 
 use crate::nodes::PerNode;
-use crate::style::{Borders, Fill, Line, Shadow, Style};
+use crate::style::{Borders, Fill, Line, Ramp, Shadow, Style};
 use crate::ui::NodeId;
 
 const NS_PER_MS: u64 = 1_000_000;
@@ -18,19 +18,16 @@ pub fn ease_out(elapsed: u64, span: u64) -> u32 {
 }
 
 fn mix_fill(from: Fill, to: Fill, weight: u32) -> Fill {
-    let ends = |fill: Fill| match fill {
-        Fill::None => (Color::TRANSPARENT, Color::TRANSPARENT, None),
-        Fill::Solid(c) => (c, c, None),
-        Fill::Gradient { from, to, axis } => (from, to, Some(axis)),
+    let ramp_of = |fill: Fill| match fill {
+        Fill::None => (Ramp::solid(Color::TRANSPARENT), None),
+        Fill::Solid(c) => (Ramp::solid(c), None),
+        Fill::Gradient { ramp, axis } => (ramp, Some(axis)),
     };
-    let ((a, b, first), (c, d, second)) = (ends(from), ends(to));
+    let ((before, first), (after, second)) = (ramp_of(from), ramp_of(to));
+    let ramp = before.mix(&after, weight);
     match second.or(first) {
-        None => Fill::Solid(a.mix(c, weight)),
-        axis => Fill::Gradient {
-            from: a.mix(c, weight),
-            to: b.mix(d, weight),
-            axis: axis.unwrap_or(Axis::Vertical),
-        },
+        None => Fill::Solid(ramp.at(0)),
+        Some(axis) => Fill::Gradient { ramp, axis },
     }
 }
 
