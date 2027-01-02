@@ -149,19 +149,35 @@ fn seconds(ns: i128) -> f64 {
     ns as f64 / NANOS as f64
 }
 
+fn first_answer(server: &str) -> Result<(SocketAddr, Sample), String> {
+    let mut outcome = Err(String::from("no addresses"));
+    for address in addresses(server)? {
+        outcome = measure(address).map(|sample| (address, sample));
+        if outcome.is_ok() {
+            break;
+        }
+    }
+    outcome
+}
+
+fn is_far(offset_ns: i128) -> bool {
+    offset_ns.abs() > LARGEST_LATER_STEP_NS
+}
+
+fn is_believable(offset_ns: i128, witnesses: impl Iterator<Item = i128>) -> bool {
+    let mut is_alone = true;
+    for witness_ns in witnesses {
+        if !is_far(witness_ns - offset_ns) {
+            return true;
+        }
+        is_alone = false;
+    }
+    is_alone
+}
+
 fn query(tool: &mut Tool, servers: &[String], action: Action) -> bool {
     for server in servers {
-        let measured = addresses(server).and_then(|found| {
-            let mut outcome = Err(String::from("no addresses"));
-            for address in found {
-                outcome = measure(address).map(|sample| (address, sample));
-                if outcome.is_ok() {
-                    break;
-                }
-            }
-            outcome
-        });
-        let (address, sample) = match measured {
+        let (address, sample) = match first_answer(server) {
             Ok(measured) => measured,
             Err(e) => {
                 tool.warn(format!("{server}: {e}"));
@@ -173,8 +189,14 @@ fn query(tool: &mut Tool, servers: &[String], action: Action) -> bool {
         if action == Action::Show {
             return true;
         }
-        if action == Action::Adjust && sample.offset_ns.abs() > LARGEST_LATER_STEP_NS {
+        if action == Action::Adjust && is_far(sample.offset_ns) {
             tool.warn(format!("{server}: the time jumped too far, not trusted"));
+            continue;
+        }
+        let witnesses = servers.iter().filter(|other| *other != server);
+        let offsets = witnesses.filter_map(|other| first_answer(other).ok().map(|(_, sample)| sample.offset_ns));
+        if is_far(sample.offset_ns) && !is_believable(sample.offset_ns, offsets) {
+            tool.warn(format!("{server}: no other server agrees, not trusted"));
             continue;
         }
         let corrected = now_ns() + sample.offset_ns;
@@ -221,5 +243,21 @@ pub fn sntp(tool: &mut Tool, args: &[String]) -> Status {
                 retry = (retry * 2).min(LONGEST_RETRY);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_far_time_needs_a_second_server() {
+        let hours = |count: i128| count * 3600 * NANOS;
+        let agrees = |witnesses: &[i128]| is_believable(hours(50), witnesses.iter().copied());
+        assert!(agrees(&[]));
+        assert!(agrees(&[hours(50) + NANOS]));
+        assert!(agrees(&[hours(2), hours(50) - NANOS]));
+        assert!(!agrees(&[hours(2)]));
+        assert!(!agrees(&[hours(2), hours(90)]));
     }
 }
