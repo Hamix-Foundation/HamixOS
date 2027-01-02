@@ -177,7 +177,7 @@ fn usable_directory(name: *const c_char) -> bool {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tempnam(directory: *const c_char, prefix: *const c_char) -> *mut c_char {
-    let from_environment = unsafe { crate::env::getenv(c"TMPDIR".as_ptr()) }.cast_const();
+    let from_environment = unsafe { crate::env::secure_getenv(c"TMPDIR".as_ptr()) }.cast_const();
     let chosen = [from_environment, directory]
         .into_iter()
         .find(|&d| usable_directory(d))

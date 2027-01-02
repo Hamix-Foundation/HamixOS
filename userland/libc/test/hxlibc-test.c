@@ -628,6 +628,15 @@ static void formatting(void)
 	char *made = NULL;
 
 	check(formats("42 -7 +5  3", "%d %i %+d % d", 42, -7, 5, 3), "%d family");
+	errno = ENOENT;
+	check(formats("[No such file or directory] 3", "[%m] %d", 3), "%m");
+	check(formats("[w] [wide]", "[%C] [%S]", (wint_t)L'w', L"wide"), "wide %C and %S");
+	check(formats("two one two", "%2$s %1$s %2$s", "one", "two"), "arguments by number");
+	check(formats("[   7|2.50|-3000000000|1.5]", "[%3$*2$d|%1$.*4$f|%5$lld|%6$Lg]", 2.5, 4, 7, 2, -3000000000LL, 1.5L),
+	      "numbered widths and types");
+	const char *volatile mixed = "%1$d %d", *volatile gap = "%2$d", *volatile clash = "%1$d %1$s";
+	check(snprintf(NULL, 0, mixed, 1, 2) < 0 && snprintf(NULL, 0, gap, 1, 2) < 0 && snprintf(NULL, 0, clash, 1) < 0,
+	      "numbered arguments used wrongly");
 	check(formats("[   42][42   ][00042]", "[%5d][%-5d][%05d]", 42, 42, 42), "width and zero");
 	check(formats("[  007][-0042]", "[%5.3d][%05d]", 7, -42), "precision and sign");
 	check(formats("ff FF 0xff 0XFF 17 017", "%x %X %#x %#X %o %#o", 255, 255, 255, 255, 15, 15), "bases");
@@ -3991,6 +4000,8 @@ static void scanning(void)
 	      "sscanf scan sets and %n");
 	check(sscanf("abc", "%d", &a) == 0, "sscanf matching failure");
 	check(sscanf("", "%d", &a) == EOF, "sscanf input failure");
+	check(sscanf("7 abc % 9", "%2$d %1$15[^ ] %% %3$d", word, &a, &n) == 3 && a == 7 && n == 9 &&
+	      strcmp(word, "abc") == 0, "sscanf arguments by number");
 	check(sscanf("07 010", "%i %i", &a, &n) == 2 && a == 7 && n == 8, "sscanf %i bases");
 	check(sscanf("MemTotal:  8000 kB", "MemTotal: %ld kB", &l) == 1 && l == 8000, "sscanf literal text");
 	FILE *f2 = fopen("/tmp/scan", "w+");

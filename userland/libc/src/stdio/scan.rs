@@ -210,13 +210,67 @@ impl Set {
     }
 }
 
-unsafe fn store_signed(args: &mut VaList, size: Size, value: i64) {
+const MOST_NUMBERED: usize = 64;
+
+struct Targets<'a, 'list> {
+    args: &'a mut VaList<'list>,
+    numbered: Vec<*mut c_void>,
+    chosen: usize,
+}
+
+impl Targets<'_, '_> {
+    unsafe fn next<T>(&mut self) -> *mut T {
+        match self.numbered.get(self.chosen.wrapping_sub(1)) {
+            Some(&target) => target.cast(),
+            None => unsafe { self.args.next_arg::<*mut T>() },
+        }
+    }
+}
+
+fn target_number(fmt: &[u8], at: &mut usize) -> Option<usize> {
+    let digits = fmt.get(*at..)?.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || fmt.get(*at + digits) != Some(&b'$') {
+        return None;
+    }
+    let number = fmt[*at..*at + digits].iter().fold(0usize, |n, &d| {
+        n.saturating_mul(10).saturating_add(usize::from(d - b'0'))
+    });
+    *at += digits + 1;
+    Some(number)
+}
+
+fn highest_target(fmt: &[u8]) -> usize {
+    let (mut at, mut highest) = (0, 0);
+    while let Some(&byte) = fmt.get(at) {
+        at += 1;
+        if byte != b'%' {
+            continue;
+        }
+        if fmt.get(at) == Some(&b'%') {
+            at += 1;
+            continue;
+        }
+        highest = highest.max(target_number(fmt, &mut at).unwrap_or(0));
+        while fmt.get(at).is_some_and(|b| *b == b'*' || b.is_ascii_digit()) {
+            at += 1;
+        }
+        size_of_modifier(fmt, &mut at);
+        if fmt.get(at) == Some(&b'[')
+            && let Some((_, next)) = Set::parse(fmt, at + 1)
+        {
+            at = next;
+        }
+    }
+    highest
+}
+
+unsafe fn store_signed(args: &mut Targets, size: Size, value: i64) {
     unsafe {
         match size {
-            Size::Char => args.next_arg::<*mut i8>().write(value as i8),
-            Size::Short => args.next_arg::<*mut i16>().write(value as i16),
-            Size::Int => args.next_arg::<*mut i32>().write(value as i32),
-            Size::Long | Size::LongDouble => args.next_arg::<*mut i64>().write(value),
+            Size::Char => args.next::<i8>().write(value as i8),
+            Size::Short => args.next::<i16>().write(value as i16),
+            Size::Int => args.next::<i32>().write(value as i32),
+            Size::Long | Size::LongDouble => args.next::<i64>().write(value),
         }
     }
 }
@@ -231,7 +285,7 @@ fn is_number(text: &[u8]) -> bool {
     whole_number::<f64>(text).is_some()
 }
 
-unsafe fn store_float(args: &mut VaList, size: Size, text: &[u8]) {
+unsafe fn store_float(args: &mut Targets, size: Size, text: &[u8]) {
     fn store<F: Float>(at: *mut F, text: &[u8]) {
         if let Some(value) = whole_number(text) {
             unsafe { at.write_unaligned(value) };
@@ -239,9 +293,9 @@ unsafe fn store_float(args: &mut VaList, size: Size, text: &[u8]) {
     }
     unsafe {
         match size {
-            Size::Long => store(args.next_arg::<*mut f64>(), text),
-            Size::LongDouble => store(args.next_arg::<*mut Long>(), text),
-            _ => store(args.next_arg::<*mut f32>(), text),
+            Size::Long => store(args.next::<f64>(), text),
+            Size::LongDouble => store(args.next::<Long>(), text),
+            _ => store(args.next::<f32>(), text),
         }
     }
 }
@@ -277,7 +331,7 @@ enum Step {
 
 unsafe fn text_field<I: Input>(
     r: &mut Reader<I>,
-    args: &mut VaList,
+    args: &mut Targets,
     assign: bool,
     wide: bool,
     width: usize,
@@ -285,11 +339,11 @@ unsafe fn text_field<I: Input>(
     terminate: bool,
 ) -> Step {
     let narrow_out = match (assign, wide) {
-        (true, false) => unsafe { args.next_arg::<*mut u8>() },
+        (true, false) => unsafe { args.next::<u8>() },
         _ => core::ptr::null_mut(),
     };
     let wide_out = match (assign, wide) {
-        (true, true) => unsafe { args.next_arg::<*mut WChar>() },
+        (true, true) => unsafe { args.next::<WChar>() },
         _ => core::ptr::null_mut(),
     };
     let mut bytes = 0;
@@ -359,6 +413,18 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
     let fmt = unsafe { core::ffi::CStr::from_ptr(fmt) }.to_bytes();
     let mut assigned: c_int = 0;
     let mut at = 0;
+    let highest = if fmt.contains(&b'$') { highest_target(fmt) } else { 0 };
+    if highest > MOST_NUMBERED {
+        return assigned;
+    }
+    let numbered = (0..highest)
+        .map(|_| unsafe { args.next_arg::<*mut c_void>() })
+        .collect();
+    let args = &mut Targets {
+        args,
+        numbered,
+        chosen: 0,
+    };
     let input_failure = |r: &mut Reader<I>, assigned: c_int| match (r.peek(), assigned) {
         (None, 0) => crate::stdio::EOF,
         _ => assigned,
@@ -376,10 +442,16 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
             r.take();
             continue;
         }
+        let number = target_number(fmt, &mut at);
         let assign = fmt.get(at) != Some(&b'*');
         if !assign {
             at += 1;
         }
+        let literal = fmt.get(at) == Some(&b'%');
+        if assign && !literal && highest > 0 && number.is_none_or(|n| n == 0) {
+            return assigned;
+        }
+        args.chosen = number.unwrap_or(0);
         let mut width = 0usize;
         while let Some(d) = fmt.get(at).filter(|b| b.is_ascii_digit()) {
             width = width.saturating_mul(10).saturating_add(usize::from(d - b'0'));
@@ -443,7 +515,7 @@ unsafe fn convert<I: Input>(r: &mut Reader<I>, fmt: *const c_char, args: &mut Va
                     let p = text.as_ptr().cast();
                     match (conversion, size) {
                         (b'p', _) => unsafe {
-                            args.next_arg::<*mut *mut c_void>()
+                            args.next::<*mut c_void>()
                                 .write(strtoull(p, core::ptr::null_mut(), base) as usize as *mut c_void)
                         },
                         (b'd' | b'i', _) => unsafe {

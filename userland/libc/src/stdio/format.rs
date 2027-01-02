@@ -1,7 +1,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::ffi::{CStr, VaList, c_char, c_int, c_long, c_uint, c_void};
+use core::ffi::{CStr, VaList, c_char, c_int, c_uint};
 use core::iter::repeat_n;
 
 use crate::errno::{EILSEQ, EINVAL, ENOMEM, EOVERFLOW, Errno};
@@ -451,28 +451,84 @@ fn hexadecimal(value: Binary, precision: Option<usize>, alternate: bool, upper: 
     (radix, body)
 }
 
-unsafe fn signed(args: &mut VaList, length: Length) -> i64 {
+fn signed(raw: u64, length: Length) -> i64 {
+    match length {
+        Length::Char => i64::from(raw as i8),
+        Length::Short => i64::from(raw as i16),
+        Length::Int => i64::from(raw as i32),
+        _ => raw as i64,
+    }
+}
+
+fn unsigned(raw: u64, length: Length) -> u64 {
+    match length {
+        Length::Char => u64::from(raw as u8),
+        Length::Short => u64::from(raw as u16),
+        Length::Int => u64::from(raw as u32),
+        _ => raw,
+    }
+}
+
+const MOST_INDEXED: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Word,
+    Wide,
+    Double,
+    Extended,
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Word(u64),
+    Double(f64),
+    Extended(Long),
+}
+
+unsafe fn next_value(args: &mut VaList, class: Class) -> Value {
     unsafe {
-        match length {
-            Length::Char => i64::from(args.next_arg::<c_int>() as i8),
-            Length::Short => i64::from(args.next_arg::<c_int>() as i16),
-            Length::Int => i64::from(args.next_arg::<c_int>()),
-            Length::Long => args.next_arg::<c_long>(),
-            Length::LongLong | Length::Max | Length::LongDouble => args.next_arg::<i64>(),
-            Length::Size | Length::Diff => args.next_arg::<isize>() as i64,
+        match class {
+            Class::Word => Value::Word(u64::from(args.next_arg::<c_uint>())),
+            Class::Wide => Value::Word(args.next_arg::<u64>()),
+            Class::Double => Value::Double(args.next_arg::<f64>()),
+            Class::Extended => Value::Extended(long_double(args)),
         }
     }
 }
 
-unsafe fn unsigned(args: &mut VaList, length: Length) -> u64 {
-    unsafe {
-        match length {
-            Length::Char => u64::from(args.next_arg::<c_uint>() as u8),
-            Length::Short => u64::from(args.next_arg::<c_uint>() as u16),
-            Length::Int => u64::from(args.next_arg::<c_uint>()),
-            Length::Long => args.next_arg::<core::ffi::c_ulong>(),
-            Length::LongLong | Length::Max | Length::LongDouble => args.next_arg::<u64>(),
-            Length::Size | Length::Diff => args.next_arg::<usize>() as u64,
+enum Source<'a, 'list> {
+    InOrder(&'a mut VaList<'list>),
+    Indexed(Vec<Value>),
+}
+
+impl Source<'_, '_> {
+    unsafe fn take(&mut self, index: Option<usize>, class: Class) -> Result<Value, Errno> {
+        match (self, index) {
+            (Self::InOrder(args), None) => Ok(unsafe { next_value(args, class) }),
+            (Self::Indexed(values), Some(index)) => values.get(index - 1).copied().ok_or(Errno(EINVAL)),
+            _ => Err(Errno(EINVAL)),
+        }
+    }
+
+    unsafe fn integer(&mut self, index: Option<usize>, class: Class) -> Result<u64, Errno> {
+        match unsafe { self.take(index, class) }? {
+            Value::Word(raw) => Ok(raw),
+            _ => Err(Errno(EINVAL)),
+        }
+    }
+
+    unsafe fn double(&mut self, index: Option<usize>) -> Result<f64, Errno> {
+        match unsafe { self.take(index, Class::Double) }? {
+            Value::Double(value) => Ok(value),
+            _ => Err(Errno(EINVAL)),
+        }
+    }
+
+    unsafe fn extended(&mut self, index: Option<usize>) -> Result<Long, Errno> {
+        match unsafe { self.take(index, Class::Extended) }? {
+            Value::Extended(value) => Ok(value),
+            _ => Err(Errno(EINVAL)),
         }
     }
 }
@@ -519,38 +575,147 @@ fn length(p: &mut Parser) -> Length {
     }
 }
 
-unsafe fn spec(p: &mut Parser, args: &mut VaList) -> Spec {
-    let mut s = Spec::default();
-    while let Some(flag) = p.peek() {
-        match flag {
-            b'-' => s.left = true,
-            b'+' => s.plus = true,
-            b' ' => s.space = true,
-            b'#' => s.alternate = true,
-            b'0' => s.zero = true,
-            _ => break,
+#[derive(Clone, Copy)]
+enum Amount {
+    Given(usize),
+    Argument(Option<usize>),
+}
+
+type Wanted = (Option<usize>, Class);
+
+struct Directive {
+    index: Option<usize>,
+    flags: Spec,
+    width: Amount,
+    precision: Option<Amount>,
+    length: Length,
+    conversion: u8,
+}
+
+impl Parser<'_> {
+    fn index(&mut self) -> Option<usize> {
+        let before = self.at;
+        let number = self.number();
+        if number > 0 && self.peek() == Some(b'$') {
+            self.at += 1;
+            return Some(number);
         }
-        p.at += 1;
+        self.at = before;
+        None
     }
-    if p.peek() == Some(b'*') {
-        p.at += 1;
-        let w = unsafe { args.next_arg::<c_int>() };
-        s.left |= w < 0;
-        s.width = w.unsigned_abs() as usize;
-    } else {
-        s.width = p.number();
+
+    fn amount(&mut self) -> Amount {
+        if self.peek() == Some(b'*') {
+            self.at += 1;
+            return Amount::Argument(self.index());
+        }
+        Amount::Given(self.number())
     }
-    if p.peek() == Some(b'.') {
-        p.at += 1;
-        if p.peek() == Some(b'*') {
-            p.at += 1;
-            let prec = unsafe { args.next_arg::<c_int>() };
-            s.precision = usize::try_from(prec).ok();
-        } else {
-            s.precision = Some(p.number());
+
+    fn directive(&mut self) -> Result<Directive, Errno> {
+        let index = self.index();
+        let mut flags = Spec::default();
+        while let Some(flag) = self.peek() {
+            match flag {
+                b'-' => flags.left = true,
+                b'+' => flags.plus = true,
+                b' ' => flags.space = true,
+                b'#' => flags.alternate = true,
+                b'0' => flags.zero = true,
+                _ => break,
+            }
+            self.at += 1;
+        }
+        let width = self.amount();
+        let precision = (self.peek() == Some(b'.')).then(|| {
+            self.at += 1;
+            self.amount()
+        });
+        let length = length(self);
+        let (length, conversion) = match self.bump().ok_or(Errno(EINVAL))? {
+            b'C' => (Length::Long, b'c'),
+            b'S' => (Length::Long, b's'),
+            plain => (length, plain),
+        };
+        Ok(Directive {
+            index,
+            flags,
+            width,
+            precision,
+            length,
+            conversion,
+        })
+    }
+
+    fn next_directive(&mut self) -> Option<Result<Directive, Errno>> {
+        let rest = &self.fmt[self.at..];
+        self.at += rest.iter().position(|&b| b == b'%')? + 1;
+        Some(self.directive())
+    }
+}
+
+fn class_of(conversion: u8, length: Length) -> Result<Option<Class>, Errno> {
+    Ok(Some(match conversion {
+        b'%' | b'm' => return Ok(None),
+        b'd' | b'i' | b'u' | b'o' | b'x' | b'X' => match length {
+            Length::Char | Length::Short | Length::Int => Class::Word,
+            _ => Class::Wide,
+        },
+        b'c' => Class::Word,
+        b's' | b'p' | b'n' => Class::Wide,
+        b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => match length {
+            Length::LongDouble => Class::Extended,
+            _ => Class::Double,
+        },
+        _ => return Err(Errno(EINVAL)),
+    }))
+}
+
+impl Directive {
+    fn arguments(&self) -> Result<[Option<Wanted>; 3], Errno> {
+        let star = |amount| match amount {
+            Some(Amount::Argument(index)) => Some((index, Class::Word)),
+            _ => None,
+        };
+        let value = class_of(self.conversion, self.length)?.map(|class| (self.index, class));
+        Ok([star(Some(self.width)), star(self.precision), value])
+    }
+}
+
+fn is_indexed(fmt: &[u8]) -> bool {
+    let mut p = Parser { fmt, at: 0 };
+    while let Some(Ok(directive)) = p.next_directive() {
+        let Ok(arguments) = directive.arguments() else {
+            return false;
+        };
+        if let Some((index, _)) = arguments.into_iter().flatten().next() {
+            return index.is_some();
         }
     }
-    s
+    false
+}
+
+unsafe fn indexed_values(fmt: &[u8], args: &mut VaList) -> Result<Vec<Value>, Errno> {
+    let mut classes = [None; MOST_INDEXED];
+    let mut count = 0;
+    let mut p = Parser { fmt, at: 0 };
+    while let Some(directive) = p.next_directive() {
+        for (index, class) in directive?.arguments()?.into_iter().flatten() {
+            let index = index.ok_or(Errno(EINVAL))?;
+            let slot = classes.get_mut(index - 1).ok_or(Errno(EINVAL))?;
+            if slot.replace(class).is_some_and(|before| before != class) {
+                return Err(Errno(EINVAL));
+            }
+            count = count.max(index);
+        }
+    }
+    let mut values = Vec::new();
+    values.try_reserve(count).map_err(|_| Errno(ENOMEM))?;
+    for class in &classes[..count] {
+        let class = class.ok_or(Errno(EINVAL))?;
+        values.push(unsafe { next_value(args, class) });
+    }
+    Ok(values)
 }
 
 fn characters(bytes: &[u8]) -> usize {
@@ -657,10 +822,13 @@ pub unsafe fn format_counting(
     if fmt.is_null() {
         return Err(Errno(EINVAL));
     }
-    let mut p = Parser {
-        fmt: unsafe { CStr::from_ptr(fmt) }.to_bytes(),
-        at: 0,
+    let fmt = unsafe { CStr::from_ptr(fmt) }.to_bytes();
+    let mut source = match fmt.contains(&b'$') && is_indexed(fmt) {
+        true => Source::Indexed(unsafe { indexed_values(fmt, args) }?),
+        false => Source::InOrder(args),
     };
+    let failure = crate::errno::get();
+    let mut p = Parser { fmt, at: 0 };
     while let Some(b) = p.bump() {
         if b != b'%' {
             let rest = &p.fmt[p.at..];
@@ -669,42 +837,68 @@ pub unsafe fn format_counting(
             p.at += plain;
             continue;
         }
-        let s = Spec {
+        let Directive {
+            index,
+            flags,
+            width,
+            precision,
+            length: len,
+            conversion,
+        } = p.directive()?;
+        let mut s = Spec {
             counts_characters,
-            ..unsafe { spec(&mut p, args) }
+            ..flags
         };
-        let len = length(&mut p);
-        let conversion = p.bump().ok_or(Errno(EINVAL))?;
+        s.width = match width {
+            Amount::Given(width) => width,
+            Amount::Argument(from) => {
+                let width = unsafe { source.integer(from, Class::Word) }? as i32;
+                s.left |= width < 0;
+                width.unsigned_abs() as usize
+            }
+        };
+        s.precision = match precision {
+            None => None,
+            Some(Amount::Given(precision)) => Some(precision),
+            Some(Amount::Argument(from)) => usize::try_from(unsafe { source.integer(from, Class::Word) }? as i32).ok(),
+        };
         reserve(out, &s, conversion)?;
+        let class = class_of(conversion, len)?.unwrap_or(Class::Word);
         match conversion {
             b'%' => out.push(b'%'),
+            b'm' => unsafe { string(out, &s, crate::string::strerror(failure)) },
             b'd' | b'i' => {
-                let v = unsafe { signed(args, len) };
+                let v = signed(unsafe { source.integer(index, class) }?, len);
                 integer(out, &s, v < 0, v.unsigned_abs(), conversion);
             }
             b'u' | b'o' | b'x' | b'X' => {
-                let v = unsafe { unsigned(args, len) };
+                let v = unsigned(unsafe { source.integer(index, class) }?, len);
                 integer(out, &s, false, v, conversion);
             }
             b'c' if len == Length::Long => {
-                let (buf, n) = encoded(unsafe { args.next_arg::<c_uint>() })?;
+                let (buf, n) = encoded(unsafe { source.integer(index, class) }? as c_uint)?;
                 emit_text(out, &s, &buf[..n]);
             }
             b'c' => {
-                let c = unsafe { args.next_arg::<c_int>() } as u8;
+                let c = unsafe { source.integer(index, class) }? as u8;
                 emit(out, &s, b"", &[c], false);
             }
-            b's' if len == Length::Long => unsafe { wide_string(out, &s, args.next_arg::<*const WChar>())? },
-            b's' => unsafe { string(out, &s, args.next_arg::<*const c_char>()) },
+            b's' => {
+                let text = unsafe { source.integer(index, class) }? as usize;
+                match len {
+                    Length::Long => unsafe { wide_string(out, &s, text as *const WChar) }?,
+                    _ => unsafe { string(out, &s, text as *const c_char) },
+                }
+            }
             b'p' => {
-                let v = unsafe { args.next_arg::<*const c_void>() } as usize as u64;
+                let v = unsafe { source.integer(index, class) }?;
                 integer(out, &Spec { precision: None, ..s }, false, v, b'p');
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' if len == Length::LongDouble => {
-                float(out, &s, unsafe { long_double(args) }, conversion);
+                float(out, &s, unsafe { source.extended(index) }?, conversion);
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
-                let v = unsafe { args.next_arg::<f64>() };
+                let v = unsafe { source.double(index) }?;
                 float(out, &s, v, conversion);
             }
             b'n' => crate::stdlib::abort(),

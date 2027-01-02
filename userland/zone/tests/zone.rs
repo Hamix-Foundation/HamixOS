@@ -34,3 +34,13 @@ fn damaged_rules_are_refused() {
     }
     assert!(parse_tzif(b"TZif").is_none());
 }
+
+#[test]
+fn a_file_promising_more_than_it_holds_is_refused() {
+    let mut data = [0u8; 64];
+    data[..4].copy_from_slice(b"TZif");
+    for (at, count) in [(32, i32::MAX), (36, 1), (40, 1)] {
+        data[at..at + 4].copy_from_slice(&count.to_be_bytes());
+    }
+    assert!(parse_tzif(&data).is_none());
+}

@@ -20,8 +20,15 @@ fn read_tzif(path: &[u8]) -> Option<Tzif> {
     let mut name = path.to_vec();
     name.push(0);
     let name = CStr::from_bytes_with_nul(&name).ok()?;
-    let data = crate::accounts::read_file(name).ok()?;
-    (data.len() <= MAX_TZIF_BYTES).then(|| parse_tzif(&data))?
+    parse_tzif(&crate::accounts::read_regular(name, MAX_TZIF_BYTES)?)
+}
+
+fn climbs(path: &[u8]) -> bool {
+    path.windows(2).any(|w| w == b"..")
+}
+
+fn may_read(path: &[u8]) -> bool {
+    crate::cred::issetugid() == 0 || path.starts_with(ZONEINFO) && !climbs(path)
 }
 
 fn load(source: Option<&[u8]>) -> Rules {
@@ -38,8 +45,9 @@ fn load(source: Option<&[u8]>) -> Rules {
         return Rules::Posix(posix);
     }
     let path = match text[0] {
+        b'/' if !may_read(text) => return load(None),
         b'/' => text.to_vec(),
-        _ if text.windows(2).any(|w| w == b"..") => return Rules::Fixed(Local::UTC),
+        _ if climbs(text) => return Rules::Fixed(Local::UTC),
         _ => [ZONEINFO, text].concat(),
     };
     read_tzif(&path).map_or(Rules::Fixed(Local::UTC), Rules::Tzif)

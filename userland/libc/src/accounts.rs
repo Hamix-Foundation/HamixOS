@@ -5,7 +5,7 @@ use core::ptr;
 
 use crate::cred::{Gid, Uid, replace_groups};
 use crate::errno::{self, EINVAL, ENOENT, ERANGE, Errno};
-use crate::fcntl::{AT_FDCWD, O_CLOEXEC, O_RDONLY, open_at};
+use crate::fcntl::{AT_FDCWD, O_CLOEXEC, O_NONBLOCK, O_RDONLY, open_at};
 use crate::path::c_bytes;
 use crate::spin::Spin;
 use crate::stdio::File;
@@ -79,6 +79,25 @@ pub(crate) fn read_file(path: &CStr) -> Result<Vec<u8>, Errno> {
     };
     close(fd);
     read
+}
+
+pub(crate) fn read_regular(path: &CStr, limit: usize) -> Option<Vec<u8>> {
+    let fd = open_at(AT_FDCWD, path.as_ptr(), O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0).ok()?;
+    let fits = crate::stat::of_fd(fd).is_ok_and(|status| {
+        status.kind == hxproto::vfs::KIND_FILE && usize::try_from(status.size).is_ok_and(|size| size <= limit)
+    });
+    let mut data = Vec::new();
+    let mut chunk = [0u8; READ_CHUNK];
+    let whole = fits
+        && loop {
+            match read_into(fd, chunk.as_mut_ptr().cast(), chunk.len()) {
+                Ok(0) => break true,
+                Ok(n) if data.len() + n as usize <= limit => data.extend_from_slice(&chunk[..n as usize]),
+                _ => break false,
+            }
+        };
+    close(fd);
+    whole.then_some(data)
 }
 
 fn records(text: &[u8], fields: usize) -> impl Iterator<Item = Vec<&[u8]>> {

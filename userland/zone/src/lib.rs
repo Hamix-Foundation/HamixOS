@@ -275,6 +275,7 @@ pub fn parse_tzif(data: &[u8]) -> Option<Tzif> {
         return None;
     }
     let mut at = start;
+    data.get(at..at.checked_add(times.checked_mul(time_bytes + 1)?)?)?;
     let mut transitions = Vec::with_capacity(times);
     for i in 0..times {
         transitions.push(match time_bytes {

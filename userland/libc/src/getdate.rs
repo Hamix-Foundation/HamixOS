@@ -29,7 +29,7 @@ fn unset() -> Tm {
 }
 
 fn matching(text: *const c_char) -> Result<Tm, c_int> {
-    let name = unsafe { crate::env::getenv(c"DATEMSK".as_ptr()) };
+    let name = unsafe { crate::env::secure_getenv(c"DATEMSK".as_ptr()) };
     if name.is_null() || unsafe { *name } == 0 {
         return Err(NO_TEMPLATE_NAME);
     }
