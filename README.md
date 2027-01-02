@@ -66,7 +66,7 @@ Build the live image, then start it in QEMU:
 
 ```sh
 cargo xtask iso --arch x86_64
-qemu-system-x86_64 -machine q35 -accel kvm -cpu host -m 2G -smp 2 -cdrom target/iso/hamixos-0.1.0-x86_64.iso
+qemu-system-x86_64 -machine q35 -accel kvm -cpu host -m 2G -smp 2 -cdrom target/iso/hamixos-1.0.0-x86_64.iso
 ```
 
 On a real computer, turn Secure Boot off and start the same ISO from a [Ventoy](https://www.ventoy.net) stick. The live

@@ -589,7 +589,7 @@ pub const PORTS: [Port; 6] = [
         includes: &["src", "src/3rdparty"],
         defines: &[
             "__HAMIXOS__",
-            "FF_HAMIXOS_RELEASE=\"0.1.0\"",
+            "FF_HAMIXOS_RELEASE=\"1.0.0\"",
             "FF_MODULE_DISABLE_DNS=1",
             "FF_MODULE_DISABLE_OPENGL=1",
             "FF_MODULE_DISABLE_SOUND=1",

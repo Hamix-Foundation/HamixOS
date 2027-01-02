@@ -13,14 +13,14 @@ dependencies = [
 
 [[package]]
 name = "hxabi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "microhx-abi",
 ]
 
 [[package]]
 name = "hxacpi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxaml",
  "hxproto",
@@ -29,11 +29,11 @@ dependencies = [
 
 [[package]]
 name = "hxaml"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxaudio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxhda",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "hxblk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxproto",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "hxblk-disk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfs-volume",
  "hxproto",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "hxboot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxsunxi",
  "microhx-boot",
@@ -72,11 +72,11 @@ dependencies = [
 
 [[package]]
 name = "hxcipher"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxcon"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfont",
  "hxgpu",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "hxcrt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxlibc",
  "hxrt",
@@ -97,11 +97,11 @@ dependencies = [
 
 [[package]]
 name = "hxcrypt"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxdev"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxproto",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "hxdisplay"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdraw",
  "hxgpu",
@@ -122,14 +122,14 @@ dependencies = [
 
 [[package]]
 name = "hxdraw"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfont",
 ]
 
 [[package]]
 name = "hxdriver"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
  "hxrt",
@@ -137,14 +137,14 @@ dependencies = [
 
 [[package]]
 name = "hxfont"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxfs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxblk-disk",
  "hxfs-volume",
@@ -155,18 +155,18 @@ dependencies = [
 
 [[package]]
 name = "hxfs-volume"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxfuzz"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxgpu"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxpci-names",
@@ -176,15 +176,15 @@ dependencies = [
 
 [[package]]
 name = "hxhda"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxheap"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxhid"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
  "hxproto",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "hximage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
  "hxinflate",
@@ -200,14 +200,14 @@ dependencies = [
 
 [[package]]
 name = "hxinflate"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxinit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxinit-services",
  "hxproto",
@@ -217,11 +217,11 @@ dependencies = [
 
 [[package]]
 name = "hxinit-services"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxinput"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxhid",
@@ -231,18 +231,18 @@ dependencies = [
 
 [[package]]
 name = "hxip"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxkeymap"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxlibc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxcrypt",
  "hxmath",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "hxlkpi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxproto",
@@ -265,15 +265,15 @@ dependencies = [
 
 [[package]]
 name = "hxmath"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxmem"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxmm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
  "hxrt",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "hxnet"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxip",
@@ -294,14 +294,14 @@ dependencies = [
 
 [[package]]
 name = "hxnic"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxwlan",
 ]
 
 [[package]]
 name = "hxpager"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
  "hxrt",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "hxpantry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
  "hxsign",
@@ -317,11 +317,11 @@ dependencies = [
 
 [[package]]
 name = "hxpci-names"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxproc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
  "hxrt",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "hxproto"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxrt",
  "microhx-abi",
@@ -338,14 +338,14 @@ dependencies = [
 
 [[package]]
 name = "hxregex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxroot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxabi",
  "hxproto",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "hxrt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxabi",
  "hxheap",
@@ -367,11 +367,11 @@ dependencies = [
 
 [[package]]
 name = "hxsign"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxslot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxblk-disk",
  "hxfs-volume",
@@ -383,14 +383,14 @@ dependencies = [
 
 [[package]]
 name = "hxslots"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfs-volume",
 ]
 
 [[package]]
 name = "hxspawn"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxabi",
  "hxrt",
@@ -399,11 +399,11 @@ dependencies = [
 
 [[package]]
 name = "hxsunxi"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxswap"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxblk-disk",
  "hxcipher",
@@ -415,14 +415,14 @@ dependencies = [
 
 [[package]]
 name = "hxswap-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxcipher",
 ]
 
 [[package]]
 name = "hxtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxproto",
@@ -431,14 +431,14 @@ dependencies = [
 
 [[package]]
 name = "hxtty"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
 ]
 
 [[package]]
 name = "hxunlock"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxcipher",
  "hxproto",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "hxusb"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdriver",
  "hxhid",
@@ -460,14 +460,14 @@ dependencies = [
 
 [[package]]
 name = "hxusbhost"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxhid",
 ]
 
 [[package]]
 name = "hxvault"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxcipher",
  "hxfs-volume",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "hxvfs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxproto",
  "hxrt",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "hxwayland"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -497,28 +497,28 @@ dependencies = [
 
 [[package]]
 name = "hxwayland-wire"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxwlan"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "hxzone"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "microhx-boot",
 ]
 
 [[package]]
 name = "microhx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfont",
  "microhx-abi",
@@ -527,25 +527,25 @@ dependencies = [
 
 [[package]]
 name = "microhx-abi"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "microhx-boot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxfuzz",
 ]
 
 [[package]]
 name = "microhx-model"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "microhx-abi",
 ]
 
 [[package]]
 name = "microhx-selftest"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "microhx-boot",
  "microhx-sys",
@@ -553,14 +553,14 @@ dependencies = [
 
 [[package]]
 name = "microhx-sys"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "microhx-abi",
 ]
 
 [[package]]
 name = "nook"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "nook-about"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "nook-dialog"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "nook-dm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "nook-files"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "nook-notepad"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "nook-pictures"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -639,11 +639,11 @@ dependencies = [
 
 [[package]]
 name = "nook-pictures-view"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "nook-settings"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "nook-terminal"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "nook-ui-framework"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxdisplay",
  "hxdraw",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxabi",
  "hxcrypt",

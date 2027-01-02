@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "hxauth"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxposix",
  "hxvault",
@@ -12,62 +12,62 @@ dependencies = [
 
 [[package]]
 name = "hxcipher"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxfs-volume"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxlibc-link"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxpantry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxsign",
 ]
 
 [[package]]
 name = "hxposix"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxlibc-link",
 ]
 
 [[package]]
 name = "hxregex"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxsh"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxposix",
 ]
 
 [[package]]
 name = "hxsign"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hxstd-test"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxlibc-link",
 ]
 
 [[package]]
 name = "hxtop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxposix",
 ]
 
 [[package]]
 name = "hxutils"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxposix",
  "hxregex",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "hxvault"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxcipher",
  "hxfs-volume",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "pantry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hxlibc-link",
  "hxpantry",
