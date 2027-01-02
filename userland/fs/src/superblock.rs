@@ -4,7 +4,8 @@ use crate::checksum::crc32c;
 use crate::codec::{Reader, Writer};
 use crate::disk::{BLOCK, Disk};
 use crate::space::{Layout, Slot};
-use crate::store::Pointer;
+use crate::store::{MAX_LEVEL, Pointer};
+use crate::volume::ROOT;
 use crate::{DiskError, FsError};
 
 pub const LABEL_BYTES: usize = 32;
@@ -90,7 +91,8 @@ impl Superblock {
             hash_key: r.array()?,
             label: r.array()?,
         };
-        if [generation, next_object, files].iter().any(|&n| n >= COUNTER_LIMIT) {
+        let counters = [generation, next_object, files];
+        if counters.iter().any(|&n| n >= COUNTER_LIMIT) || next_object <= ROOT || root_level > MAX_LEVEL {
             return Err(FsError::Corrupt);
         }
         let count = r.u32()?;

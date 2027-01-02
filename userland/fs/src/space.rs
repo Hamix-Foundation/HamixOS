@@ -61,6 +61,13 @@ impl Layout {
     fn bitmap_at(&self, group: u64, slot: Slot) -> u64 {
         self.bitmap_start + group * COPIES + u64::from(slot.second)
     }
+
+    fn unusable(&self, group: u64) -> impl Iterator<Item = u64> {
+        let base = group * GROUP_BLOCKS;
+        let reserved = self.data_start.saturating_sub(base).min(GROUP_BLOCKS);
+        let present = (self.blocks - base).min(GROUP_BLOCKS);
+        (0..reserved).chain(present..GROUP_BLOCKS)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,13 +185,8 @@ impl Space {
             cursors: Self::cursors(&layout),
         };
         for group in 0..layout.groups {
-            let base = group * GROUP_BLOCKS;
             let mut bitmap = Bitmap::decode(&[0; BLOCK]);
-            let reserved = layout.data_start.saturating_sub(base).min(GROUP_BLOCKS);
-            let present = (layout.blocks - base).min(GROUP_BLOCKS);
-            (0..reserved)
-                .chain(present..GROUP_BLOCKS)
-                .for_each(|bit| bitmap.set(bit, true));
+            layout.unusable(group).for_each(|bit| bitmap.set(bit, true));
             space.write_bitmap(disk, group, &bitmap)?;
         }
         space.write_index(disk, &(0..layout.index_blocks).collect())?;
@@ -255,7 +257,7 @@ impl Space {
             let slot = self.groups[group as usize];
             let block = checked(disk, self.layout.bitmap_at(group, slot), slot)?;
             let bitmap = Bitmap::decode(&block);
-            if bitmap.free() != slot.free {
+            if bitmap.free() != slot.free || !self.layout.unusable(group).all(|bit| bitmap.used(bit)) {
                 return Err(FsError::Corrupt);
             }
             if self.bitmaps.len() >= CACHED_BITMAPS {

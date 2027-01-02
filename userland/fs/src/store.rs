@@ -17,7 +17,7 @@ const KEY_BYTES: usize = 20;
 const POINTER_BYTES: usize = 20;
 const SPARSE: usize = CAPACITY / 4;
 const MERGED_LIMIT: usize = CAPACITY * 3 / 4;
-const MAX_LEVEL: u8 = 12;
+pub const MAX_LEVEL: u8 = 12;
 const CACHED_NODES: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,6 +166,9 @@ impl Node {
             let mut items = Vec::with_capacity(usize::from(count).min(CAPACITY / KEY_BYTES));
             for _ in 0..count {
                 let (k, length) = key(&mut r)?;
+                if length > MAX_VALUE {
+                    return Err(FsError::Corrupt);
+                }
                 items.push((k, r.bytes(length)?.into()));
             }
             return Ok(Self::Leaf(items));
@@ -294,7 +297,7 @@ impl<D: Disk> Store<D> {
             }
             Node::Branch(items) => {
                 let at = position(items, key);
-                for (_, child) in items[..=at].iter().rev().take(2) {
+                for (_, child) in items.iter().take(at + 1).rev().take(2) {
                     let found = self.floor_under(*child, level - 1, key)?;
                     if found.is_some() {
                         return Ok(found);
@@ -352,7 +355,7 @@ impl<D: Disk> Store<D> {
         &mut self,
         pointer: Pointer,
         level: u8,
-        change: impl FnOnce(&mut Node),
+        change: impl FnOnce(&mut Node) -> Result<(), FsError>,
     ) -> Result<(Pointer, Sibling), FsError> {
         let (pointer, mut node) = match self.dirty.remove(&pointer.first) {
             Some(node) => (pointer, node),
@@ -364,7 +367,7 @@ impl<D: Disk> Store<D> {
             }
         };
         let content = Arc::make_mut(&mut node);
-        change(content);
+        change(content)?;
         let mut sibling = None;
         if content.bytes() > CAPACITY {
             let right = content.split();
@@ -420,10 +423,11 @@ impl<D: Disk> Store<D> {
                         Err(i) => items.insert(i, (key, value)),
                     }
                 }
+                Ok(())
             });
         };
         let at = position(items, key);
-        let child = items[at].1;
+        let child = items.get(at).ok_or(FsError::Corrupt)?.1;
         drop(node);
         let (moved, sibling) = self.insert_under(child, level - 1, key, value)?;
         if moved == child && sibling.is_none() && self.dirty.contains_key(&pointer.first) {
@@ -431,11 +435,12 @@ impl<D: Disk> Store<D> {
         }
         self.edit(pointer, level, |node| {
             if let Node::Branch(items) = node {
-                items[at].1 = moved;
+                items.get_mut(at).ok_or(FsError::Corrupt)?.1 = moved;
                 if let Some(right) = sibling {
                     items.insert(at + 1, right);
                 }
             }
+            Ok(())
         })
     }
 
@@ -470,23 +475,26 @@ impl<D: Disk> Store<D> {
                     if let Node::Leaf(items) = node {
                         items.retain(|(k, _)| *k != key);
                     }
+                    Ok(())
                 })?;
                 edited
             }
             Node::Branch(items) => {
                 let at = position(items, key);
-                let child = items[at].1;
+                let child = items.get(at).ok_or(FsError::Corrupt)?.1;
                 drop(node);
                 let left = self.delete_under(child, level - 1, key)?;
                 let (edited, _) = self.edit(pointer, level, |node| {
                     if let Node::Branch(items) = node {
+                        let item = items.get_mut(at).ok_or(FsError::Corrupt)?;
                         match left {
-                            Some(p) => items[at].1 = p,
+                            Some(p) => item.1 = p,
                             None => {
                                 items.remove(at);
                             }
                         }
                     }
+                    Ok(())
                 })?;
                 if left.is_some() {
                     self.merge(edited, level, at)?;
@@ -506,7 +514,8 @@ impl<D: Disk> Store<D> {
         let Node::Branch(items) = node.as_ref() else {
             return Err(FsError::Corrupt);
         };
-        if self.load(items[at].1, level - 1)?.bytes() >= SPARSE || items.len() < 2 {
+        let child = items.get(at).ok_or(FsError::Corrupt)?.1;
+        if self.load(child, level - 1)?.bytes() >= SPARSE || items.len() < 2 {
             return Ok(());
         }
         let left = if at + 1 < items.len() { at } else { at - 1 };
@@ -516,13 +525,20 @@ impl<D: Disk> Store<D> {
         if self.load(a, level - 1)?.bytes() + right.bytes() > MERGED_LIMIT {
             return Ok(());
         }
-        let (joined, _) = self.edit(a, level - 1, |node| node.absorb(right.as_ref().clone()))?;
+        let (joined, _) = self.edit(a, level - 1, |node| {
+            node.absorb(right.as_ref().clone());
+            Ok(())
+        })?;
         self.release_node(b)?;
         self.edit(parent, level, |node| {
             if let Node::Branch(items) = node {
+                if left + 1 >= items.len() {
+                    return Err(FsError::Corrupt);
+                }
                 items[left].1 = joined;
                 items.remove(left + 1);
             }
+            Ok(())
         })?;
         Ok(())
     }

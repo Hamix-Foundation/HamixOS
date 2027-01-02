@@ -214,3 +214,38 @@ fn a_damaged_volume_with_valid_checksums_is_refused_without_panic() {
         explore(Memory::new(image));
     });
 }
+
+#[test]
+fn a_tree_deeper_than_the_format_allows_is_refused() {
+    const ROOT_LEVEL_AT: usize = 68;
+    let mut image = sample();
+    for index in SUPERBLOCKS {
+        if block(&image, index).iter().any(|&b| b != 0) {
+            let at = index * BLOCK + ROOT_LEVEL_AT;
+            image[at..at + 4].copy_from_slice(&255u32.to_le_bytes());
+            seal(&mut image, index);
+        }
+    }
+    assert!(Volume::mount(Memory::new(image)).is_err());
+}
+
+#[test]
+fn a_bitmap_offering_the_superblocks_is_refused() {
+    const BITMAPS: [usize; 2] = [11, 12];
+    const SPARE: usize = 500;
+    let mut image = sample();
+    let referring: Vec<usize> = (1..11).collect();
+    for index in BITMAPS {
+        let old = crc32c(block(&image, index));
+        let bytes = &mut image[index * BLOCK..(index + 1) * BLOCK];
+        if bytes[0] & 2 == 0 || bytes[SPARE / 8] & 1 << (SPARE % 8) != 0 {
+            continue;
+        }
+        bytes[0] &= !2;
+        bytes[SPARE / 8] |= 1 << (SPARE % 8);
+        repair(&mut image, &referring, index, old);
+    }
+    let mut volume = Volume::mount(Memory::new(image)).unwrap();
+    let owner = Owner { uid: 0, gid: 0 };
+    assert!(volume.create(ROOT, b"new", Kind::File, 0o600, owner).is_err());
+}

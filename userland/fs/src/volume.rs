@@ -70,7 +70,8 @@ impl Extent {
         let mut r = Reader(value);
         let first = r.u64()?;
         let (sums, rest) = r.0.as_chunks::<4>();
-        if sums.is_empty() || !rest.is_empty() || sums.len() > EXTENT_BLOCKS || key.offset > FILE_LIMIT {
+        let endless = first.checked_add(sums.len() as u64).is_none();
+        if sums.is_empty() || !rest.is_empty() || sums.len() > EXTENT_BLOCKS || key.offset > FILE_LIMIT || endless {
             return Err(FsError::Corrupt);
         }
         Ok(Self {
@@ -236,13 +237,16 @@ impl<D: Disk> Volume<D> {
     }
 
     fn drop_orphans(&mut self) -> Result<(), FsError> {
-        while let Some((key, _)) = self.store.next(Key::new(ORPHANS, ORPHAN, 0))?
+        let mut from = Some(Key::new(ORPHANS, ORPHAN, 0));
+        while let Some(start) = from
+            && let Some((key, _)) = self.store.next(start)?
             && (key.object, key.kind) == (ORPHANS, ORPHAN)
         {
             if key.offset == ROOT {
                 return Err(FsError::Corrupt);
             }
             self.destroy(key.offset)?;
+            from = key.after();
         }
         self.commit()
     }
