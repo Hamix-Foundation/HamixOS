@@ -264,13 +264,83 @@ pub unsafe extern "C" fn strcspn(s: *const c_char, set: *const c_char) -> usize 
     unsafe { span(s, set, false) }
 }
 
+pub(crate) fn find_in(bytes: &[u8], wanted: u8) -> Option<usize> {
+    unsafe { hxmem::find_byte::<Native>(bytes.as_ptr(), wanted, bytes.len()) }
+}
+
+const SHORT_NEEDLE: usize = 8;
+
+fn maximal_suffix(needle: &[u8], reversed: bool) -> (usize, usize) {
+    let (mut start, mut candidate, mut offset, mut period) = (0, 1, 0, 1);
+    while candidate + offset < needle.len() {
+        let (next, best) = (needle[candidate + offset], needle[start + offset]);
+        if next == best {
+            if offset + 1 == period {
+                candidate += period;
+                offset = 0;
+            } else {
+                offset += 1;
+            }
+        } else if (next < best) != reversed {
+            candidate += offset + 1;
+            offset = 0;
+            period = candidate - start;
+        } else {
+            start = candidate;
+            candidate += 1;
+            offset = 0;
+            period = 1;
+        }
+    }
+    (start, period)
+}
+
+fn two_way(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let length = needle.len();
+    let last = hay.len().checked_sub(length)?;
+    let (forward, backward) = (maximal_suffix(needle, false), maximal_suffix(needle, true));
+    let (split, period) = if forward.0 >= backward.0 { forward } else { backward };
+    let periodic = needle.get(period..period + split) == Some(&needle[..split]);
+    let shift = match periodic {
+        true => period,
+        false => split.max(length - split) + 1,
+    };
+    let (mut at, mut known) = (0, 0);
+    while at <= last {
+        if known == 0 {
+            at += find_in(&hay[at + split..=last + split], needle[split])?;
+        }
+        let mut right = split.max(known);
+        while right < length && needle[right] == hay[at + right] {
+            right += 1;
+        }
+        if right < length {
+            at += right - split + 1;
+            known = 0;
+            continue;
+        }
+        let mut left = split;
+        while left > known && needle[left - 1] == hay[at + left - 1] {
+            left -= 1;
+        }
+        if left <= known {
+            return Some(at);
+        }
+        at += shift;
+        known = if periodic { length - period } else { 0 };
+    }
+    None
+}
+
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.len() > SHORT_NEEDLE {
+        return two_way(hay, needle);
+    }
     let (&first, rest) = needle.split_first()?;
     let starts = hay.len().checked_sub(rest.len())?;
     let mut from = 0;
     while from < starts {
-        let left = &hay[from..starts];
-        from += unsafe { hxmem::find_byte::<Native>(left.as_ptr(), first, left.len()) }?;
+        from += find_in(&hay[from..starts], first)?;
         if hay[from + 1..].starts_with(rest) {
             return Some(from);
         }
@@ -336,10 +406,9 @@ pub unsafe extern "C" fn strpbrk(s: *const c_char, set: *const c_char) -> *mut c
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strchrnul(s: *const c_char, c: c_int) -> *mut c_char {
-    match unsafe { strchr(s, c) } {
-        found if !found.is_null() => found,
-        _ => unsafe { s.add(length(s)) }.cast_mut(),
-    }
+    unsafe { hxmem::find_byte_or_end::<Native>(s.cast(), c as u8) }
+        .cast_mut()
+        .cast()
 }
 
 #[unsafe(no_mangle)]

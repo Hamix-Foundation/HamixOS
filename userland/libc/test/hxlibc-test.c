@@ -1347,6 +1347,59 @@ static void memory_streams(void)
 	free(text);
 }
 
+static int lines_longer_than_the_buffer(void)
+{
+	static char written[10000], read_back[10002];
+	char *got = NULL;
+	size_t capacity = 0;
+	FILE *f = fopen("/tmp/long-line", "w+");
+	int held;
+
+	if (f == NULL)
+		return 0;
+	memset(written, 'x', sizeof written - 1);
+	written[sizeof written - 1] = '\n';
+	held = fwrite(written, 1, 100, f) == 100 && fwrite(written + 100, 1, sizeof written - 100, f) == sizeof written - 100 &&
+	       fwrite(written, 1, sizeof written, f) == sizeof written && fputs("tail", f) >= 0;
+	rewind(f);
+	held = held && fgets(read_back, sizeof read_back, f) == read_back && strlen(read_back) == sizeof written &&
+	       memcmp(read_back, written, sizeof written) == 0;
+	held = held && getline(&got, &capacity, f) == sizeof written && memcmp(got, written, sizeof written) == 0;
+	held = held && fgets(read_back, 3, f) == read_back && strcmp(read_back, "ta") == 0 &&
+	       getdelim(&got, &capacity, 'l', f) == 2 && strcmp(got, "il") == 0;
+	free(got);
+	fclose(f);
+	unlink("/tmp/long-line");
+	return held;
+}
+
+static int long_needles_agree_with_a_plain_search(void)
+{
+	char hay[256], needle[40];
+	unsigned seed = 7;
+	int round, i;
+
+	for (round = 0; round < 4000; round++) {
+		size_t length = 9 + seed % 20, unit = 1 + seed % 5, at, size = sizeof hay;
+		const char *expected = NULL;
+
+		for (i = 0; i < (int)size; i++) {
+			seed = seed * 1103515245u + 12345u;
+			hay[i] = (seed >> 16) % 7 ? 'a' : 'b';
+		}
+		for (i = 0; i < (int)length; i++)
+			needle[i] = (size_t)i % unit == unit - 1 ? 'b' : 'a';
+		if (round % 3 == 0)
+			memcpy(hay + seed % (size - length), needle, length);
+		for (at = 0; at + length <= size && expected == NULL; at++)
+			if (memcmp(hay + at, needle, length) == 0)
+				expected = hay + at;
+		if (memmem(hay, size, needle, length) != expected)
+			return 0;
+	}
+	return 1;
+}
+
 static void streams(void)
 {
 	FILE *f = fopen("/tmp/stream", "w+");
@@ -1365,6 +1418,7 @@ static void streams(void)
 	check(getline(&got, &capacity, f) == -1 && feof(f), "end of file");
 	clearerr(f);
 	check(!feof(f), "clearerr");
+	check(lines_longer_than_the_buffer(), "lines longer than the buffer");
 	free(got);
 	check(fclose(f) == 0, "fclose");
 	f = fopen("/tmp/stream", "r");
@@ -3166,6 +3220,7 @@ static void more_strings(void)
 	check(strpbrk(buf, "xl") == buf + 2 && strpbrk(buf, "xyz") == NULL, "strpbrk finds the first");
 	strcpy(buf, "abcabd");
 	check(memmem(buf, 6, "abd", 3) == buf + 3 && memmem(buf, 6, "abe", 3) == NULL, "memmem finds a run");
+	check(long_needles_agree_with_a_plain_search(), "memmem with long needles");
 	check(memrchr(buf, 'a', 6) == buf + 3, "memrchr");
 }
 

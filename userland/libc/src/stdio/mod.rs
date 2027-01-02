@@ -93,11 +93,12 @@ impl Stream {
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
-        let pending = core::mem::take(&mut self.output);
+        let mut pending = core::mem::take(&mut self.output);
         let written = self.write_out(&pending);
-        if written.is_err() {
-            self.output = pending;
+        if written.is_ok() {
+            pending.clear();
         }
+        self.output = pending;
         written
     }
 
@@ -125,7 +126,8 @@ impl Stream {
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), Errno> {
         self.drop_input();
-        if self.buffering == Buffering::Unbuffered {
+        if self.buffering == Buffering::Unbuffered || bytes.len() >= BUFSIZ {
+            self.flush()?;
             return self.write_out(bytes);
         }
         self.output.try_reserve(bytes.len()).map_err(|_| Errno(ENOMEM))?;
@@ -168,6 +170,18 @@ impl Stream {
         let byte = *self.input.get(self.taken)?;
         self.taken += 1;
         Some(byte)
+    }
+
+    fn take_through(&mut self, delimiter: Option<u8>, limit: usize) -> Option<(&[u8], bool)> {
+        if self.taken == self.input.len() && !self.refill().ok()? {
+            return None;
+        }
+        let from = self.taken;
+        let room = &self.input[from..][..(self.input.len() - from).min(limit)];
+        let found = delimiter.and_then(|wanted| crate::string::find_in(room, wanted));
+        let taken = found.map_or(room.len(), |at| at + 1);
+        self.taken = from + taken;
+        Some((&self.input[from..from + taken], found.is_some()))
     }
 
     fn next_byte(&mut self) -> Option<u8> {
@@ -459,10 +473,12 @@ pub unsafe extern "C" fn fgets(buf: *mut c_char, size: c_int, f: *mut File) -> *
     let got = with(f, |s| {
         let mut n = 0;
         while n + 1 < limit {
-            let Some(b) = s.next_byte() else { break };
-            unsafe { buf.cast::<u8>().add(n).write(b) };
-            n += 1;
-            if b == b'\n' {
+            let Some((chunk, ended)) = s.take_through(Some(b'\n'), limit - 1 - n) else {
+                break;
+            };
+            unsafe { ptr::copy_nonoverlapping(chunk.as_ptr(), buf.cast::<u8>().add(n), chunk.len()) };
+            n += chunk.len();
+            if ended {
                 break;
             }
         }
@@ -490,16 +506,24 @@ pub unsafe extern "C" fn getdelim(
     }
     flush_stdout_for(f);
     let collected = with(f, |s| {
+        let wanted = u8::try_from(delimiter).ok();
         let mut bytes = Vec::new();
-        while let Some(b) = s.next_byte() {
-            bytes.push(b);
-            if c_int::from(b) == delimiter {
+        while let Some((chunk, ended)) = s.take_through(wanted, usize::MAX) {
+            bytes.try_reserve(chunk.len()).map_err(|_| Errno(ENOMEM))?;
+            bytes.extend_from_slice(chunk);
+            if ended {
                 break;
             }
         }
-        bytes
+        Ok::<_, Errno>(bytes)
     });
-    let Ok(bytes) = collected else { return -1 };
+    let bytes = match collected.and_then(|read| read) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            errno::set(e);
+            return -1;
+        }
+    };
     if bytes.is_empty() {
         return -1;
     }
