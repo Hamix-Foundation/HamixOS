@@ -8,5 +8,8 @@ publish = false
 [dependencies]
 hxhid = { path = "../hid" }
 
+[dev-dependencies]
+hxfuzz = { path = "../../fuzz" }
+
 [lints]
 workspace = true

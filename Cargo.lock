@@ -462,6 +462,7 @@ dependencies = [
 name = "hxusbhost"
 version = "1.0.0"
 dependencies = [
+ "hxfuzz",
  "hxhid",
 ]
 
