@@ -169,8 +169,8 @@ impl Processes {
         let inherited = table.credentials_for(source)?;
         let (image, script) = self.executable(table, source, job)?;
         let job = script.as_ref().unwrap_or(job);
-        let argv: Vec<&[u8]> = job.argv.iter().map(Vec::as_slice).collect();
-        let environment: Vec<&[u8]> = job.environment.iter().map(Vec::as_slice).collect();
+        let argv = borrowed(&job.argv)?;
+        let environment = borrowed(&job.environment)?;
         let credentials = image.credentials(inherited);
         if pledge.own.is_limited() && credentials != inherited {
             image.close();
@@ -635,6 +635,22 @@ fn split_path(staged: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok((&staged[..end], &staged[end + 1..]))
 }
 
+fn append(list: &mut Vec<Vec<u8>>, entry: &[u8]) -> Result<(), Error> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(entry.len()).map_err(|_| Error::NoMemory)?;
+    copy.extend_from_slice(entry);
+    list.try_reserve(1).map_err(|_| Error::NoMemory)?;
+    list.push(copy);
+    Ok(())
+}
+
+fn borrowed(list: &[Vec<u8>]) -> Result<Vec<&[u8]>, Error> {
+    let mut slices = Vec::new();
+    slices.try_reserve_exact(list.len()).map_err(|_| Error::NoMemory)?;
+    slices.extend(list.iter().map(Vec::as_slice));
+    Ok(slices)
+}
+
 fn staged_job(path: &[u8], staged: &[u8], argc: u32, inheritance: Inheritance) -> Result<Job, Error> {
     let mut job = Job::program(path);
     job.inheritance = inheritance;
@@ -649,13 +665,13 @@ fn staged_job(path: &[u8], staged: &[u8], argc: u32, inheritance: Inheritance) -
     .into_iter()
     .flatten();
     for _ in 0..argc {
-        job.argv.push(entries.next().ok_or(Error::BadArguments)?.to_vec());
+        append(&mut job.argv, entries.next().ok_or(Error::BadArguments)?)?;
     }
     for entry in entries {
         if entry.is_empty() {
             return Err(Error::BadArguments);
         }
-        job.environment.push(entry.to_vec());
+        append(&mut job.environment, entry)?;
     }
     Ok(job)
 }

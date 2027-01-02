@@ -25,18 +25,16 @@ struct Entry {
 
 pub struct Images {
     entries: Vec<Entry>,
-    limit: usize,
-    bytes: usize,
+    idle_limit: usize,
     next: u64,
     clock: u64,
 }
 
 impl Images {
-    pub fn new(limit: usize) -> Self {
+    pub fn new(idle_limit: usize) -> Self {
         Self {
             entries: Vec::new(),
-            limit,
-            bytes: 0,
+            idle_limit,
             next: 1,
             clock: 0,
         }
@@ -69,7 +67,6 @@ impl Images {
         let id = ImageId(self.next);
         self.next += 1;
         let used_at = self.tick();
-        self.bytes += image.bytes();
         self.entries.push(Entry {
             id,
             key,
@@ -98,7 +95,6 @@ impl Images {
             .partition(|e| e.users == 0);
         self.entries = kept;
         for entry in idle {
-            self.bytes -= entry.image.bytes();
             entry.image.release(memory);
         }
     }
@@ -106,24 +102,18 @@ impl Images {
     fn trim(&mut self, memory: &mut Blocks) {
         while let Some(i) = self.victim() {
             let entry = self.entries.swap_remove(i);
-            self.bytes -= entry.image.bytes();
             entry.image.release(memory);
         }
     }
 
     fn victim(&self) -> Option<usize> {
-        let idle = |e: &&Entry| e.users == 0;
         if let Some(i) = self.entries.iter().position(|e| e.users == 0 && e.key.is_none()) {
             return Some(i);
         }
-        if self.bytes <= self.limit {
+        let idle = || self.entries.iter().enumerate().filter(|(_, e)| e.users == 0);
+        if idle().map(|(_, e)| e.image.bytes()).sum::<usize>() <= self.idle_limit {
             return None;
         }
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| idle(e))
-            .min_by_key(|(_, e)| e.used_at)
-            .map(|(i, _)| i)
+        idle().min_by_key(|(_, e)| e.used_at).map(|(i, _)| i)
     }
 }

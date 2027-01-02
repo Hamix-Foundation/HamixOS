@@ -1,4 +1,4 @@
-use alloc::vec;
+use alloc::vec::Vec;
 
 use hxip::iface::{SocketHandle, SocketSet};
 use hxip::socket::{icmp, udp};
@@ -13,16 +13,29 @@ const ECHO_REQUEST_V4: u8 = 8;
 const ECHO_REQUEST_V6: u8 = 128;
 const LONGEST_ECHO: usize = 1472;
 
-pub fn datagram_socket(version: IpVersion) -> udp::Socket<'static> {
-    let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; PACKETS], vec![0; BUFFER_BYTES]);
-    let mut socket = udp::Socket::new(buffer(), buffer());
-    socket.set_version(version);
-    socket
+pub fn filled<T: Clone>(value: T, length: usize) -> Result<Vec<T>, Error> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).map_err(|_| Error::NoMemory)?;
+    buffer.resize(length, value);
+    Ok(buffer)
 }
 
-pub fn echo_socket() -> icmp::Socket<'static> {
-    let buffer = || icmp::PacketBuffer::new(vec![icmp::PacketMetadata::EMPTY; PACKETS], vec![0; BUFFER_BYTES]);
-    icmp::Socket::new(buffer(), buffer())
+pub fn datagram_socket(version: IpVersion) -> Result<udp::Socket<'static>, Error> {
+    let buffer = || {
+        let packets = filled(udp::PacketMetadata::EMPTY, PACKETS)?;
+        Ok::<_, Error>(udp::PacketBuffer::new(packets, filled(0, BUFFER_BYTES)?))
+    };
+    let mut socket = udp::Socket::new(buffer()?, buffer()?);
+    socket.set_version(version);
+    Ok(socket)
+}
+
+pub fn echo_socket() -> Result<icmp::Socket<'static>, Error> {
+    let buffer = || {
+        let packets = filled(icmp::PacketMetadata::EMPTY, PACKETS)?;
+        Ok::<_, Error>(icmp::PacketBuffer::new(packets, filled(0, BUFFER_BYTES)?))
+    };
+    Ok(icmp::Socket::new(buffer()?, buffer()?))
 }
 
 pub enum Messages<'s> {
@@ -30,7 +43,7 @@ pub enum Messages<'s> {
     Echoes(&'s mut icmp::Socket<'static>, u16),
 }
 
-fn echo_request(data: &[u8], identifier: u16, to: IpAddress) -> Result<vec::Vec<u8>, Error> {
+fn echo_request(data: &[u8], identifier: u16, to: IpAddress) -> Result<Vec<u8>, Error> {
     let request = match to {
         IpAddress::Ipv4(_) => ECHO_REQUEST_V4,
         IpAddress::Ipv6(_) => ECHO_REQUEST_V6,

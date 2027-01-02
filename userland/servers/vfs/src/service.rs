@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use hxproto::cred::{Credentials, KEEP_ID};
-use hxproto::drafts::Drafts;
+use hxproto::drafts::{Drafts, Refused};
 use hxproto::genuine::leads_to;
 use hxproto::pledge::Promises;
 use hxproto::proc;
@@ -2045,9 +2045,7 @@ impl Server for Vfs {
 
     fn stage_message(&mut self, caller: &Caller, part: Bytes<IO_BYTES>, first: bool) -> Result<(), Error> {
         self.own_socket(caller)?;
-        self.drafts
-            .stage(caller.badge, part.as_slice(), first)
-            .map_err(|_| Error::MessageTooLong)
+        self.drafts.stage(caller.badge, part.as_slice(), first).map_err(refused)
     }
 
     fn send_message(&mut self, caller: &Caller, last: Bytes<IO_BYTES>, staged: bool, wait: bool) -> Result<u32, Error> {
@@ -2055,7 +2053,7 @@ impl Server for Vfs {
         let message = self
             .drafts
             .finish(caller.badge, last.as_slice(), staged)
-            .map_err(|_| Error::MessageTooLong)?;
+            .map_err(refused)?;
         let end = self.sockets.outgoing(id)?;
         let sender = self.sockets.name(id, false)?;
         self.pipes.write(end, caller, &message, sender, waiting(wait))
@@ -2074,10 +2072,7 @@ impl Server for Vfs {
         let Cap::Badge(owner) = socket else {
             return Err(Error::NotSocket);
         };
-        let message = self
-            .drafts
-            .finish(owner, last.as_slice(), staged)
-            .map_err(|_| Error::MessageTooLong)?;
+        let message = self.drafts.finish(owner, last.as_slice(), staged).map_err(refused)?;
         if self.sockets.kind(id)? != SocketKind::Datagram {
             return Err(Error::AlreadyConnected);
         }
@@ -2208,5 +2203,12 @@ impl Server for Vfs {
         }
         self.sockets
             .shutdown(id, how & SHUT_READ != 0, how & SHUT_WRITE != 0, &mut self.pipes)
+    }
+}
+
+fn refused(why: Refused) -> Error {
+    match why {
+        Refused::Oversized => Error::MessageTooLong,
+        Refused::NoMemory => Error::NoMemory,
     }
 }

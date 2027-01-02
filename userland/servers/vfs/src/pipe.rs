@@ -129,7 +129,9 @@ impl Pipe {
         }
     }
 
-    fn store(&mut self, data: &[u8], sender: LocalName) {
+    fn store(&mut self, data: &[u8], sender: LocalName) -> Result<(), Error> {
+        self.data.try_reserve(data.len()).map_err(|_| Error::NoMemory)?;
+        self.packets.try_reserve(1).map_err(|_| Error::NoMemory)?;
         self.data.extend(data);
         if self.framing != Framing::Bytes {
             self.packets.push_back(Packet {
@@ -137,6 +139,7 @@ impl Pipe {
                 sender,
             });
         }
+        Ok(())
     }
 
     fn message(&mut self, keep: bool) -> Option<Message> {
@@ -195,8 +198,8 @@ impl Pipe {
         let Some((writer, message)) = self.writers.pop_front() else {
             return false;
         };
-        self.store(&message.data, message.sender);
-        writer.reply::<msg::write>(Ok(message.data.len() as u32));
+        let stored = self.store(&message.data, message.sender);
+        writer.reply::<msg::write>(stored.map(|()| message.data.len() as u32));
         true
     }
 
@@ -416,18 +419,18 @@ impl Pipes {
             return Err(Error::MessageTooLong);
         }
         if pipe.writers.is_empty() && pipe.admits(len) {
-            pipe.store(data, sender);
+            pipe.store(data, sender)?;
             pipe.pump();
             return Ok(len as u32);
         }
         if wait == Wait::Never {
             return Err(Error::WouldBlock);
         }
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(len).map_err(|_| Error::NoMemory)?;
+        copy.extend_from_slice(data);
         let writer = caller.defer().ok_or(Error::NoMemory)?;
-        let message = Message {
-            data: data.to_vec(),
-            sender,
-        };
+        let message = Message { data: copy, sender };
         pipe.writers.push_back((writer, message));
         pipe.pump();
         Ok(0)

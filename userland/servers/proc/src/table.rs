@@ -503,6 +503,10 @@ impl Table {
             staged.launch = Vec::new();
             return Err(ProcError::TooLong);
         }
+        if staged.launch.try_reserve(part.len()).is_err() {
+            staged.launch = Vec::new();
+            return Err(ProcError::NoMemory);
+        }
         staged.launch.extend_from_slice(part);
         Ok(())
     }
@@ -590,6 +594,16 @@ impl Table {
     }
 
     pub fn grant_memory(&mut self, pid: u64, bits: u8) -> Result<CPtr, ProcError> {
+        self.grant_what_is_free(pid, bits).or_else(|e| match e {
+            ProcError::NoMemory => {
+                self.images.drop_idle(&mut self.memory);
+                self.grant_what_is_free(pid, bits)
+            }
+            e => Err(e),
+        })
+    }
+
+    fn grant_what_is_free(&mut self, pid: u64, bits: u8) -> Result<CPtr, ProcError> {
         let process = self.processes.get(&pid).ok_or(ProcError::NotAProcess)?;
         self.leaves_reserve(&process.credentials, bits)?;
         match self.processes.get_mut(&pid).map(|p| &mut p.life) {
@@ -606,8 +620,17 @@ impl Table {
         )
     }
 
-    pub fn memory_state(&self) -> u8 {
+    fn free_beside_idle_images(&mut self, is_enough: impl Fn(usize, usize) -> bool) -> (usize, usize) {
         let (free, least) = self.free_and_least();
+        if is_enough(free, least) {
+            return (free, least);
+        }
+        self.images.drop_idle(&mut self.memory);
+        self.free_and_least()
+    }
+
+    pub fn memory_state(&mut self) -> u8 {
+        let (free, least) = self.free_beside_idle_images(|free, least| free >= least + least / 2);
         match free {
             free if free < least + least / 2 => MEMORY_WANTED,
             free if free < 4 * least => MEMORY_LOW,
@@ -620,7 +643,7 @@ impl Table {
             return Err(ProcError::BadArguments);
         }
         let bytes = 1usize << bits;
-        let (free, least) = self.free_and_least();
+        let (free, least) = self.free_beside_idle_images(|free, least| free >= least + bytes);
         if !urgent && free < least + bytes {
             return Err(ProcError::NoMemory);
         }

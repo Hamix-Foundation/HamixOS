@@ -11,7 +11,10 @@ pub struct Drafts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Oversized;
+pub enum Refused {
+    Oversized,
+    NoMemory,
+}
 
 impl Drafts {
     pub const fn new(limit: usize) -> Self {
@@ -22,27 +25,32 @@ impl Drafts {
         }
     }
 
-    pub fn stage(&mut self, owner: usize, part: &[u8], first: bool) -> Result<(), Oversized> {
+    pub fn stage(&mut self, owner: usize, part: &[u8], first: bool) -> Result<(), Refused> {
         let draft = self.outgoing.entry(owner).or_default();
         if first {
             draft.clear();
         }
         if draft.len() + part.len() > self.limit {
             self.outgoing.remove(&owner);
-            return Err(Oversized);
+            return Err(Refused::Oversized);
+        }
+        if draft.try_reserve(part.len()).is_err() {
+            self.outgoing.remove(&owner);
+            return Err(Refused::NoMemory);
         }
         draft.extend_from_slice(part);
         Ok(())
     }
 
-    pub fn finish(&mut self, owner: usize, last: &[u8], staged: bool) -> Result<Vec<u8>, Oversized> {
+    pub fn finish(&mut self, owner: usize, last: &[u8], staged: bool) -> Result<Vec<u8>, Refused> {
         let mut message = match staged {
             true => self.outgoing.remove(&owner).unwrap_or_default(),
             false => Vec::new(),
         };
         if message.len() + last.len() > self.limit {
-            return Err(Oversized);
+            return Err(Refused::Oversized);
         }
+        message.try_reserve(last.len()).map_err(|_| Refused::NoMemory)?;
         message.extend_from_slice(last);
         Ok(message)
     }

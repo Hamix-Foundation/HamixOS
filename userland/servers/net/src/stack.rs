@@ -1,6 +1,5 @@
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use hxip::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -11,7 +10,7 @@ use hxip::wire::{
     Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
 };
 use hxnic::wireless::Wireless;
-use hxproto::drafts::Drafts;
+use hxproto::drafts::{Drafts, Refused};
 use hxproto::holder::Holder;
 use hxproto::net::{
     Address, Conversation, DATAGRAM, ECHO, Error, FAMILY_V4, FAMILY_V6, HOST_BYTES, LINK_ETHERNET, LINK_LOOPBACK,
@@ -31,7 +30,7 @@ use hxrt::ipc::Endpoint;
 use hxrt::space;
 use hxrt::sys::abi::{CPtr, Rights};
 
-use crate::messages::{BUFFER_BYTES, Messages, datagram_socket, echo_socket};
+use crate::messages::{BUFFER_BYTES, Messages, datagram_socket, echo_socket, filled};
 use crate::switch::Switch;
 use crate::wire::Wire;
 
@@ -300,13 +299,20 @@ pub struct Net {
     endpoint: Endpoint,
 }
 
-fn stream_socket(family: u8) -> tcp::Socket<'static> {
+fn copied(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(data.len()).map_err(|_| Error::NoMemory)?;
+    copy.extend_from_slice(data);
+    Ok(copy)
+}
+
+fn stream_socket(family: u8) -> Result<tcp::Socket<'static>, Error> {
     let mut socket = tcp::Socket::new(
-        tcp::SocketBuffer::new(vec![0; STREAM_RECEIVE_BYTES]),
-        tcp::SocketBuffer::new(vec![0; STREAM_SEND_BYTES]),
+        tcp::SocketBuffer::new(filled(0, STREAM_RECEIVE_BYTES)?),
+        tcp::SocketBuffer::new(filled(0, STREAM_SEND_BYTES)?),
     );
     socket.set_version(version_of(family));
-    socket
+    Ok(socket)
 }
 
 const fn version_of(family: u8) -> IpVersion {
@@ -316,10 +322,10 @@ const fn version_of(family: u8) -> IpVersion {
     }
 }
 
-fn listening_socket(family: u8) -> tcp::Socket<'static> {
-    let mut socket = stream_socket(family);
+fn listening_socket(family: u8) -> Result<tcp::Socket<'static>, Error> {
+    let mut socket = stream_socket(family)?;
     socket.set_timeout(Some(HANDSHAKE_TIMEOUT));
-    socket
+    Ok(socket)
 }
 
 fn link_name(index: usize) -> String {
@@ -718,9 +724,9 @@ impl Net {
             return Err(Error::Unsupported);
         }
         let (kind, handle) = match kind {
-            STREAM => (Kind::Stream, self.set.add(stream_socket(family))),
-            DATAGRAM => (Kind::Datagram, self.set.add(datagram_socket(version_of(family)))),
-            ECHO => (Kind::Echo, self.set.add(echo_socket())),
+            STREAM => (Kind::Stream, self.set.add(stream_socket(family)?)),
+            DATAGRAM => (Kind::Datagram, self.set.add(datagram_socket(version_of(family))?)),
+            ECHO => (Kind::Echo, self.set.add(echo_socket()?)),
             _ => return Err(Error::Unsupported),
         };
         let socket = Socket {
@@ -990,7 +996,9 @@ impl Net {
         let extra = (backlog as usize).clamp(1, BACKLOG_MAX) - 1;
         let mut backlog = Vec::new();
         for _ in 0..extra {
-            let mut listener = listening_socket(family);
+            let Ok(mut listener) = listening_socket(family) else {
+                break;
+            };
             if listener.listen(local).is_ok() {
                 backlog.push(self.set.add(listener));
             }
@@ -1018,7 +1026,7 @@ impl Net {
             return Ok(None);
         };
         let accepted = listeners[position];
-        let mut fresh = listening_socket(family);
+        let mut fresh = listening_socket(family)?;
         if let Some(local) = local {
             fresh.listen(local).map_err(|_| Error::Invalid)?;
         }
@@ -1398,10 +1406,9 @@ impl Net {
         if let Some(result) = ready {
             return result;
         }
+        let copy = copied(data.as_slice())?;
         let deferred = Self::defer_or_block(caller, wait)?;
-        self.socket(id)
-            .writers
-            .push_back(Writer::Write(deferred, data.as_slice().to_vec()));
+        self.socket(id).writers.push_back(Writer::Write(deferred, copy));
         Ok(0)
     }
 
@@ -1416,16 +1423,15 @@ impl Net {
         {
             return result;
         }
+        let copy = copied(data.as_slice())?;
         let deferred = Self::defer_or_block(caller, wait)?;
-        self.socket(id)
-            .writers
-            .push_back(Writer::To(deferred, data.as_slice().to_vec(), to));
+        self.socket(id).writers.push_back(Writer::To(deferred, copy, to));
         Ok(0)
     }
 
     pub fn stage(&mut self, badge: usize, part: &[u8], first: bool) -> Result<(), Error> {
         self.socket_of(badge)?;
-        self.drafts.stage(badge, part, first).map_err(|_| Error::MessageTooLong)
+        self.drafts.stage(badge, part, first).map_err(refused)
     }
 
     pub fn rest(&mut self, badge: usize) -> Bytes<IO_BYTES> {
@@ -1441,10 +1447,7 @@ impl Net {
         wait: bool,
     ) -> Result<u32, Error> {
         let id = self.socket_of(caller.badge)?;
-        let message = self
-            .drafts
-            .finish(caller.badge, last, staged)
-            .map_err(|_| Error::MessageTooLong)?;
+        let message = self.drafts.finish(caller.badge, last, staged).map_err(refused)?;
         if self.socket(id).kind == Kind::Stream {
             return Err(Error::Unsupported);
         }
@@ -1521,7 +1524,7 @@ impl Net {
                 Ok(Bytes::new())
             };
         }
-        let mut seen = vec![0; offset.saturating_add(count.min(IO_BYTES)).min(STREAM_RECEIVE_BYTES)];
+        let mut seen = filled(0, offset.saturating_add(count.min(IO_BYTES)).min(STREAM_RECEIVE_BYTES))?;
         let n = tcp.peek_slice(&mut seen).map_err(|_| Error::BrokenPipe)?;
         Ok(bytes_of(seen[..n].get(offset..).unwrap_or_default()))
     }
@@ -1751,5 +1754,12 @@ impl Net {
             let query = self.queries.swap_remove(index);
             query.reply.reply::<msg::resolve>(result);
         }
+    }
+}
+
+fn refused(why: Refused) -> Error {
+    match why {
+        Refused::Oversized => Error::MessageTooLong,
+        Refused::NoMemory => Error::NoMemory,
     }
 }
