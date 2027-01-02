@@ -1045,6 +1045,9 @@ impl<'c> Client<'c> {
                     .and_then(|f| f.window.handle(*event))
             }
             FOCUS_IN | FOCUS_OUT | SCREEN => {
+                if event.kind == SCREEN {
+                    self.follow_screen(ctx);
+                }
                 let response = self
                     .toplevel_of(surface)
                     .and_then(|t| t.frame.as_mut())

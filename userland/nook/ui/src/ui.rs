@@ -73,6 +73,10 @@ pub enum Response {
     Picked(NodeId, usize),
     Opened(NodeId, usize),
     Dropped(NodeId, NodeId),
+    Carried(NodeId),
+    Received(Option<NodeId>),
+    Delivered,
+    Escaped,
     Close,
 }
 
@@ -597,6 +601,14 @@ impl Ui {
     pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
         if let Some(node) = self.nodes.get_mut(id).filter(|node| node.spec.hidden != hidden) {
             node.spec.hidden = hidden;
+            self.restate();
+        }
+    }
+
+    pub fn set_row(&mut self, id: NodeId, is_row: bool) {
+        let direction = if is_row { Direction::Row } else { Direction::Column };
+        if let Some(node) = self.nodes.get_mut(id).filter(|node| node.spec.direction != direction) {
+            node.spec.direction = direction;
             self.restate();
         }
     }
@@ -1858,7 +1870,7 @@ impl Ui {
                     self.cycle_focus(shift);
                     None
                 }
-                Key::Escape if single => Some(Response::Close),
+                Key::Escape if single => Some(Response::Escaped),
                 Key::Up | Key::Down | Key::PageUp | Key::PageDown if single => None,
                 _ => self.edit(f, key, modifiers),
             };
@@ -1874,7 +1886,7 @@ impl Ui {
                 self.cycle_focus(shift);
                 None
             }
-            Key::Escape => Some(Response::Close),
+            Key::Escape => Some(Response::Escaped),
             _ => {
                 let Some((focus, role)) = focus.zip(role) else {
                     return Some(Response::Key(key));

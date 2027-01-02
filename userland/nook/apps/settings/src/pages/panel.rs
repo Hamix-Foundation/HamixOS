@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 
 use hxrt::println;
 use nook_ui::app::{
-    FileError, applications, chosen_edge, chosen_panel, chosen_size, load_icon, save_edge, save_panel, save_size,
+    FileError, applications, chosen_edge, chosen_panel, chosen_size, load_icon, panel_hides, save_edge, save_hiding,
+    save_panel, save_size,
 };
 use nook_ui::desktop::Entry;
 use nook_ui::panel::{Edge, Item, Panel, Size};
@@ -26,6 +27,7 @@ pub struct PanelPage {
     programs: Vec<Entry>,
     edges: Vec<NodeId>,
     sizes: Vec<NodeId>,
+    hides: NodeId,
     add: Link,
     reset: NodeId,
     list: NodeId,
@@ -52,17 +54,20 @@ impl PanelPage {
         let edges = rows::choice(ui, group, "Position", &names, current);
         let names = Size::ALL.map(Size::name);
         let current = Size::ALL.iter().position(|&size| size == chosen_size());
-        let sizes = rows::choice(ui, group, "Height", &names, current);
+        let sizes = rows::choice(ui, group, "Thickness", &names, current);
+        let hint = "It slides away and comes back when the pointer touches the edge";
+        let hides = rows::switch(ui, group, "Hide when not in use", hint, panel_hides());
         let add = rows::link(ui, group, "Add an item");
         let defaults = rows::row(ui, group, "Put the usual items back", "");
         let reset = ui.add(defaults, Spec::button("Restore Defaults"));
-        ui.add(page, Spec::label("Items, from left to right").class("section-title"));
+        ui.add(page, Spec::label("Items, in order").class("section-title"));
         let list = ui.add(page, Spec::new("box").class("rows"));
         let mut built = Self {
             panel: chosen_panel(),
             programs: applications(),
             edges,
             sizes,
+            hides,
             add,
             reset,
             list,
@@ -114,8 +119,8 @@ impl PanelPage {
             Row {
                 row,
                 style,
-                up: tool(&icons::UP, "Move to the left", index > 0),
-                down: tool(&icons::EXPAND, "Move to the right", index + 1 < count),
+                up: tool(&icons::UP, "Move towards the start", index > 0),
+                down: tool(&icons::EXPAND, "Move towards the end", index + 1 < count),
                 remove: tool(&icons::DELETE, "Remove", count > 1),
             }
         });
@@ -170,6 +175,7 @@ impl PanelPage {
         let own = [
             (String::from("taskbar add"), self.add.row),
             (String::from("taskbar reset"), self.reset),
+            (String::from("taskbar hiding"), self.hides),
         ];
         edges.chain(sizes).chain(own).chain(rows).collect()
     }
@@ -220,6 +226,10 @@ impl PanelPage {
             };
         }
         match response {
+            Response::Toggled(id, hides) if id == self.hides => {
+                report(save_hiding(hides), "taskbar hiding", hides);
+                Some(Page::Panel)
+            }
             Response::Toggled(id, _) => {
                 if let Some(index) = self.edges.iter().position(|&edge| edge == id) {
                     let edge = Edge::ALL[index];

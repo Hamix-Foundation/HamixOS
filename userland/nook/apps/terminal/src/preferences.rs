@@ -309,7 +309,7 @@ impl<'c> Preferences<'c> {
 
     pub fn handle(&mut self, event: Event) -> Option<Verdict> {
         let response = self.window.handle(event)?;
-        if response == Response::Close {
+        if matches!(response, Response::Close | Response::Escaped) {
             return Some(Verdict::Closed);
         }
         if !self.respond(response) {

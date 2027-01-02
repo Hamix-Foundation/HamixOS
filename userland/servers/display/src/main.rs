@@ -3,11 +3,13 @@
 
 extern crate alloc;
 
+mod carry;
 mod compositor;
 mod crew;
 mod cursor;
 mod effects;
 mod layouts;
+mod margins;
 mod outline;
 mod overview;
 mod pointing;

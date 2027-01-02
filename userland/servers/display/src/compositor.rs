@@ -14,11 +14,12 @@ use hxproto::input::{
 };
 use hxproto::window::{
     ANYONE, APP_MAX, Area, BUTTONS, CLIP_CHUNK, CLIP_MAX, CLOSE_ASKED, CONFINE_AREA, CONFINE_LOCK, CONFINE_NONE,
-    CURSOR_DEFAULT, DESKTOP, Desktops, ENTER, Effects, Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard,
-    LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL, LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS,
-    MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point, Pointing, RELATIVE, SCREEN, SCROLL, SCROLL_MOVED,
-    SCROLL_RELEASED, SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server, ShellRight, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT,
-    TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel, WHEEL, WINDOWS,
+    CURSOR_DEFAULT, DESKTOP, DRAG_AWAY, DRAG_DONE, DRAG_LEAVE, DRAG_MAX, DRAG_OVER, DROP, Desktops, ENTER, Effects,
+    Error, Event, FOCUS_IN, FOCUS_OUT, FRAME, Keyboard, LAYER_BACKGROUND, LAYER_NORMAL, LAYER_OVERLAY, LAYER_PANEL,
+    LAYOUT, LEAVE, MAX_DESKTOPS, MAX_EDGE, MAX_LAYOUTS, MAX_SESSIONS, MAX_SURFACES, MOTION, MOTION_GLIDE, Point,
+    Pointing, RELATIVE, SCREEN, SCROLL, SCROLL_MOVED, SCROLL_RELEASED, SCROLL_TOUCHED, SPECIAL_KEY, SWITCH, Server,
+    ShellRight, Size, TITLE_MAX, TOPLEVEL_DESKTOP_SHIFT, TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel, WHEEL,
+    WINDOWS,
 };
 use hxproto::{Bytes, Caller, Cap, gpu, role};
 use hxrt::ipc::{Endpoint, Notification};
@@ -28,10 +29,12 @@ use hxrt::sync::Mutex;
 use hxrt::sys::abi::Rights;
 use hxrt::sys::abi::bootinfo::extra::pixel;
 
+use crate::carry::{Carried, Dropped, chunk_at, extend};
 use crate::crew::Crew;
 use crate::cursor;
 use crate::effects::{Change, Effect, Style, WHOLE};
 use crate::layouts::Layouts;
+use crate::margins::Margins;
 use crate::outline;
 use crate::overview::{Overview, Pictures, Release};
 use crate::pointing::Pointers;
@@ -123,11 +126,11 @@ impl Session {
         if self.merges_scroll(&event) {
             return;
         }
-        let coalesced = event.kind == MOTION
+        let coalesced = matches!(event.kind, MOTION | DRAG_OVER)
             && self
                 .events
                 .back()
-                .is_some_and(|last| last.kind == MOTION && last.surface == event.surface);
+                .is_some_and(|last| last.kind == event.kind && last.surface == event.surface);
         match coalesced {
             true => {
                 if let Some(last) = self.events.back_mut() {
@@ -155,7 +158,7 @@ pub struct Surface {
     x: i32,
     y: i32,
     pub layer: u8,
-    pub reserved: (u32, u32),
+    pub reserved: Option<Margins>,
     pub is_filling: bool,
     pub is_solid: bool,
     desktop: u8,
@@ -251,6 +254,8 @@ pub struct Display {
     layouts: Layouts,
     rest: Rest,
     resizer: Option<usize>,
+    carried: Option<Carried>,
+    dropped: Option<Dropped>,
 }
 
 fn scale(value: i32, extent: u32) -> i32 {
@@ -327,6 +332,8 @@ impl Display {
             layouts: Layouts::default(),
             rest: Rest::default(),
             resizer: None,
+            carried: None,
+            dropped: None,
         })
     }
 
@@ -509,12 +516,12 @@ impl Display {
             return;
         };
         let is_label = |id: &u32| {
-            let stays = |s: &Surface| s.layer == LAYER_OVERLAY || s.reserved != (0, 0);
+            let stays = |s: &Surface| s.layer == LAYER_OVERLAY || s.reserved.is_some();
             self.surfaces.get(id).is_some_and(stays)
         };
         let is_above = |id: &u32| {
             let is_whole = self.slide.as_ref().is_some_and(|slide| slide.area == bounds);
-            let floats = |s: &Surface| s.layer > LAYER_NORMAL && (s.reserved == (0, 0) || is_whole);
+            let floats = |s: &Surface| s.layer > LAYER_NORMAL && (s.reserved.is_none() || is_whole);
             self.slide.as_ref().is_some_and(|slide| slide.kept.contains(id))
                 || self.surfaces.get(id).is_some_and(floats)
         };
@@ -674,7 +681,7 @@ impl Display {
         };
         let is_moving = match s.layer {
             LAYER_NORMAL => true,
-            LAYER_PANEL => s.reserved == (0, 0),
+            LAYER_PANEL => s.reserved.is_none(),
             _ => false,
         };
         if !is_moving {
@@ -779,7 +786,7 @@ impl Display {
         self.stack = stack;
         if core::mem::replace(&mut self.filling, filling) != filling {
             let docks = self.stack.iter().filter_map(|id| self.surfaces.get(id));
-            for dock in docks.filter(|s| s.reserved != (0, 0)) {
+            for dock in docks.filter(|s| s.reserved.is_some()) {
                 self.damage.add(dock.area());
             }
         }
@@ -930,6 +937,7 @@ impl Display {
         }
         if let (true, Some(t)) = (moved, target) {
             self.send(t, MOTION, 0, 0);
+            self.steer_carried();
         }
         if event.buttons != self.buttons {
             if self.buttons == 0 {
@@ -938,6 +946,9 @@ impl Display {
                     self.raise(s);
                 }
                 self.set_focus(under.or(self.focus));
+            }
+            if event.buttons == 0 {
+                self.drop_carried();
             }
             if let Some(t) = self.held_on {
                 self.send(t, BUTTONS, 0, u32::from(event.buttons));
@@ -1174,6 +1185,11 @@ impl Display {
                         self.wake_animator();
                     }
                     None => self.close_overview(None),
+                }
+            }
+            Wish::Close => {
+                if let Some(focused) = self.focus.filter(|&f| self.layer_of(f) == LAYER_NORMAL) {
+                    self.send(focused, CLOSE_ASKED, 0, 1);
                 }
             }
             Wish::Menu => {
@@ -1809,6 +1825,7 @@ impl Display {
             let _ = self.destroy(badge, surface);
         }
         self.resizer.take_if(|resizer| *resizer == badge);
+        self.dropped.take_if(|dropped| dropped.receiver == badge);
         if let Some(session) = self.sessions.remove(&badge) {
             if let Some(watcher) = session.watcher {
                 let _ = space::destroy(watcher.0);
@@ -1845,7 +1862,7 @@ impl Display {
                 y: 0,
                 layer: LAYER_NORMAL,
                 cursor: CURSOR_DEFAULT,
-                reserved: (0, 0),
+                reserved: None,
                 is_filling: false,
                 is_solid: false,
                 desktop: 0,
@@ -1927,6 +1944,10 @@ impl Display {
         }
         if self.held_on == Some(surface) {
             self.held_on = None;
+        }
+        self.forget_carried(surface);
+        if let Some(carried) = &mut self.carried {
+            carried.over.take_if(|over| *over == surface);
         }
         if self.focus == Some(surface) {
             self.focus = None;
@@ -2035,8 +2056,98 @@ impl Display {
         if top > limit || bottom > limit {
             return Err(Error::OutOfRange);
         }
-        self.owned(badge, surface)?.reserved = (top, bottom);
+        let margins = self.owned(badge, surface)?.reserved.get_or_insert_default();
+        (margins.top, margins.bottom) = (top, bottom);
         self.arrange();
+        Ok(())
+    }
+
+    fn reserve_sides(&mut self, badge: usize, surface: u32, left: u32, right: u32) -> Result<(), Error> {
+        let limit = self.size.width / 2;
+        if left > limit || right > limit {
+            return Err(Error::OutOfRange);
+        }
+        let margins = self.owned(badge, surface)?.reserved.get_or_insert_default();
+        (margins.left, margins.right) = (left, right);
+        self.arrange();
+        Ok(())
+    }
+
+    fn drag_write(&mut self, badge: usize, surface: u32, offset: u32, data: &[u8], last: bool) -> Result<(), Error> {
+        self.owned(badge, surface)?;
+        let ends = last && offset == 0 && data.is_empty();
+        if ends {
+            self.forget_carried(surface);
+            return Ok(());
+        }
+        if self.held_on != Some(surface) || self.buttons == 0 {
+            return Err(Error::NotPermitted);
+        }
+        let draft = &mut self.session(badge)?.clip_draft;
+        extend(draft, offset, data, DRAG_MAX)?;
+        if last {
+            let data = core::mem::take(draft);
+            self.forget_carried(surface);
+            self.carried = Some(Carried {
+                source: surface,
+                data,
+                over: None,
+            });
+            self.steer_carried();
+        }
+        Ok(())
+    }
+
+    fn forget_carried(&mut self, source: u32) {
+        let carried = self.carried.take_if(|carried| carried.source == source);
+        if let Some(over) = carried.and_then(|carried| carried.over) {
+            self.send(over, DRAG_LEAVE, 0, 0);
+        }
+    }
+
+    fn steer_carried(&mut self) {
+        let under = self.surface_at(self.cursor.0, self.cursor.1);
+        let Some(carried) = &mut self.carried else {
+            return;
+        };
+        let source = carried.source;
+        let over = under.filter(|&surface| surface != source);
+        let before = core::mem::replace(&mut carried.over, over);
+        if over.is_some() != before.is_some() {
+            self.send(source, DRAG_AWAY, 0, over.is_some().into());
+        }
+        if let Some(left) = before.filter(|_| before != over) {
+            self.send(left, DRAG_LEAVE, 0, 0);
+        }
+        if let Some(over) = over {
+            self.send(over, DRAG_OVER, 0, 0);
+        }
+    }
+
+    fn drop_carried(&mut self) {
+        let Some(carried) = self.carried.take() else {
+            return;
+        };
+        let receiver = carried.over.and_then(|over| Some((over, self.owner_of(Some(over))?)));
+        if let Some((over, receiver)) = receiver {
+            self.dropped = Some(Dropped {
+                source: carried.source,
+                receiver,
+                data: carried.data,
+            });
+            self.send(over, DROP, 0, 0);
+        }
+    }
+
+    fn drop_read(&self, badge: usize, offset: u32) -> Result<Bytes<CLIP_CHUNK>, Error> {
+        let dropped = self.dropped.as_ref().filter(|dropped| dropped.receiver == badge);
+        chunk_at(&dropped.ok_or(Error::NotPermitted)?.data, offset)
+    }
+
+    fn drop_done(&mut self, badge: usize) -> Result<(), Error> {
+        let dropped = self.dropped.take_if(|dropped| dropped.receiver == badge);
+        let source = dropped.ok_or(Error::NotPermitted)?.source;
+        self.send(source, DRAG_DONE, 0, 0);
         Ok(())
     }
 
@@ -2058,20 +2169,7 @@ impl Display {
         if self.focus_owner() != Some(badge) {
             return Err(Error::NotFocused);
         }
-        let session = self.session(badge)?;
-        if offset == 0 {
-            session.clip_draft.clear();
-        }
-        let end = (offset as usize).checked_add(data.len()).ok_or(Error::ClipTooLarge)?;
-        if offset as usize != session.clip_draft.len() || end > CLIP_MAX {
-            session.clip_draft.clear();
-            return Err(Error::ClipTooLarge);
-        }
-        session
-            .clip_draft
-            .try_reserve(data.len())
-            .map_err(|_| Error::NoMemory)?;
-        session.clip_draft.extend_from_slice(data);
+        extend(&mut self.session(badge)?.clip_draft, offset, data, CLIP_MAX)?;
         if last {
             self.clipboard = core::mem::take(&mut self.session(badge)?.clip_draft);
         }
@@ -2082,20 +2180,13 @@ impl Display {
         if self.focus_owner() != Some(badge) {
             return Err(Error::NotFocused);
         }
-        let start = (offset as usize).min(self.clipboard.len());
-        let end = (start + CLIP_CHUNK).min(self.clipboard.len());
-        Bytes::from_slice(&self.clipboard[start..end]).ok_or(Error::OutOfRange)
+        chunk_at(&self.clipboard, offset)
     }
 
     fn work_area(&self) -> Area {
         let shown = self.stack.iter().filter_map(|id| self.surfaces.get(id));
-        let (top, bottom) = shown.fold((0, 0), |(t, b), s| (t.max(s.reserved.0), b.max(s.reserved.1)));
-        Area {
-            x: 0,
-            y: top as i32,
-            width: self.size.width,
-            height: self.size.height.saturating_sub(top + bottom),
-        }
+        let margins = shown.filter_map(|surface| surface.reserved);
+        margins.fold(Margins::default(), Margins::with).inside(self.size)
     }
 
     fn place(&mut self, badge: usize, surface: u32, x: i32, y: i32) -> Result<(), Error> {
@@ -2458,6 +2549,31 @@ impl Server for Windows {
 
     fn reserve(&mut self, caller: &Caller, surface: u32, top: u32, bottom: u32) -> Result<(), Error> {
         self.0.lock().reserve(caller.badge, surface, top, bottom)
+    }
+
+    fn reserve_sides(&mut self, caller: &Caller, surface: u32, left: u32, right: u32) -> Result<(), Error> {
+        self.0.lock().reserve_sides(caller.badge, surface, left, right)
+    }
+
+    fn drag_write(
+        &mut self,
+        caller: &Caller,
+        surface: u32,
+        offset: u32,
+        data: Bytes<CLIP_CHUNK>,
+        last: bool,
+    ) -> Result<(), Error> {
+        self.0
+            .lock()
+            .drag_write(caller.badge, surface, offset, data.as_slice(), last)
+    }
+
+    fn drop_read(&mut self, caller: &Caller, offset: u32) -> Result<Bytes<CLIP_CHUNK>, Error> {
+        self.0.lock().drop_read(caller.badge, offset)
+    }
+
+    fn drop_done(&mut self, caller: &Caller) -> Result<(), Error> {
+        self.0.lock().drop_done(caller.badge)
     }
 
     fn cursor(&mut self, caller: &Caller, surface: u32, shape: u8) -> Result<(), Error> {

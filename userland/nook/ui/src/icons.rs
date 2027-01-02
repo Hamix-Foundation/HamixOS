@@ -40,6 +40,7 @@ builtin!(OPEN, "document-open");
 builtin!(WALLPAPER, "image-x-generic");
 builtin!(THEME, "preferences-desktop-theme");
 builtin!(DESKTOP, "user-desktop");
+builtin!(DISK, "drive-harddisk");
 builtin!(ABOUT, "help-about");
 builtin!(CLOCK, "preferences-system-time");
 builtin!(KEYBOARD, "input-keyboard");
@@ -113,7 +114,8 @@ pub const PICTURES: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../apps/pictures/data/nook-pictures.svg")),
 };
 
-pub const BUILTIN: [&Icon; 74] = [
+pub const BUILTIN: [&Icon; 75] = [
+    &DISK,
     &PAGER,
     &WINDOWS,
     &SEPARATOR,

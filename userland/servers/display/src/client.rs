@@ -28,6 +28,34 @@ impl From<window::Error> for WindowError {
     }
 }
 
+fn in_chunks(
+    data: &[u8],
+    mut write: impl FnMut(u32, Bytes<CLIP_CHUNK>, bool) -> Result<(), WindowError>,
+) -> Result<(), WindowError> {
+    let mut chunks = data.chunks(CLIP_CHUNK).peekable();
+    if chunks.peek().is_none() {
+        return write(0, Bytes::new(), true);
+    }
+    let mut offset = 0;
+    while let Some(chunk) = chunks.next() {
+        let piece = Bytes::from_slice(chunk).ok_or(WindowError::Transport)?;
+        write(offset, piece, chunks.peek().is_none())?;
+        offset += chunk.len() as u32;
+    }
+    Ok(())
+}
+
+fn whole(read: impl Fn(u32) -> Result<Bytes<CLIP_CHUNK>, WindowError>) -> Result<Vec<u8>, WindowError> {
+    let mut data = Vec::new();
+    loop {
+        let chunk = read(data.len() as u32)?;
+        data.extend_from_slice(chunk.as_slice());
+        if chunk.as_slice().len() < CLIP_CHUNK {
+            return Ok(data);
+        }
+    }
+}
+
 pub struct Connection {
     client: window::Client,
     signal: Notification,
@@ -95,28 +123,21 @@ impl Connection {
     }
 
     pub fn set_clipboard(&self, text: &[u8]) -> Result<(), WindowError> {
-        let mut chunks = text.chunks(CLIP_CHUNK).peekable();
-        if chunks.peek().is_none() {
-            return Ok(self.client.clip_write(0, Bytes::new(), true)?);
-        }
-        let mut offset = 0;
-        while let Some(chunk) = chunks.next() {
-            let data = Bytes::from_slice(chunk).ok_or(WindowError::Transport)?;
-            self.client.clip_write(offset, data, chunks.peek().is_none())?;
-            offset += chunk.len() as u32;
-        }
-        Ok(())
+        in_chunks(text, |offset, data, last| {
+            Ok(self.client.clip_write(offset, data, last)?)
+        })
     }
 
     pub fn clipboard(&self) -> Result<Vec<u8>, WindowError> {
-        let mut text = Vec::new();
-        loop {
-            let chunk = self.client.clip_read(text.len() as u32)?;
-            text.extend_from_slice(chunk.as_slice());
-            if chunk.as_slice().len() < CLIP_CHUNK {
-                return Ok(text);
-            }
-        }
+        whole(|offset| Ok(self.client.clip_read(offset)?))
+    }
+
+    pub fn dropped(&self) -> Result<Vec<u8>, WindowError> {
+        whole(|offset| Ok(self.client.drop_read(offset)?))
+    }
+
+    pub fn finish_drop(&self) -> Result<(), WindowError> {
+        Ok(self.client.drop_done()?)
     }
 
     pub fn invite(&self, process: u64) -> Result<(), WindowError> {
@@ -316,6 +337,17 @@ impl Window<'_> {
 
     pub fn reserve(&self, top: u32, bottom: u32) -> Result<(), WindowError> {
         Ok(self.connection.client.reserve(self.id, top, bottom)?)
+    }
+
+    pub fn reserve_sides(&self, left: u32, right: u32) -> Result<(), WindowError> {
+        Ok(self.connection.client.reserve_sides(self.id, left, right)?)
+    }
+
+    pub fn offer(&self, data: &[u8]) -> Result<(), WindowError> {
+        let client = &self.connection.client;
+        in_chunks(data, |offset, data, last| {
+            Ok(client.drag_write(self.id, offset, data, last)?)
+        })
     }
 
     pub fn show(&self, visible: bool) -> Result<(), WindowError> {

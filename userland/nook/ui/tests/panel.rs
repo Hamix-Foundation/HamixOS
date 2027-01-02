@@ -73,6 +73,6 @@ fn the_panel_does_not_grow_without_end() {
 
 #[test]
 fn unknown_edges_and_sizes_are_usual() {
-    assert_eq!((Edge::named("top"), Edge::named("left")), (Edge::Top, Edge::Bottom));
+    assert_eq!((Edge::named("top"), Edge::named("middle")), (Edge::Top, Edge::Bottom));
     assert_eq!((Size::named("large"), Size::named("")), (Size::Large, Size::Normal));
 }

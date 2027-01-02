@@ -78,8 +78,8 @@ impl<'c> DesktopSwitch<'c> {
         self.button
     }
 
-    pub fn place_pager(&mut self, ui: &mut Ui, parent: NodeId) -> NodeId {
-        self.pager = ui.add(parent, Spec::new("box").row().class("pager"));
+    pub fn place_pager(&mut self, ui: &mut Ui, line: Spec) -> NodeId {
+        self.pager = ui.add(ROOT, line.class("pager"));
         self.pager
     }
 

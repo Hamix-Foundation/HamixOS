@@ -253,6 +253,49 @@ slider { background: var(--thumb); border-radius: var(--round); }
   border-radius: 0 0 var(--radius-window-inner) var(--radius-window-inner);
 }
 
+.welcome-body { padding: 34px 32px 24px; background: var(--view); border-radius: var(--radius-window-inner) var(--radius-window-inner) 0 0; }
+image.welcome-logo { icon-size: 64px; height: 64px; text-align: center; color: var(--accent); }
+label.welcome-title { font-size: 26px; font-weight: 700; text-align: center; margin: 12px 0 2px; }
+label.welcome-summary { color: var(--muted); text-align: center; margin: 0 0 24px; }
+box.ways { gap: 14px; }
+button.way { padding: 16px 18px; height: 150px; border-radius: var(--radius-large); }
+button.way image.way-picture { icon-size: 30px; height: 30px; text-align: left; color: var(--accent); }
+button.way label { text-align: left; }
+button.way label.way-title { font-size: 16px; font-weight: 700; margin: 10px 0 4px; }
+button.way label.way-text { color: var(--muted); font-weight: 400; }
+
+.sidebar.steps { width: 190px; padding: 18px 12px; gap: 4px; }
+box.step { min-height: 34px; padding: 0 8px; gap: 10px; border-radius: var(--radius); }
+box.step label { color: var(--muted); }
+box.step.passed label { color: var(--text); }
+box.step.current { background: var(--selected-bg); }
+box.step.current label { color: var(--selected-text); font-weight: 600; }
+box.step label.step-number { width: 16px; text-align: right; }
+window.install .main { gap: 8px; padding: 20px 24px 14px; }
+window.install .footer { min-height: 50px; }
+window.install label.title { margin: 0 0 4px; }
+label.problem { color: var(--danger); }
+entry.field { width: 260px; }
+label.summary-title { width: 130px; }
+box.warning { padding: 10px 12px; border: 1px solid var(--danger); border-radius: var(--radius); }
+box.outcome { gap: 10px; padding: 0 60px; }
+box.outcome label { text-align: center; }
+image.outcome-picture { icon-size: 64px; height: 76px; text-align: center; color: var(--accent); }
+box.disk-bar { height: 34px; gap: 2px; padding: 2px; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--track-bg); }
+box.part { border-radius: var(--radius-item); }
+.part-boot { background: #5b8fb9; }
+.part-system { background: var(--accent); }
+.part-swap { background: #8f7bb5; }
+.part-other { background: #7f8a83; }
+.part-free { background: transparent; border: 1px solid var(--edge-soft); }
+item.part-row { min-height: 36px; padding: 0 12px; gap: 10px; }
+box.part-mark { width: 12px; margin: 12px 0; border-radius: var(--radius-item); }
+label.part-length { width: 80px; text-align: right; }
+item.part-row label.value { color: var(--muted); }
+item.part-row:checked label.value { color: var(--selected-text); }
+box.part-actions { gap: 8px; min-height: 30px; }
+entry.part-size { width: 120px; }
+
 .toolbar, toolbar {
   padding: 4px 8px;
   gap: 5px;
@@ -337,11 +380,26 @@ panel.large button.start { icon-size: 20px; padding: 0 16px; }
 panel.large button.task { icon-size: 20px; padding: 2px 12px 0; }
 panel.large button.task.untitled { width: 46px; padding: 2px 12px 0; }
 panel.large button.program { icon-size: 30px; padding: 0 9px; }
+panel.side { padding: 6px 0; }
+panel.side button, panel.large.side button, panel.side button.task.untitled, panel.large.side button.task.untitled {
+  width: auto;
+  padding: 9px 0;
+  text-align: center;
+}
+panel.side button.task.untitled { border-bottom: none; border-left: 2px solid transparent; }
+panel.side button.task.untitled:checked { border-bottom: none; border-left: 2px solid var(--accent); }
+panel.side box.tasks { margin: 6px 0 0; }
+panel.side label { text-align: center; }
+panel.side label.clock { padding: 8px 0; }
 box.divider { width: 13px; }
 box.divider.space { width: 16px; }
 box.line { width: 1px; margin: 8px 0; background: color-mix(in srgb, var(--muted) 45%, transparent); }
 box.dots { width: 3px; gap: 3px; }
 box.dot { width: 3px; height: 3px; border-radius: 2px; background: var(--muted); }
+panel.side box.divider { width: auto; height: 13px; }
+panel.side box.divider.space { height: 16px; }
+panel.side box.line { width: auto; height: 1px; margin: 0 8px; }
+panel.side box.dots { width: auto; height: 3px; }
 
 menu, popup {
   border-radius: var(--radius);

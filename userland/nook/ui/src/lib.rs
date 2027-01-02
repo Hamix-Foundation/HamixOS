@@ -21,12 +21,14 @@ mod motion;
 mod nodes;
 mod paint;
 pub mod panel;
+pub mod parcel;
 pub mod places;
 pub mod resolution;
 mod roller;
 #[cfg(target_os = "hamixos")]
 pub mod session;
 pub mod snap;
+pub mod strip;
 pub mod style;
 pub mod svg;
 #[cfg(target_os = "hamixos")]

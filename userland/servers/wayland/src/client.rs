@@ -7,7 +7,7 @@ use hxdisplay::Connection;
 use hxdraw::{ImageMut, Rect};
 use hxproto::genuine::same_object;
 use hxproto::vfs::{self, IO_BYTES, READY_READ, READY_WRITE};
-use hxproto::window::Event;
+use hxproto::window::{Event, Size};
 use hxproto::{Bytes, Cap};
 use hxrt::ipc::Notification;
 use hxrt::println;
@@ -212,7 +212,8 @@ pub struct Client<'c> {
     pub relative_pointers: Vec<u32>,
     pub constraint: Option<crate::constraints::Constraint>,
     pub keyboards: Vec<u32>,
-    outputs: Vec<u32>,
+    outputs: Vec<(u32, u32)>,
+    described: Size,
     pub modifiers: Modifiers,
     pub pointer: Pointer,
     pub focused_window: Option<u32>,
@@ -257,6 +258,7 @@ impl<'c> Client<'c> {
             constraint: None,
             keyboards: Vec::new(),
             outputs: Vec::new(),
+            described: Size::default(),
             modifiers: Modifiers::default(),
             pointer: Pointer::default(),
             focused_window: None,
@@ -431,7 +433,7 @@ impl<'c> Client<'c> {
             Interface::Seat => self.seat(ctx, object, opcode, &mut args),
             Interface::Pointer => self.pointer_request(object, opcode, &mut args),
             Interface::Keyboard => self.destroy_only(object, opcode, |c| c.keyboards.retain(|&k| k != object)),
-            Interface::Output => self.destroy_only(object, opcode, |c| c.outputs.retain(|&o| o != object)),
+            Interface::Output => self.destroy_only(object, opcode, |c| c.outputs.retain(|&(o, _)| o != object)),
             Interface::WmBase => self.wm_base(object, opcode, &mut args),
             Interface::Positioner => self.positioner(object, opcode, &mut args),
             Interface::XdgSurface => self.xdg_surface(ctx, object, opcode, &mut args),
@@ -535,16 +537,31 @@ impl<'c> Client<'c> {
                 }
             }
             Interface::Output => {
-                self.outputs.push(id);
-                self.describe_output(ctx, id, version);
+                self.outputs.push((id, version));
+                self.described = ctx.connection.screen().unwrap_or_default();
+                self.describe_output(id, version);
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn describe_output(&mut self, ctx: &Context<'c>, id: u32, version: u32) {
-        let size = ctx.connection.screen().unwrap_or_default();
+    pub fn follow_screen(&mut self, ctx: &Context<'c>) {
+        let Ok(size) = ctx.connection.screen() else {
+            return;
+        };
+        if size == self.described {
+            return;
+        }
+        self.described = size;
+        for (id, version) in self.outputs.clone() {
+            self.describe_output(id, version);
+        }
+        println!("hxwayland: client {} sees {}x{}", self.number, size.width, size.height);
+    }
+
+    fn describe_output(&mut self, id: u32, version: u32) {
+        let size = self.described;
         drop(
             self.output
                 .message(id, OUTPUT_GEOMETRY)
@@ -572,7 +589,7 @@ impl<'c> Client<'c> {
     }
 
     pub fn enter_outputs(&mut self, surface: u32) {
-        for output in self.outputs.clone() {
+        for (output, _) in self.outputs.clone() {
             drop(self.output.message(surface, SURFACE_ENTER).uint(output));
         }
     }

@@ -11,9 +11,8 @@ use nook_ui::app::{
 };
 use nook_ui::desktop::Entry;
 use nook_ui::icons::Icon;
+use nook_ui::strip::Strip;
 use nook_ui::{Key, NodeId, ROOT, Response, Spec, Ui, icons};
-
-use crate::strip::Strip;
 
 const TILE_WIDTH: u32 = 100;
 const PROMPT: &str = "Type to search";
@@ -104,10 +103,10 @@ struct Place {
 
 impl Place {
     fn area(self, size: (u32, u32)) -> Rect {
-        let room = self.strip.usable().height.saturating_sub(2 * self.gap as u32);
+        let room = self.strip.clear().height.saturating_sub(2 * self.gap as u32);
         let outer = (size.0 + 2 * self.margin, size.1.min(room) + 2 * self.margin);
-        let y = self.strip.beside(outer.1, self.margin, self.gap);
-        Rect::new(self.gap - self.margin as i32, y, outer.0, outer.1)
+        let along = self.gap - self.margin as i32;
+        self.strip.beside(outer, self.margin, self.gap, along)
     }
 }
 
@@ -478,11 +477,11 @@ impl<'c> Menu<'c> {
                 }
                 None
             }
-            Response::Close if self.asking.is_some() => {
+            Response::Close | Response::Escaped if self.asking.is_some() => {
                 self.ask(None);
                 None
             }
-            Response::Close => Some(Choice::Dismiss),
+            Response::Close | Response::Escaped => Some(Choice::Dismiss),
             Response::Key(Key::Enter) => {
                 let first = self.visible().first().copied()?;
                 self.entry_of(first).map(Choice::Launch)

@@ -47,6 +47,7 @@ enum {
 	DEVICE = 32,
 	SECOND_DEVICE = 33,
 	SECOND_FRAME = 34,
+	OUTPUT = 35,
 };
 
 enum { WIDTH = 200, HEIGHT = 120, CHILD_SIZE = 40, MENU_WIDTH = 80, MENU_HEIGHT = 40 };
@@ -55,7 +56,7 @@ enum { MAX_STATES = 8 };
 static const char clipboard_text[] = "from wayland";
 
 struct globals {
-	uint32_t compositor, shm, wm_base, seat, subcompositor, data_manager, decorations, cursor_shapes;
+	uint32_t compositor, shm, wm_base, seat, subcompositor, data_manager, decorations, cursor_shapes, output;
 };
 
 struct seen {
@@ -65,6 +66,7 @@ struct seen {
 	int send_fd;
 	uint32_t offer, selection;
 	int32_t popup_x, popup_y;
+	uint32_t screen_width, screen_height;
 };
 
 static int sock;
@@ -228,6 +230,7 @@ static void note_global(struct globals *g, uint32_t name, const char *interface)
 	    {"wl_shm", offsetof(struct globals, shm)},
 	    {"xdg_wm_base", offsetof(struct globals, wm_base)},
 	    {"wl_seat", offsetof(struct globals, seat)},
+	    {"wl_output", offsetof(struct globals, output)},
 	    {"wl_subcompositor", offsetof(struct globals, subcompositor)},
 	    {"wl_data_device_manager", offsetof(struct globals, data_manager)},
 	    {"zxdg_decoration_manager_v1", offsetof(struct globals, decorations)},
@@ -286,6 +289,9 @@ static void record(uint32_t object, uint16_t opcode, uint32_t *args)
 	} else if (object == POPUP && opcode == 0) {
 		seen.popup_x = (int32_t)args[0];
 		seen.popup_y = (int32_t)args[1];
+	} else if (object == OUTPUT && opcode == 1) {
+		seen.screen_width = args[1];
+		seen.screen_height = args[2];
 	}
 }
 
@@ -590,7 +596,18 @@ static void bind_input(const struct globals *g)
 	send_message(-1);
 }
 
-int main(void)
+static int watch_screen(const struct globals *g)
+{
+	bind_global(g->output, "wl_output", 2, OUTPUT);
+	for (int times = 0; times < 2; times++) {
+		if (wait_for(OUTPUT, 2, NULL) < 0)
+			return fail("wl_output");
+		say("hxwayland-test: the screen is %ux%u\n", seen.screen_width, seen.screen_height);
+	}
+	return 0;
+}
+
+int main(int argc, char **argv)
 {
 	struct globals g = {0};
 	report = fopen("/tmp/hxwayland-test.log", "w");
@@ -608,6 +625,8 @@ int main(void)
 	bind_input(&g);
 	if (show_main_window())
 		return 1;
+	if (argc > 1 && strcmp(argv[1], "screen") == 0)
+		return watch_screen(&g);
 	if (!seen.keyboard_entered && wait_for(KEYBOARD, 1, NULL) < 0)
 		return fail("keyboard focus");
 	if (write_selection() || read_selection() || check_popup() || check_maximize() || check_full_screen())

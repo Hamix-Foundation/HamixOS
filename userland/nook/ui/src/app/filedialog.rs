@@ -276,7 +276,7 @@ impl<'c> FileDialog<'c> {
 
     fn respond(&mut self, response: Response) -> Option<FileChoice> {
         match response {
-            Response::Close => Some(FileChoice::Cancelled),
+            Response::Close | Response::Escaped => Some(FileChoice::Cancelled),
             Response::Clicked(id) if id == self.cancel => Some(FileChoice::Cancelled),
             Response::Clicked(id) if id == self.accept => self.accept(),
             Response::Clicked(id) if id == self.up => {

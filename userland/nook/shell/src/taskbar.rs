@@ -5,7 +5,7 @@ use hxdisplay::{Connection, WindowError};
 use hxproto::window::{TOPLEVEL_FOCUSED, TOPLEVEL_MINIMIZED, Toplevel};
 use hxrt::println;
 use nook_ui::app::{AppWindow, load_icon};
-use nook_ui::{NodeId, Spec, Ui};
+use nook_ui::{NodeId, ROOT, Spec, Ui};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Task {
@@ -47,8 +47,8 @@ impl Taskbar {
         }
     }
 
-    pub fn place(&mut self, ui: &mut Ui, parent: NodeId, have_titles: bool) -> NodeId {
-        let strip = ui.add(parent, Spec::new("box").row().class("tasks").shrink());
+    pub fn place(&mut self, ui: &mut Ui, line: Spec, have_titles: bool) -> NodeId {
+        let strip = ui.add(ROOT, line.class("tasks").shrink());
         ui.set_hidden(strip, true);
         self.have_titles = have_titles;
         self.strip = strip;

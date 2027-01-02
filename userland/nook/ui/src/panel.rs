@@ -7,6 +7,7 @@ use crate::icons::{self, Icon};
 pub const ITEMS_KEY: &str = "panel";
 pub const EDGE_KEY: &str = "panel-edge";
 pub const SIZE_KEY: &str = "panel-size";
+pub const HIDES_KEY: &str = "panel-hides";
 pub const MOST_ITEMS: usize = 48;
 const LAUNCHER_SUFFIX: &str = ".desktop";
 const PROGRAM: &str = "program";
@@ -19,15 +20,23 @@ pub enum Edge {
     #[default]
     Bottom,
     Top,
+    Left,
+    Right,
 }
 
 impl Edge {
-    pub const ALL: [Self; 2] = [Self::Bottom, Self::Top];
+    pub const ALL: [Self; 4] = [Self::Bottom, Self::Top, Self::Left, Self::Right];
+
+    pub const fn is_side(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Bottom => "bottom",
             Self::Top => "top",
+            Self::Left => "left",
+            Self::Right => "right",
         }
     }
 
@@ -35,6 +44,8 @@ impl Edge {
         match self {
             Self::Bottom => "Bottom",
             Self::Top => "Top",
+            Self::Left => "Left",
+            Self::Right => "Right",
         }
     }
 
@@ -70,7 +81,7 @@ impl Size {
         }
     }
 
-    pub const fn height(self) -> u32 {
+    pub const fn thickness(self) -> u32 {
         match self {
             Self::Small => 30,
             Self::Normal => 36,

@@ -11,10 +11,13 @@ use hxdraw::Rect;
 use hxproto::input::{BRIGHTNESS_DOWN, BRIGHTNESS_UP, LOGO, MUTE, POWER, VOLUME_DOWN, VOLUME_UP};
 use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYOUT, SCREEN, SPECIAL_KEY, SWITCH, Size, WINDOWS};
 use hxrt::println;
-use nook_ui::app::{applications, chosen_panel, chosen_resolution, config_value, read_bytes, read_config, save_panel};
+use nook_ui::app::{
+    applications, chosen_panel, chosen_resolution, chosen_strip, config_value, read_bytes, read_config, save_panel,
+};
 use nook_ui::desktop::Entry as Program;
 use nook_ui::panel::{Item, Look, Separator};
 use nook_ui::resolution::Resolution;
+use nook_ui::strip::Strip;
 use nook_ui::system::{self, POWER_BUTTON_KEY, PowerButton, REST_KEY, Sound};
 use nook_ui::{NodeId, Response, icons};
 
@@ -24,7 +27,6 @@ use crate::gauge::Gauge;
 use crate::launch::Launcher;
 use crate::menu::{Choice, Menu};
 use crate::panel::Panel;
-use crate::strip::Strip;
 use crate::switcher::Switcher;
 use crate::tray::{Outcome as TrayOutcome, Popover, Volume};
 
@@ -37,7 +39,6 @@ mod launch;
 mod layouts;
 mod menu;
 mod panel;
-mod strip;
 mod switcher;
 mod taskbar;
 mod tray;
@@ -137,7 +138,7 @@ impl Shell<'_> {
     }
 
     fn on_desktop(&mut self, event: Event) -> Result<(), WindowError> {
-        match self.desktop.handle(event) {
+        match self.desktop.handle(self.connection, event) {
             Some(Outcome::Request(request)) => self.request(request),
             Some(Outcome::Menu(mut entries, program, x, y)) => {
                 self.set_menu(false)?;
@@ -156,7 +157,7 @@ impl Shell<'_> {
             }
             Some(Outcome::Dropped(program, x, y)) if self.panel.strip.area().contains(x, y) => {
                 if let Some(program) = self.installed(&program) {
-                    let place = self.panel.place_at(x);
+                    let place = self.panel.place_at(x, y);
                     self.pin(&program, place)?;
                 }
             }
@@ -205,6 +206,11 @@ impl Shell<'_> {
         self.panel.assemble(self.connection)
     }
 
+    fn show_by_panel(&mut self, anchor: Rect, entries: &[Entry]) -> Result<(), WindowError> {
+        let (x, y) = self.panel.strip.menu_point((anchor.x, anchor.y), TRAY_GAP);
+        self.context.show(x, y, entries)
+    }
+
     fn open_panel_menu(&mut self, x: i32, y: i32) -> Result<(), WindowError> {
         self.set_menu(false)?;
         self.popover.hide()?;
@@ -216,8 +222,7 @@ impl Shell<'_> {
             entries.insert(1, Entry::Separator);
             self.offered = Some(program);
         }
-        self.context
-            .show(at.x, self.panel.strip.menu_line(TRAY_GAP), &entries)?;
+        self.show_by_panel(at, &entries)?;
         println!("nook: taskbar menu open");
         Ok(())
     }
@@ -302,10 +307,10 @@ impl Shell<'_> {
 
     fn settle(&mut self, strip: Strip) -> Result<(), WindowError> {
         self.popover.hide()?;
-        self.panel.settle(strip)?;
+        self.panel.settle(self.connection, strip)?;
         self.menu.settle(strip)?;
-        self.context.set_bounds(strip.usable());
-        self.gauge.settle(strip.usable(), SHADOW_MARGIN)?;
+        self.context.set_bounds(strip.clear());
+        self.gauge.settle(strip.clear(), SHADOW_MARGIN)?;
         self.desktop.settle(strip.screen(), strip.usable())?;
         println!("nook: taskbar moved");
         Ok(())
@@ -313,7 +318,7 @@ impl Shell<'_> {
 
     fn follow_screen(&mut self) -> Result<(), WindowError> {
         let screen = self.connection.screen()?;
-        let strip = Strip::chosen((screen.width, screen.height));
+        let strip = chosen_strip((screen.width, screen.height));
         if strip == self.panel.strip && !self.is_unsettled {
             return Ok(());
         }
@@ -479,8 +484,7 @@ impl Shell<'_> {
         let window = &self.panel.window;
         let anchor = window.on_screen(window.frame_of(self.panel.layouts.node));
         let entries = self.panel.layouts.entries();
-        self.context
-            .show(anchor.x, self.panel.strip.menu_line(TRAY_GAP), &entries)?;
+        self.show_by_panel(anchor, &entries)?;
         println!("nook: layout menu open");
         Ok(())
     }
@@ -537,9 +541,7 @@ impl Shell<'_> {
         if id == self.panel.session {
             let anchor = self.panel.window.on_screen(self.panel.window.frame_of(id));
             let entries = Panel::session_entries();
-            return self
-                .context
-                .show(anchor.x, self.panel.strip.menu_line(TRAY_GAP), &entries);
+            return self.show_by_panel(anchor, &entries);
         }
         if id == self.panel.show_desktop {
             return self.panel.toggle_desktop(self.connection);
@@ -557,6 +559,7 @@ impl Shell<'_> {
             return Ok(Action::Leave);
         }
         if event.surface == self.panel.window.window().id() {
+            self.panel.notice(&event);
             if matches!(event.kind, WINDOWS | DESKTOP) {
                 let (panel, connection) = (&mut self.panel, self.connection);
                 panel.desktops.show(connection, panel.window.ui())?;
@@ -654,6 +657,8 @@ impl Shell<'_> {
             window.redraw_if_dirty()?;
         }
         self.context.tick();
+        let is_needed = self.menu.open || self.popover.open.is_some() || self.context.is_open();
+        self.panel.hide_or_show(is_needed)?;
         self.panel.report();
         Ok(Action::Stay)
     }
@@ -697,13 +702,13 @@ fn run() -> Result<Action, WindowError> {
     let mut launcher = Launcher::new();
     launcher.listen_for_wayland(connection.waker_for(launch::WAYLAND_WAKER_BIT)?);
     let size = (screen.width, screen.height);
-    let strip = Strip::chosen(size);
-    let usable = strip.usable();
-    let desktop = Desktop::new(&connection, size, usable, launcher.home())?;
+    let strip = chosen_strip(size);
+    let clear = strip.clear();
+    let desktop = Desktop::new(&connection, size, strip.usable(), launcher.home())?;
     let mut shell = Shell {
         connection: &connection,
         desktop,
-        context: ContextMenu::new(&connection, usable)?,
+        context: ContextMenu::new(&connection, clear)?,
         config: read_config(),
         ticked: None,
         is_unsettled: false,
@@ -711,7 +716,7 @@ fn run() -> Result<Action, WindowError> {
         menu: Menu::new(&connection, strip, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,
         switcher: Switcher::new(&connection, SHADOW_MARGIN)?,
-        gauge: Gauge::new(&connection, usable, SHADOW_MARGIN)?,
+        gauge: Gauge::new(&connection, clear, SHADOW_MARGIN)?,
         launcher,
         resolution: None,
         offered: None,

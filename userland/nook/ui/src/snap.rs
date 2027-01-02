@@ -18,7 +18,8 @@ pub enum Zone {
 impl Zone {
     pub fn under((x, y): (i32, i32), screen: (u32, u32), work: Rect) -> Option<Self> {
         let (right, bottom) = (screen.0 as i32 - 1, screen.1 as i32 - 1);
-        let (is_left, is_right) = (x <= EDGE, x >= right - EDGE);
+        let far = right.min(work.x + work.width as i32 - 1);
+        let (is_left, is_right) = (x <= work.x + EDGE, x >= far - EDGE);
         let (is_high, is_low) = (y < work.y + CORNER, y > bottom - CORNER);
         match (is_left, is_right) {
             (true, _) if is_high => Some(Self::TopLeft),

@@ -7,8 +7,9 @@ use hxdisplay::{Connection, Window, WindowError};
 use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, LayoutNumber};
 use hxproto::window::{
-    BUTTONS, CLOSE_ASKED, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event,
-    FOCUS_IN, FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, SCREEN, SCROLL, WHEEL,
+    BUTTONS, CLOSE_ASKED, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, DRAG_AWAY,
+    DRAG_DONE, DRAG_LEAVE, DRAG_OVER, DROP, ENTER, Event, FOCUS_IN, FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE,
+    MOTION, SCREEN, SCROLL, WHEEL,
 };
 
 use super::effects::{is_lively, snaps_windows};
@@ -20,6 +21,7 @@ use super::timer::Timer;
 use crate::cursor::Cursor;
 use crate::edit::Modifiers;
 use crate::icons::{self, Icon};
+use crate::parcel;
 use crate::snap::{Zone, attracted, brought_inside};
 use crate::ui::{NodeId, ROOT, Response, ScrollStep, Spec, Ui, Wheel};
 
@@ -30,6 +32,8 @@ const DOUBLE_CLICK_NS: u64 = 500_000_000;
 const TOOLTIP_DELAY_NS: u64 = 600_000_000;
 const TOOLTIP_OFFSET: i32 = 18;
 const TOOLTIP_WIDTH: u32 = 320;
+const GHOST_OFFSET: i32 = 14;
+const GHOST_WIDTH: u32 = 240;
 const FRAME_NS: u64 = 16_000_000;
 const PULL_FREE: i32 = 8;
 const LEAST_PAUSE_NS: u64 = 2_000_000;
@@ -260,6 +264,7 @@ pub struct AppWindow<'c> {
     cursor: Cursor,
     cursor_override: Option<Cursor>,
     last_click: Option<(NodeId, u64)>,
+    ghost: Option<Box<AppWindow<'c>>>,
 }
 
 impl<'c> AppWindow<'c> {
@@ -447,6 +452,7 @@ impl<'c> AppWindow<'c> {
             cursor: Cursor::Default,
             cursor_override: None,
             last_click: None,
+            ghost: None,
         })
     }
 
@@ -903,7 +909,7 @@ impl<'c> AppWindow<'c> {
             Some(Response::Clicked(id)) => Some(dialog.buttons.iter().position(|&b| b == id)),
             Some(Response::Activated(id)) if dialog.entry == Some(id) => Some(Some(ACCEPTED)),
             Some(Response::Activated(_)) if dialog.picker.is_some() => Some(Some(ACCEPTED)),
-            Some(Response::Close) => Some(None),
+            Some(Response::Close | Response::Escaped) => Some(None),
             _ => None,
         };
         let id = dialog.id;
@@ -1739,8 +1745,14 @@ impl<'c> AppWindow<'c> {
         if self.grab.is_some() {
             return self.drag();
         }
+        let was_carrying = self.ui.is_carrying();
         let response = self.ui.pointer(x, y);
         self.update_cursor(x, y);
+        if self.ui.is_carrying() {
+            self.hide_tooltip();
+            self.move_ghost((x, y));
+            return self.ui.carried_node().filter(|_| !was_carrying).map(Response::Carried);
+        }
         self.track_tooltip(x, y);
         response
     }
@@ -1862,7 +1874,60 @@ impl<'c> AppWindow<'c> {
         None
     }
 
+    pub fn offer_files(&mut self, paths: &[String], icon: &Icon, name: &str) -> Result<(), WindowError> {
+        self.window.offer(&parcel::pack(paths.iter().map(String::as_str)))?;
+        let root = Spec::new("tooltip").class("carried").row();
+        let mut ghost = Self::fixed(self.connection, root, Rect::sized(1, 1), 0)?;
+        ghost.set_layer(LAYER_OVERLAY)?;
+        let ui = ghost.ui();
+        ui.add(ROOT, Spec::image(icon));
+        ui.add(ROOT, Spec::label(name).shrink());
+        let (width, height) = ui.measure_root(GHOST_WIDTH);
+        let at = self.connection.pointer()?;
+        let at = (at.x + GHOST_OFFSET, at.y + GHOST_OFFSET);
+        ghost.reshape(Rect::new(at.0, at.1, width.max(1), height.max(1)))?;
+        ghost.show()?;
+        self.ghost = Some(Box::new(ghost));
+        Ok(())
+    }
+
+    pub fn received_files(&self) -> Vec<String> {
+        self.connection
+            .dropped()
+            .map_or_else(|_| Vec::new(), |packed| parcel::unpack(&packed))
+    }
+
+    pub fn finish_receiving(&self) {
+        if let Err(e) = self.connection.finish_drop() {
+            hxrt::println!("nook-ui: cannot tell that the files have come: {e:?}");
+        }
+    }
+
+    pub fn move_to(&mut self, x: i32, y: i32) -> Result<(), WindowError> {
+        self.window.place(x, y)?;
+        self.at = (x, y);
+        Ok(())
+    }
+
+    fn move_ghost(&mut self, (x, y): (i32, i32)) {
+        if let Some(ghost) = &mut self.ghost {
+            let _ = ghost.move_to(self.at.0 + x + GHOST_OFFSET, self.at.1 + y + GHOST_OFFSET);
+        }
+    }
+
+    fn settle_ghost(&mut self) {
+        if !self.ui.is_carrying() && self.ghost.take().is_some() {
+            let _ = self.window.offer(&[]);
+        }
+    }
+
     pub fn handle(&mut self, event: Event) -> Option<Response> {
+        let response = self.dispatch(event);
+        self.settle_ghost();
+        response
+    }
+
+    fn dispatch(&mut self, event: Event) -> Option<Response> {
         if let Some(routed) = self.route_popup(event) {
             return routed;
         }
@@ -1879,7 +1944,10 @@ impl<'c> AppWindow<'c> {
             self.settle_popup();
         }
         if let Some(modal) = self.modal()
-            && matches!(event.kind, BUTTONS | KEY | WHEEL | SCROLL | CLOSE_ASKED)
+            && matches!(
+                event.kind,
+                BUTTONS | KEY | WHEEL | SCROLL | CLOSE_ASKED | DRAG_OVER | DROP
+            )
         {
             if matches!(event.kind, BUTTONS | CLOSE_ASKED) && event.value != 0 {
                 let _ = modal.window().show(true);
@@ -1921,6 +1989,20 @@ impl<'c> AppWindow<'c> {
             KEY => self.key(&event),
             CLOSE_ASKED => Some(Response::Close),
             SCREEN => self.follow_screen(),
+            DRAG_AWAY => {
+                self.ui.carry_away(event.value != 0);
+                None
+            }
+            DRAG_OVER => {
+                self.ui.carry_from_outside(event.x, event.y);
+                None
+            }
+            DRAG_LEAVE => {
+                self.ui.cancel_drag();
+                None
+            }
+            DROP => Some(Response::Received(self.ui.receive())),
+            DRAG_DONE => Some(Response::Delivered),
             _ => None,
         }
     }

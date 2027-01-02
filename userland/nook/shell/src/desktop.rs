@@ -3,15 +3,18 @@ use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
-use hxproto::window::{BUTTONS, Event, KEY, LAYER_BACKGROUND, LAYER_OVERLAY, MOTION};
+use hxproto::window::{
+    BUTTONS, DRAG_AWAY, DRAG_DONE, DRAG_LEAVE, DRAG_OVER, DROP, Event, KEY, LAYER_BACKGROUND, LAYER_OVERLAY, MOTION,
+};
 use hxrt::println;
 use nook_ui::app::{
-    APPLICATION_DIRS, AppWindow, chosen_wallpaper, config_value, exists, icon_places, is_directory, list_dir,
+    APPLICATION_DIRS, AppWindow, bring, chosen_wallpaper, config_value, exists, icon_places, is_directory, list_dir,
     load_icon, make_dir, read_bytes, read_file, remove_tree, rename_path, save_icon_places, unique_path,
     wallpaper_pixels, write_file,
 };
 use nook_ui::desktop::{self, Entry};
 use nook_ui::icons::{self, Icon};
+use nook_ui::parcel::{can_enter, pack, unpack};
 use nook_ui::places::{Cell, Grid, Places, neighbour};
 use nook_ui::wallpaper::Wallpaper;
 use nook_ui::{Key, NodeId, ROOT, Response, Role, Spec, Ui};
@@ -89,6 +92,8 @@ pub struct Desktop<'c> {
     renaming: Option<Renaming>,
     press: Option<Press>,
     drag: Option<Drag>,
+    is_away: bool,
+    incoming: Option<usize>,
     ghost: AppWindow<'c>,
     pointed: Option<Cell>,
     wallpaper: Wallpaper,
@@ -181,6 +186,8 @@ impl<'c> Desktop<'c> {
             renaming: None,
             press: None,
             drag: None,
+            is_away: false,
+            incoming: None,
             ghost,
             pointed: None,
             wallpaper,
@@ -314,9 +321,12 @@ impl<'c> Desktop<'c> {
     fn lay_out(&mut self) {
         let mut order: Vec<usize> = (0..self.items.len()).collect();
         order.sort_by_key(|&index| self.cells[index]);
-        let head = self.usable.y as u32;
+        let (beside, head) = (self.usable.x as u32, self.usable.y as u32);
         let ui = self.window.ui();
         ui.remove_children(ROOT);
+        if beside > 0 {
+            ui.add(ROOT, Spec::new("box").width(beside.saturating_sub(PITCH.0 - TILE.0)));
+        }
         let mut order = order.into_iter().peekable();
         let last = self.cells.iter().map(|cell| cell.column).max();
         for column in 0..last.map_or(0, |last| last + 1) {
@@ -580,6 +590,11 @@ impl<'c> Desktop<'c> {
         self.item_of(tile)
     }
 
+    fn folder_under(&mut self, x: i32, y: i32) -> Option<usize> {
+        self.item_under(x, y)
+            .filter(|&index| matches!(self.items[index].kind, Kind::Folder))
+    }
+
     fn cell_under(&self, x: i32, y: i32) -> Cell {
         let along = |at: i32, start: i32, corner: u32, pitch: u32| {
             u32::try_from(at - start - corner as i32).unwrap_or(0) / pitch
@@ -606,6 +621,12 @@ impl<'c> Desktop<'c> {
             from: press.at,
             over: None,
         });
+        self.is_away = false;
+        let paths = self.chosen_paths();
+        let offered = self.window.window().offer(&pack(paths.iter().map(String::as_str)));
+        if let Err(e) = offered {
+            println!("nook: the icons cannot leave the desktop: {e:?}");
+        }
         if let Err(e) = self.show_ghost() {
             println!("nook: cannot show the dragged icons: {e:?}");
         }
@@ -672,8 +693,8 @@ impl<'c> Desktop<'c> {
                     let _ = self.ghost.reshape(area.offset(x - from.0, y - from.1));
                 }
                 let folder = self
-                    .item_under(x, y)
-                    .filter(|index| matches!(self.items[*index].kind, Kind::Folder) && !self.selected.contains(index));
+                    .folder_under(x, y)
+                    .filter(|index| !self.is_away && !self.selected.contains(index));
                 if folder != *over {
                     self.mark_target(*over, folder);
                     *over = folder;
@@ -707,6 +728,7 @@ impl<'c> Desktop<'c> {
                 self.mark_target(*over, None);
                 self.fade_chosen(false);
                 let _ = self.ghost.hide();
+                let _ = self.window.window().offer(&[]);
             }
             Drag::Band { .. } => {
                 let _ = self.window.window().outline(Rect::default());
@@ -724,7 +746,7 @@ impl<'c> Desktop<'c> {
             self.move_into(folder);
             return None;
         }
-        if !self.usable.contains(x, y) {
+        if self.is_away || !self.usable.contains(x, y) {
             let index = *self.selected.first().filter(|_| self.selected.len() == 1)?;
             return match &self.items.get(index)?.kind {
                 Kind::Launcher(entry) => Some(Outcome::Dropped(entry.clone(), x, y)),
@@ -755,13 +777,8 @@ impl<'c> Desktop<'c> {
             let Some(item) = self.items.get(index) else {
                 continue;
             };
-            let target = alloc::format!("{folder}/{}", item.name);
-            if exists(&target) {
-                println!("nook: {target} already exists");
-                continue;
-            }
-            match rename_path(&item.path, &target) {
-                Ok(()) => println!("nook: moved {} to {folder}", item.path),
+            match bring(&item.path, &folder) {
+                Ok(_) => println!("nook: moved {} to {folder}", item.path),
                 Err(e) => println!("nook: cannot move {}: {e:?}", item.path),
             }
         }
@@ -787,6 +804,55 @@ impl<'c> Desktop<'c> {
             Err(e) => println!("nook: cannot write {path}: {e:?}"),
         }
         self.refresh(true);
+    }
+
+    fn mark_incoming(&mut self, folder: Option<usize>) {
+        if folder != self.incoming {
+            self.mark_target(self.incoming, folder);
+            self.incoming = folder;
+        }
+    }
+
+    fn take_in(&mut self, connection: &Connection, x: i32, y: i32) {
+        let folder = self.folder_under(x, y).map(|index| self.items[index].path.clone());
+        self.mark_incoming(None);
+        let is_loose = folder.is_none();
+        let folder = folder.unwrap_or_else(|| self.directory.clone());
+        let cell = self.cell_under(x, y);
+        for path in unpack(&connection.dropped().unwrap_or_default()) {
+            if !can_enter(&path, &folder) {
+                continue;
+            }
+            match bring(&path, &folder) {
+                Ok(name) => {
+                    println!("nook: {path} came into {folder} as {name}");
+                    if is_loose {
+                        self.places.put(&name, cell);
+                    }
+                }
+                Err(e) => println!("nook: cannot bring {path}: {e:?}"),
+            }
+        }
+        if let Err(e) = connection.finish_drop() {
+            println!("nook: cannot tell that the files have come: {e:?}");
+        }
+        self.save_places();
+        self.refresh(true);
+    }
+
+    fn follow_parcel(&mut self, connection: &Connection, event: &Event) -> bool {
+        match event.kind {
+            DRAG_AWAY => self.is_away = event.value != 0,
+            DRAG_OVER => {
+                let folder = self.folder_under(event.x, event.y);
+                self.mark_incoming(folder);
+            }
+            DRAG_LEAVE => self.mark_incoming(None),
+            DROP => self.take_in(connection, event.x, event.y),
+            DRAG_DONE => self.refresh(true),
+            _ => return false,
+        }
+        true
     }
 
     fn step(&mut self, by: (i32, i32)) {
@@ -826,8 +892,8 @@ impl<'c> Desktop<'c> {
         }
     }
 
-    pub fn handle(&mut self, event: Event) -> Option<Outcome> {
-        if self.follow_drag(&event) {
+    pub fn handle(&mut self, connection: &Connection, event: Event) -> Option<Outcome> {
+        if self.follow_parcel(connection, &event) || self.follow_drag(&event) {
             return None;
         }
         if event.kind == BUTTONS && event.value & LEFT_BUTTON == 0 {
@@ -902,7 +968,7 @@ impl<'c> Desktop<'c> {
                 }
                 None
             }
-            Response::Close => {
+            Response::Close | Response::Escaped => {
                 self.finish_rename(false);
                 None
             }

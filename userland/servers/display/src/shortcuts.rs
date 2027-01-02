@@ -13,6 +13,7 @@ const LEFT_SHIFT: u16 = 42;
 const RIGHT_SHIFT: u16 = 54;
 const LEFT_ALT: u16 = 56;
 const SPACE: u16 = 57;
+const F4: u16 = 62;
 const UP: u16 = 103;
 const LEFT: u16 = 105;
 const RIGHT: u16 = 106;
@@ -38,6 +39,7 @@ pub enum Wish {
     Switch { is_forward: bool },
     TakeWindow,
     KeepWindow,
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,7 @@ impl Shortcuts {
             RIGHT | DOWN if in_overview => Wish::Next,
             ENTER | SPACE if in_overview => Wish::Accept,
             ESCAPE if in_overview => Wish::Cancel,
+            F4 if mode == Mode::Plain && self.has_alt && !self.has_logo => Wish::Close,
             _ => return None,
         })
     }
@@ -153,6 +156,9 @@ impl Shortcuts {
             };
         }
         let wish = self.wish(code, mode);
+        if wish == Some(Wish::Close) && self.swallowed.contains(&code) {
+            return Answer::SWALLOW;
+        }
         if wish.is_none() && mode == Mode::Plain {
             return Answer::PASS;
         }

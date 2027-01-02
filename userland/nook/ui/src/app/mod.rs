@@ -18,7 +18,9 @@ pub use filedialog::{FileChoice, FileDialog, FileMode, join, parent_of, places, 
 pub use files::*;
 pub use keyboard::{chosen_layouts, chosen_shortcut, save_layouts, save_shortcut};
 pub use menu::{Action, Anchor, Choice, Menu, MenuItem, PopupMenu};
-pub use panel::{chosen_edge, chosen_panel, chosen_size, save_edge, save_panel, save_size};
+pub use panel::{
+    chosen_edge, chosen_panel, chosen_size, chosen_strip, panel_hides, save_edge, save_hiding, save_panel, save_size,
+};
 pub use resolution::{chosen_resolution, save_resolution};
 pub use themes::*;
 pub use timer::Timer;

@@ -57,7 +57,7 @@ pub fn arranged(stack: Vec<u32>, surfaces: &BTreeMap<u32, Surface>) -> (Vec<u32>
         LAYER_BACKGROUND => RANK_BACKGROUND,
         LAYER_NORMAL if raised.contains(id) => RANK_FILLING,
         LAYER_NORMAL => RANK_WINDOW,
-        LAYER_PANEL if surfaces.get(id).is_some_and(|s| s.reserved != (0, 0)) => RANK_DOCK,
+        LAYER_PANEL if surfaces.get(id).is_some_and(|s| s.reserved.is_some()) => RANK_DOCK,
         LAYER_PANEL => RANK_PANEL,
         _ => RANK_OVERLAY,
     };

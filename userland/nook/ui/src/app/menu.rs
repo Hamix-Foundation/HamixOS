@@ -553,7 +553,7 @@ impl<'c> PopupMenu<'c> {
                     None
                 }
             },
-            Response::Close => Some(Choice::Dismissed),
+            Response::Close | Response::Escaped => Some(Choice::Dismissed),
             _ => None,
         }
     }

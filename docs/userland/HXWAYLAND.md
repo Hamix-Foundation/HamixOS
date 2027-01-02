@@ -46,7 +46,7 @@
 | `wl_subcompositor` | 1 | підповерхні: позиція, порядок, вкладені підповерхні (до 8 рівнів) |
 | `wl_shm` | 1 | пули, `ARGB8888` і `XRGB8888`, `resize` (лише ріст) |
 | `wl_seat` | 5 | `wl_pointer` (enter/leave/motion/button/axis/frame, `set_cursor`), `wl_keyboard` (keymap/enter/leave/key/modifiers/repeat_info) |
-| `wl_output` | 2 | один вихід розміру екрана, масштаб 1 |
+| `wl_output` | 2 | один вихід розміру екрана, масштаб 1; після зміни роздільної здатності описується наново |
 | `xdg_wm_base` | 3 | `xdg_surface`, `xdg_toplevel`, `xdg_popup` (з `grab` і `reposition`), `xdg_positioner` |
 | `wl_data_device_manager` | 3 | буфер обміну для тексту в обидва боки (перетягування — `cancelled`) |
 | `zxdg_decoration_manager_v1` | 1 | завжди `server_side` |

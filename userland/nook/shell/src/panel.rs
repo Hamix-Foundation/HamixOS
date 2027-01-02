@@ -3,22 +3,23 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
-use hxproto::window::{LAYER_PANEL, TOPLEVEL_MINIMIZED};
+use hxproto::window::{DRAG_LEAVE, DRAG_OVER, ENTER, Event, LAYER_PANEL, LEAVE, MOTION, TOPLEVEL_MINIMIZED};
 use hxrt::println;
-use nook_ui::app::{AppWindow, applications, chosen_panel, load_icon};
+use nook_ui::app::{AppWindow, applications, chosen_panel, is_lively, load_icon};
 use nook_ui::desktop::Entry as Program;
 use nook_ui::panel::{Item, Look, Panel as Items, Separator, Size};
+use nook_ui::strip::{Strip, Tuck};
 use nook_ui::{NodeId, ROOT, Spec, Ui, icons};
 
 use crate::clock::Clock;
 use crate::context::{Command, Entry, PanelCommand};
 use crate::desktops::DesktopSwitch;
 use crate::layouts::LayoutButton;
-use crate::strip::Strip;
 use crate::taskbar::{Taskbar, icon_name};
 use crate::tray::{Indicator, Tray};
 
 const DOTS: usize = 3;
+const WHOLE: u32 = 1000;
 
 pub struct Panel<'c> {
     pub window: AppWindow<'c>,
@@ -37,16 +38,24 @@ pub struct Panel<'c> {
     programs: Vec<(usize, Program)>,
     hidden: Vec<u32>,
     is_fresh: bool,
+    is_visited: bool,
+    tuck: Tuck,
+    wakes_at: u64,
 }
 
-fn add_separator(ui: &mut Ui, separator: Separator) -> NodeId {
+fn line_of(is_side: bool) -> Spec {
+    let line = Spec::new("box");
+    if is_side { line } else { line.row() }
+}
+
+fn add_separator(ui: &mut Ui, separator: Separator, is_side: bool) -> NodeId {
     let grow = u32::from(separator.stretches);
-    let narrow = Spec::new("box").row().class("divider");
+    let narrow = line_of(is_side).class("divider");
     let whole = ui.add(
         ROOT,
         match (separator.look, separator.stretches) {
             (Look::Space, true) => return ui.add(ROOT, Spec::new("box").grow(grow)),
-            (_, true) => Spec::new("box").row().grow(grow),
+            (_, true) => line_of(is_side).grow(grow),
             (Look::Space, false) => narrow.class("space"),
             _ => narrow,
         },
@@ -58,7 +67,7 @@ fn add_separator(ui: &mut Ui, separator: Separator) -> NodeId {
             ui.add(whole, Spec::new("box").class("line"));
         }
         Look::Dots => {
-            let dots = ui.add(whole, Spec::new("box").class("dots"));
+            let dots = ui.add(whole, line_of(!is_side).class("dots"));
             ui.add(dots, Spec::new("box").grow(1));
             for _ in 0..DOTS {
                 ui.add(dots, Spec::new("box").class("dot"));
@@ -70,12 +79,17 @@ fn add_separator(ui: &mut Ui, separator: Separator) -> NodeId {
     whole
 }
 
+fn keep_room(window: &AppWindow, strip: Strip) -> Result<(), WindowError> {
+    let kept = strip.reserved();
+    window.window().reserve(kept.top, kept.bottom)?;
+    window.window().reserve_sides(kept.left, kept.right)
+}
+
 impl<'c> Panel<'c> {
     pub fn new(connection: &'c Connection, strip: Strip) -> Result<Self, WindowError> {
         let mut window = AppWindow::fixed(connection, Spec::new("panel").row(), strip.area(), 0)?;
         window.set_layer(LAYER_PANEL)?;
-        let (top, bottom) = strip.reserved();
-        window.window().reserve(top, bottom)?;
+        keep_room(&window, strip)?;
         window.window().manage()?;
         let mut panel = Self {
             window,
@@ -94,6 +108,9 @@ impl<'c> Panel<'c> {
             programs: Vec::new(),
             hidden: Vec::new(),
             is_fresh: false,
+            is_visited: false,
+            tuck: Tuck::default(),
+            wakes_at: 0,
         };
         panel.desktops.configure(connection);
         panel.layouts.configure(connection);
@@ -102,23 +119,62 @@ impl<'c> Panel<'c> {
         Ok(panel)
     }
 
-    pub fn settle(&mut self, strip: Strip) -> Result<(), WindowError> {
+    pub fn settle(&mut self, connection: &'c Connection, strip: Strip) -> Result<(), WindowError> {
+        let has_turned = strip.is_side() != self.strip.is_side();
         self.strip = strip;
+        self.tuck = Tuck::default();
         self.window.reshape(strip.area())?;
-        let (top, bottom) = strip.reserved();
-        self.window.window().reserve(top, bottom)?;
-        self.show_size();
+        keep_room(&self.window, strip)?;
+        match has_turned {
+            true => self.assemble(connection)?,
+            false => self.show_size(),
+        }
         self.is_fresh = true;
         Ok(())
     }
 
     fn show_size(&mut self) {
-        let height = self.strip.area().height;
+        let strip = self.strip;
         let ui = self.window.ui();
-        ui.set_class(ROOT, "large", height == Size::Large.height());
+        ui.set_class(ROOT, "large", strip.thickness() == Size::Large.thickness());
+        ui.set_class(ROOT, "side", strip.is_side());
+        ui.set_row(ROOT, !strip.is_side());
+    }
+
+    pub fn notice(&mut self, event: &Event) {
+        match event.kind {
+            ENTER | MOTION | DRAG_OVER => self.is_visited = true,
+            LEAVE | DRAG_LEAVE => self.is_visited = false,
+            _ => {}
+        }
+    }
+
+    pub fn hide_or_show(&mut self, is_needed: bool) -> Result<(), WindowError> {
+        let is_wanted = is_needed || self.is_visited || !self.strip.hides() || self.window.ui().is_carrying();
+        let before = self.tuck.shown();
+        let now = hxrt::time::monotonic_ns();
+        if let Some(wait) = self.tuck.step(now, is_wanted, is_lively()) {
+            let at = now + wait;
+            if !(now..=at).contains(&self.wakes_at) {
+                self.window.wake_after(wait);
+                self.wakes_at = at;
+            }
+        }
+        let after = self.tuck.shown();
+        if after != before {
+            let at = self.strip.shown(after);
+            self.window.move_to(at.x, at.y)?;
+            match after {
+                0 => println!("nook: taskbar hidden"),
+                WHOLE => println!("nook: taskbar shown"),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn assemble(&mut self, connection: &'c Connection) -> Result<(), WindowError> {
+        let is_side = self.strip.is_side();
         let ui = self.window.ui();
         ui.remove_children(ROOT);
         self.desktops.forget();
@@ -129,7 +185,8 @@ impl<'c> Panel<'c> {
         for (index, item) in self.items.items().iter().enumerate() {
             let node = match item {
                 Item::Applications { has_name } => {
-                    let name = if *has_name { "Applications" } else { "" };
+                    let has_name = *has_name && !is_side;
+                    let name = if has_name { "Applications" } else { "" };
                     let spec = Spec::button(name).class("start").icon(&icons::APPLICATIONS);
                     self.start = ui.add(ROOT, spec);
                     if !has_name {
@@ -148,10 +205,10 @@ impl<'c> Panel<'c> {
                         NodeId::NONE
                     }
                 },
-                Item::Windows { have_titles } => self.tasks.place(ui, ROOT, *have_titles),
-                Item::Separator(separator) => add_separator(ui, *separator),
+                Item::Windows { have_titles } => self.tasks.place(ui, line_of(is_side), *have_titles && !is_side),
+                Item::Separator(separator) => add_separator(ui, *separator, is_side),
                 Item::Overview => self.desktops.place_overview(ui, ROOT),
-                Item::Pager => self.desktops.place_pager(ui, ROOT),
+                Item::Pager => self.desktops.place_pager(ui, line_of(is_side)),
                 Item::ShowDesktop => {
                     let spec = Spec::button("").class("tray").icon(&icons::DESKTOP);
                     self.show_desktop = ui.add(ROOT, spec.tooltip("Show the desktop"));
@@ -162,7 +219,8 @@ impl<'c> Panel<'c> {
                 Item::Sound => self.tray.place(ui, ROOT, Indicator::Sound),
                 Item::Battery => self.tray.place(ui, ROOT, Indicator::Battery),
                 Item::Clock { .. } => {
-                    self.time = ui.add(ROOT, Spec::label("").class("clock"));
+                    let time = Spec::label("").class("clock");
+                    self.time = ui.add(ROOT, if is_side { time.wrap() } else { time });
                     self.time
                 }
                 Item::Session => {
@@ -193,6 +251,7 @@ impl<'c> Panel<'c> {
         };
         let is_dated = Item::Clock { has_date: true };
         let text = match self.items.items().contains(&is_dated) {
+            _ if self.strip.is_side() => time.replace([':', ' '], "\n"),
             true => alloc::format!("{date}  {time}"),
             false => time,
         };
@@ -211,10 +270,14 @@ impl<'c> Panel<'c> {
             .map(|(i, _)| i)
     }
 
-    pub fn place_at(&self, x: i32) -> usize {
+    pub fn place_at(&self, x: i32, y: i32) -> usize {
+        let is_side = self.strip.is_side();
         let is_before = |&&node: &&NodeId| {
             let frame = self.window.frame_of(node);
-            frame.x + frame.width as i32 / 2 < x
+            match is_side {
+                true => frame.y + frame.height as i32 / 2 < y,
+                false => frame.x + frame.width as i32 / 2 < x,
+            }
         };
         let last = self.nodes.iter().rposition(|node| is_before(&node));
         last.map_or(0, |index| index + 1)
@@ -294,11 +357,15 @@ impl<'c> Panel<'c> {
                 });
             }
             let shift = |to| PanelCommand::Shift { from: index, to };
+            let (sooner, later) = match self.strip.is_side() {
+                true => (("Move Up", &icons::UP), ("Move Down", &icons::EXPAND)),
+                false => (("Move Left", &icons::BACK), ("Move Right", &icons::FORWARD)),
+            };
             if index > 0 {
-                entries.push(action("Move Left", &icons::BACK, shift(index - 1)));
+                entries.push(action(sooner.0, sooner.1, shift(index - 1)));
             }
             if index + 1 < self.nodes.len() {
-                entries.push(action("Move Right", &icons::FORWARD, shift(index + 1)));
+                entries.push(action(later.0, later.1, shift(index + 1)));
             }
             if self.nodes.len() > 1 {
                 entries.push(action(

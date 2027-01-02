@@ -8,14 +8,16 @@ use hxdisplay::{Connection, WindowError};
 use hxrt::println;
 use nook_pictures_view::is_picture;
 use nook_ui::app::{
-    AppWindow, FileError, Frame, Menu, MenuItem, copy_tree, home_directory, is_directory, join, make_dir, places,
-    read_file, remove_tree, rename_path, resolve_program, write_file,
+    AppWindow, FileError, Frame, Menu, MenuItem, bring, copy_tree, free_name, home_directory, is_directory, join,
+    make_dir, places, read_file, remove_tree, rename_path, resolve_program, write_file,
 };
 use nook_ui::desktop;
+use nook_ui::icons::Icon;
+use nook_ui::parcel::can_enter;
 use nook_ui::session::{Child, Launch, Session};
 use nook_ui::{Key, NodeId, Response, Row, Spec, icons};
 
-use crate::model::{Browser, Item, Transfer, describe, free_name, valid_name};
+use crate::model::{Browser, Item, Transfer, describe, valid_name};
 
 const WIDTH: u32 = 880;
 const HEIGHT: u32 = 560;
@@ -239,12 +241,7 @@ impl<'c> Files<'c> {
         let rows = items
             .iter()
             .map(|item| {
-                let icon = match item.folder {
-                    true => &icons::FOLDER,
-                    false if item.name.ends_with(DESKTOP_SUFFIX) => &icons::APPLICATION,
-                    false => &icons::DOCUMENT,
-                };
-                let row = Row::new(&item.name).icon(icon).class("file").draggable();
+                let row = Row::new(&item.name).icon(Self::icon_of(item)).class("file").draggable();
                 match item.folder {
                     true => row.class("folder").accepts_drops(),
                     false => row,
@@ -331,33 +328,65 @@ impl<'c> Files<'c> {
         (list == self.list).then(|| self.items.get(index).cloned())?
     }
 
-    fn drop_item(&mut self, source: NodeId, target: NodeId) {
+    fn icon_of(item: &Item) -> &'static Icon {
+        match item.folder {
+            true => &icons::FOLDER,
+            false if item.name.ends_with(DESKTOP_SUFFIX) => &icons::APPLICATION,
+            false => &icons::DOCUMENT,
+        }
+    }
+
+    fn folder_of(&mut self, target: NodeId) -> Option<String> {
+        let place = self.places.iter().find(|(node, _)| *node == target);
+        if let Some((_, path)) = place {
+            return Some(path.clone());
+        }
+        let folder = self.item_at(target).filter(|item| item.folder)?;
+        Some(self.browser.path_of(&folder.name))
+    }
+
+    fn take_out(&mut self, source: NodeId) {
         let Some(item) = self.item_at(source) else {
             return;
         };
-        let place = self
-            .places
-            .iter()
-            .find(|(node, _)| *node == target)
-            .map(|(_, p)| p.clone());
-        let folder = match place {
-            Some(path) => path,
-            None => match self.item_at(target).filter(|i| i.folder) {
-                Some(folder) => self.browser.path_of(&folder.name),
-                None => return,
-            },
+        let path = self.browser.path_of(&item.name);
+        match self.window.offer_files(&[path], Self::icon_of(&item), &item.name) {
+            Ok(()) => println!("nook-files: carrying {}", item.name),
+            Err(e) => println!("nook-files: cannot carry {}: {e:?}", item.name),
+        }
+    }
+
+    fn drop_item(&mut self, source: NodeId, target: NodeId) {
+        let (Some(item), Some(folder)) = (self.item_at(source), self.folder_of(target)) else {
+            return;
         };
-        let source = self.browser.path_of(&item.name);
-        if folder == self.browser.directory || folder == source || folder.starts_with(&format!("{source}/")) {
+        let path = self.browser.path_of(&item.name);
+        if !can_enter(&path, &folder) {
             return;
         }
-        let name = free_name(&folder, &item.name);
-        let result = rename_path(&source, &join(&folder, &name));
-        let moved = result.is_ok();
-        if moved {
+        let result = bring(&path, &folder);
+        if result.is_ok() {
             println!("nook-files: moved {} into {folder}", item.name);
             self.reload();
         }
+        self.report("move", result.map(drop));
+    }
+
+    fn receive(&mut self, target: Option<NodeId>) {
+        let folder = target.and_then(|target| self.folder_of(target));
+        let folder = folder.unwrap_or_else(|| self.browser.directory.clone());
+        let mut result = Ok(());
+        for path in self.window.received_files() {
+            if !can_enter(&path, &folder) {
+                continue;
+            }
+            match bring(&path, &folder) {
+                Ok(name) => println!("nook-files: {path} came into {folder} as {name}"),
+                Err(e) => result = Err(e),
+            }
+        }
+        self.window.finish_receiving();
+        self.reload();
         self.report("move", result);
     }
 
@@ -732,7 +761,7 @@ impl<'c> Files<'c> {
 
     pub fn respond(&mut self, response: Response) -> Next {
         match response {
-            Response::Close if self.rename.target.is_some() => self.cancel_rename(),
+            Response::Escaped => self.cancel_rename(),
             Response::Close => return Next::Quit,
             Response::Menu(command) => return self.command(command),
             Response::Clicked(id) => {
@@ -753,6 +782,9 @@ impl<'c> Files<'c> {
                 }
             }
             Response::Dropped(source, target) => self.drop_item(source, target),
+            Response::Carried(source) => self.take_out(source),
+            Response::Received(target) => self.receive(target),
+            Response::Delivered => self.reload(),
             Response::Secondary(node, x, y) => self.context_menu(node, x, y),
             Response::Key(Key::Delete) => self.ask_delete(),
             Response::Key(Key::Backspace) => return self.command(UP),

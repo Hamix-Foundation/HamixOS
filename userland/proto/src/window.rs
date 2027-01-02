@@ -6,6 +6,7 @@ pub const MAX_SURFACES: usize = 16;
 pub const MAX_EDGE: u32 = 8192;
 pub const CLIP_CHUNK: usize = 768;
 pub const CLIP_MAX: usize = 64 * 1024;
+pub const DRAG_MAX: usize = 16 * 1024;
 pub const TITLE_MAX: usize = 96;
 pub const APP_MAX: usize = 64;
 
@@ -43,6 +44,11 @@ pub const SWITCH: u8 = 15;
 pub const CLOSE_ASKED: u8 = 16;
 pub const SPECIAL_KEY: u8 = 17;
 pub const SCREEN: u8 = 18;
+pub const DRAG_AWAY: u8 = 19;
+pub const DRAG_OVER: u8 = 20;
+pub const DRAG_LEAVE: u8 = 21;
+pub const DROP: u8 = 22;
+pub const DRAG_DONE: u8 = 23;
 
 pub const SCROLL_MOVED: u16 = 0;
 pub const SCROLL_RELEASED: u16 = 1;
@@ -257,7 +263,7 @@ pub const ANYONE: u64 = 0;
 
 crate::protocol! {
     name "hxwin";
-    version (1, 15);
+    version (1, 16);
     errors {
         NoMemory = 1,
         NoScreen = 2,
@@ -329,5 +335,9 @@ crate::protocol! {
         59 appoint_shell(process: u64) -> ();
         60 resolution(index: u32) -> Option<Size>;
         61 set_resolution(width: u32, height: u32) -> ();
+        62 reserve_sides(surface: u32, left: u32, right: u32) -> ();
+        63 drag_write(surface: u32, offset: u32, data: Bytes<CLIP_CHUNK>, last: bool) -> ();
+        64 drop_read(offset: u32) -> Bytes<CLIP_CHUNK>;
+        65 drop_done() -> ();
     }
 }

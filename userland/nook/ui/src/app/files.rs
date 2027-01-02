@@ -11,6 +11,7 @@ use crate::desktop::{self, Entry};
 use crate::fonts::{Face, Fonts};
 use crate::icons;
 use crate::icons::Icon;
+use crate::parcel;
 use crate::places::Places;
 
 const VFS: &str = "/svc/vfs";
@@ -147,6 +148,40 @@ pub fn rename_path(from: &str, to: &str) -> Result<(), FileError> {
     let to = vfs::path(to).map_err(|_| FileError::Open)?;
     root.rename(from, hxproto::Cap::Slot(root.endpoint().0), to)
         .map_err(|_| FileError::Io)
+}
+
+pub fn free_name(directory: &str, wanted: &str) -> String {
+    let base = directory.trim_end_matches('/');
+    let taken = |name: &str| exists(&alloc::format!("{base}/{name}"));
+    if !taken(wanted) {
+        return String::from(wanted);
+    }
+    let (stem, extension) = match wanted.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, alloc::format!(".{extension}")),
+        _ => (wanted, String::new()),
+    };
+    (2..)
+        .map(|n| alloc::format!("{stem} {n}{extension}"))
+        .find(|name| !taken(name))
+        .unwrap_or_else(|| String::from(wanted))
+}
+
+pub fn bring(path: &str, folder: &str) -> Result<String, FileError> {
+    if !parcel::can_enter(path, folder) {
+        return Err(FileError::IntoItself);
+    }
+    if !exists(path) {
+        return Err(FileError::Open);
+    }
+    let name = free_name(folder, parcel::name_of(path));
+    let target = alloc::format!("{}/{name}", folder.trim_end_matches('/'));
+    if rename_path(path, &target).is_err()
+        && let Err(e) = copy_tree(path, &target)
+    {
+        let _ = remove_tree(&target);
+        return Err(e);
+    }
+    Ok(name)
 }
 
 pub fn unique_path(directory: &str, stem: &str, extension: &str) -> String {

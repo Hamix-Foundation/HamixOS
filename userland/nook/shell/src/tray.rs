@@ -9,10 +9,9 @@ use hxproto::net::Link;
 use hxproto::window::{Event, FOCUS_OUT, LAYER_PANEL};
 use hxrt::println;
 use nook_ui::app::{AppWindow, config_value};
+use nook_ui::strip::Strip;
 use nook_ui::system::{self, BATTERY_KEY, BatteryStyle, Charge, Mode, Network, Power, Sound};
 use nook_ui::{NodeId, ROOT, Response, Spec, Ui, icons};
-
-use crate::strip::Strip;
 
 const WIDTH: u32 = 300;
 const HEIGHT: u32 = 196;
@@ -325,10 +324,12 @@ impl<'c> Popover<'c> {
         self.open = Some(indicator);
         self.sync(tray);
         let outer = (WIDTH + 2 * self.margin, HEIGHT + 2 * self.margin);
-        let right = anchor.x + anchor.width as i32 + self.margin as i32;
-        let x = (right - outer.0 as i32).max(0);
-        let y = strip.beside(outer.1, self.margin, GAP);
-        self.window.reshape(Rect::new(x, y, outer.0, outer.1))?;
+        let (end, length) = match strip.is_side() {
+            true => (anchor.y + anchor.height as i32, outer.1),
+            false => (anchor.x + anchor.width as i32, outer.0),
+        };
+        let along = (end + self.margin as i32 - length as i32).max(0);
+        self.window.reshape(strip.beside(outer, self.margin, GAP, along))?;
         self.window.show()?;
         let slider = self.window.on_screen(self.window.frame_of(self.volume));
         let settings = self.window.on_screen(self.window.frame_of(self.settings));
@@ -419,7 +420,7 @@ impl<'c> Popover<'c> {
                     String::from(open.page())
                 ]))
             }
-            Some(Response::Close) => {
+            Some(Response::Close | Response::Escaped) => {
                 self.hide()?;
                 None
             }

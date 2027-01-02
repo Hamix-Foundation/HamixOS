@@ -55,21 +55,6 @@ pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/')
 }
 
-pub fn free_name(directory: &str, wanted: &str) -> String {
-    let taken = |name: &str| nook_ui::app::exists(&join(directory, name));
-    if !taken(wanted) {
-        return String::from(wanted);
-    }
-    let (stem, extension) = match wanted.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (wanted, String::new()),
-    };
-    (2..)
-        .map(|n| format!("{stem} {n}{extension}"))
-        .find(|name| !taken(name))
-        .unwrap_or_else(|| String::from(wanted))
-}
-
 impl Browser {
     pub fn new(directory: String) -> Self {
         Self {
