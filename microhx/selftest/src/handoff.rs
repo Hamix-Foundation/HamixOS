@@ -8,6 +8,17 @@ use microhx_sys::{counter, println};
 
 use super::{Env, contains, kernel_log, phys_va, spawn_on};
 
+const ARM_FEATURES: [u64; 9] = [
+    extra::cpu::ARM_CRC32,
+    extra::cpu::ARM_RANDOM,
+    extra::cpu::ARM_AES,
+    extra::cpu::ARM_PMULL,
+    extra::cpu::ARM_SHA1,
+    extra::cpu::ARM_SHA2,
+    extra::cpu::ARM_SHA512,
+    extra::cpu::ARM_SHA3,
+    extra::cpu::ARM_ATOMICS,
+];
 const COUNTER_READS: usize = 10_000;
 const PAGE: usize = 4096;
 const STOP_MARKER: &str = "selftest: platform stop";
@@ -152,7 +163,7 @@ pub fn test_records(env: &mut Env) {
             ),
             extra::CPU_FEATURES => {
                 let known = match cfg!(target_arch = "aarch64") {
-                    true => extra::cpu::ARM_AES | extra::cpu::ARM_CRC32 | extra::cpu::ARM_RANDOM,
+                    true => ARM_FEATURES.iter().fold(0, |all, feature| all | feature),
                     false => 0,
                 };
                 check!(
