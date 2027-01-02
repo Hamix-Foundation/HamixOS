@@ -112,6 +112,14 @@ impl<D: Disk> Volume<D> {
         Ok(())
     }
 
+    fn find_broken(&mut self, extent: &Extent, report: &mut Report) {
+        for (block, sum) in (extent.first..).zip(&extent.sums) {
+            if self.read_verified(block, core::slice::from_ref(sum)).is_err() {
+                report.broken_blocks.push(block);
+            }
+        }
+    }
+
     fn check_items(&mut self, walk: &mut Walk, report: &mut Report) -> Result<(), FsError> {
         let mut from = Some(Key::FIRST);
         while let Some(start) = from
@@ -129,11 +137,9 @@ impl<D: Disk> Volume<D> {
                     let count = extent.sums.len() as u64;
                     *walk.stored.entry(id).or_default() += count;
                     report.data_blocks += count;
-                    for (i, block) in (extent.first..extent.first + count).enumerate() {
-                        walk.own(block, report);
-                        if self.read_verified(block, &extent.sums[i..=i]).is_err() {
-                            report.broken_blocks.push(block);
-                        }
+                    (extent.first..extent.first + count).for_each(|block| walk.own(block, report));
+                    if self.read_verified(extent.first, &extent.sums).is_err() {
+                        self.find_broken(&extent, report);
                     }
                 }
                 (id, ENTRY) => {

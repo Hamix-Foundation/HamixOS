@@ -10,6 +10,7 @@ struct Memory {
     waiting: Vec<(u64, Vec<u8>)>,
     flushes: Vec<Vec<(u64, Vec<u8>)>>,
     recording: bool,
+    reads: usize,
 }
 
 impl Memory {
@@ -19,6 +20,7 @@ impl Memory {
             waiting: Vec::new(),
             flushes: Vec::new(),
             recording: false,
+            reads: 0,
         }
     }
 
@@ -38,6 +40,7 @@ impl Disk for Memory {
         let range = at.and_then(|a| Some(a..a.checked_add(out.len())?));
         let found = range.and_then(|r| self.bytes.get(r)).ok_or(DiskError::OutOfRange)?;
         out.copy_from_slice(found);
+        self.reads += 1;
         Ok(())
     }
 
@@ -387,6 +390,7 @@ fn metadata_heals_from_its_twin_and_bad_data_is_an_error() {
         healed += report.healed;
         assert_eq!(listing(&mut volume, ROOT).len(), 201);
         if !report.broken_blocks.is_empty() {
+            assert_eq!(report.broken_blocks, [block as u64]);
             let mut out = vec![0; 20_000];
             assert_eq!(volume.read(id, 0, &mut out), Err(FsError::Disk(DiskError::Io)));
             refused += 1;
@@ -394,6 +398,21 @@ fn metadata_heals_from_its_twin_and_bad_data_is_an_error() {
     }
     assert!(healed > 4, "{healed}");
     assert_eq!(refused, 5);
+}
+
+#[test]
+fn a_check_reads_whole_extents() {
+    const DATA_BLOCKS: usize = 1024;
+    let mut volume = fresh(3000);
+    let id = file(&mut volume, ROOT, "f");
+    volume.write(id, 0, &vec![0x5a; DATA_BLOCKS * BLOCK]).unwrap();
+    volume.commit().unwrap();
+    let mut volume = Volume::mount(volume.into_disk()).unwrap();
+    let report = volume.check().unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.data_blocks, DATA_BLOCKS as u64);
+    let reads = volume.into_disk().reads;
+    assert!(reads < DATA_BLOCKS / 8, "{reads}");
 }
 
 #[test]

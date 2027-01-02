@@ -376,9 +376,9 @@ fn start(opts: &Options, scratch: &Path) -> Result<Machine, String> {
     let mut child = qemu_command(opts, &images)?
         .arg("-qmp")
         .arg(monitor)
-        .stdin(match opts.boot {
-            Boot::Installed(_) => Stdio::piped(),
-            _ => Stdio::null(),
+        .stdin(match opts.serial_only || matches!(opts.boot, Boot::Installed(_)) {
+            true => Stdio::piped(),
+            false => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
