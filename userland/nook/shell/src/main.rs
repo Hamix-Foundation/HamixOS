@@ -4,29 +4,31 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::input::{BRIGHTNESS_DOWN, BRIGHTNESS_UP, LOGO, MUTE, POWER, VOLUME_DOWN, VOLUME_UP};
-use hxproto::time;
-use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYER_PANEL, LAYOUT, SPECIAL_KEY, SWITCH, WINDOWS};
+use hxproto::window::{BUTTONS, DESKTOP, Event, FOCUS_OUT, KEY, LAYOUT, SCREEN, SPECIAL_KEY, SWITCH, Size, WINDOWS};
 use hxrt::println;
-use nook_ui::app::{AppWindow, config_value, read_bytes, read_config};
+use nook_ui::app::{applications, chosen_panel, chosen_resolution, config_value, read_bytes, read_config, save_panel};
+use nook_ui::desktop::Entry as Program;
+use nook_ui::panel::{Item, Look, Separator};
+use nook_ui::resolution::Resolution;
 use nook_ui::system::{self, POWER_BUTTON_KEY, PowerButton, REST_KEY, Sound};
-use nook_ui::zones::{DEFAULT_ZONE, ZONE_KEY, Zone};
-use nook_ui::{NodeId, ROOT, Response, Spec, icons};
+use nook_ui::{NodeId, Response, icons};
 
-use crate::context::{Command, ContextMenu};
+use crate::context::{Command, ContextMenu, Entry, PanelCommand};
 use crate::desktop::{Desktop, Outcome, Request};
-use crate::desktops::DesktopSwitch;
 use crate::gauge::Gauge;
 use crate::launch::Launcher;
-use crate::layouts::LayoutButton;
 use crate::menu::{Choice, Menu};
+use crate::panel::Panel;
+use crate::strip::Strip;
 use crate::switcher::Switcher;
-use crate::taskbar::Taskbar;
-use crate::tray::{Indicator, Outcome as TrayOutcome, Popover, Tray, Volume};
+use crate::tray::{Outcome as TrayOutcome, Popover, Volume};
 
+mod clock;
 mod context;
 mod desktop;
 mod desktops;
@@ -34,6 +36,8 @@ mod gauge;
 mod launch;
 mod layouts;
 mod menu;
+mod panel;
+mod strip;
 mod switcher;
 mod taskbar;
 mod tray;
@@ -47,23 +51,17 @@ const RIGHT_ALT: u16 = 100;
 const BACKSPACE: u16 = 14;
 const RELEASED: u32 = 0;
 const LEFT_BUTTON: u32 = 1;
-const PANEL_HEIGHT: u32 = 36;
 const MENU_GAP: i32 = 8;
 const TRAY_GAP: i32 = 4;
 const SHADOW_MARGIN: u32 = 16;
 const TICK_NS: u64 = 1_000_000_000;
-const NS_PER_SECOND: i64 = 1_000_000_000;
-const MINUTES_PER_DAY: i64 = 1_440;
-const NS_PER_MINUTE: i64 = 60 * NS_PER_SECOND;
-const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-const UNSET_CLOCK: i64 = 0;
 const BRIGHTNESS_STEP: u8 = 10;
 const POWER_OFF_CODE: i32 = 70;
 const RESTART_CODE: i32 = 71;
 const SECONDS_PER_MINUTE: u32 = 60;
+const SETTINGS: &str = "/bin/nook-settings";
+const EDIT_PAGE: &str = "panel";
+const ADD_PAGE: &str = "panel-items";
 const STARTUP_SOUND: &str = "/usr/share/nook/sounds/startup.wav";
 
 #[derive(Default)]
@@ -82,99 +80,6 @@ impl Modifiers {
         }
         false
     }
-}
-
-fn date_text(days: i64) -> String {
-    const DAYS_PER_ERA: i64 = 146_097;
-    const DAYS_FROM_MARCH_0000: i64 = 719_468;
-    let of_era = (days + DAYS_FROM_MARCH_0000).rem_euclid(DAYS_PER_ERA);
-    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / (DAYS_PER_ERA - 1)) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let from_march = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * from_march + 2) / 5 + 1;
-    let month = (from_march + 2) % 12;
-    let weekday = days.rem_euclid(WEEKDAYS.len() as i64);
-    alloc::format!("{} {day} {}", WEEKDAYS[weekday as usize], MONTHS[month as usize])
-}
-
-#[derive(Default)]
-struct Clock {
-    shown: Option<i64>,
-}
-
-impl Clock {
-    fn minute() -> Option<i64> {
-        let realtime_at_zero = time::realtime_at_zero().filter(|&zero| zero != UNSET_CLOCK)?;
-        let now = realtime_at_zero.saturating_add(hxrt::time::monotonic_ns() as i64);
-        let zone = config_value(ZONE_KEY).as_deref().and_then(Zone::named);
-        let ahead = zone.unwrap_or(DEFAULT_ZONE).offset(now.div_euclid(NS_PER_SECOND));
-        Some((now + ahead * NS_PER_SECOND).div_euclid(NS_PER_MINUTE))
-    }
-
-    fn changed(&mut self) -> Option<(String, String)> {
-        let minute = Self::minute()?;
-        if self.shown == Some(minute) {
-            return None;
-        }
-        self.shown = Some(minute);
-        let days = minute.div_euclid(MINUTES_PER_DAY);
-        let minute = minute.rem_euclid(MINUTES_PER_DAY);
-        let (hour, minute) = (minute / 60, minute % 60);
-        let time = match config_value("clock").as_deref() {
-            Some("12h") => {
-                let suffix = if hour < 12 { "AM" } else { "PM" };
-                alloc::format!("{}:{minute:02} {suffix}", (hour + 11) % 12 + 1)
-            }
-            _ => alloc::format!("{hour:02}:{minute:02}"),
-        };
-        Some((time, date_text(days)))
-    }
-}
-
-struct Panel<'c> {
-    window: AppWindow<'c>,
-    start: NodeId,
-    clock: NodeId,
-    tasks: Taskbar,
-    desktops: DesktopSwitch<'c>,
-    layouts: LayoutButton,
-    tray: Tray,
-    top: i32,
-}
-
-fn panel(connection: &Connection, width: u32, height: u32) -> Result<Panel<'_>, WindowError> {
-    let area = Rect::new(0, (height - PANEL_HEIGHT) as i32, width, PANEL_HEIGHT);
-    let mut window = AppWindow::fixed(connection, Spec::new("panel").row(), area, 0)?;
-    let ui = window.ui();
-    let start = ui.add(
-        ROOT,
-        Spec::button("Applications").class("start").icon(&icons::APPLICATIONS),
-    );
-    let mut tasks = Taskbar::new(ui, ROOT);
-    ui.add(ROOT, Spec::new("box").grow(1));
-    let mut layouts = LayoutButton::new(ui, ROOT);
-    let mut desktops = DesktopSwitch::new(connection, ui, ROOT)?;
-    let tray = Tray::new(ui, ROOT);
-    let clock = ui.add(ROOT, Spec::label("").class("clock"));
-    window.set_layer(LAYER_PANEL)?;
-    window.window().reserve(0, PANEL_HEIGHT)?;
-    window.window().manage()?;
-    desktops.configure(connection);
-    desktops.show(connection, window.ui())?;
-    layouts.configure(connection);
-    layouts.show(connection, window.ui());
-    window.show()?;
-    tasks.refresh(connection, window.ui(), desktops.current())?;
-    Ok(Panel {
-        window,
-        start,
-        clock,
-        tasks,
-        desktops,
-        layouts,
-        tray,
-        top: area.y,
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +102,9 @@ struct Shell<'c> {
     switcher: Switcher<'c>,
     gauge: Gauge<'c>,
     launcher: Launcher,
-    clock: Clock,
+    resolution: Option<Resolution>,
+    offered: Option<Program>,
+    menu_waits: bool,
     modifiers: Modifiers,
     start_reopens: bool,
 }
@@ -231,48 +138,238 @@ impl Shell<'_> {
     fn on_desktop(&mut self, event: Event) -> Result<(), WindowError> {
         match self.desktop.handle(event) {
             Some(Outcome::Request(request)) => self.request(request),
-            Some(Outcome::Menu(entries, x, y)) => {
+            Some(Outcome::Menu(mut entries, program, x, y)) => {
                 self.set_menu(false)?;
+                if let Some(program) = program.and_then(|program| self.installed(&program)) {
+                    let pinning = self.pinning(&program);
+                    entries.insert(1, pinning);
+                    self.offered = Some(program);
+                }
                 self.context.show(x, y, &entries)?;
                 println!("nook: context menu at {x},{y}");
             }
             Some(Outcome::Command(command)) => {
-                if let Some(request) = self.desktop.perform(command) {
+                for request in self.desktop.perform(command) {
                     self.request(request);
                 }
             }
-            None => {}
+            Some(Outcome::Dropped(program, x, y)) if self.panel.strip.area().contains(x, y) => {
+                if let Some(program) = self.installed(&program) {
+                    let place = self.panel.place_at(x);
+                    self.pin(&program, place)?;
+                }
+            }
+            Some(Outcome::Dropped(..)) | None => {}
         }
         Ok(())
     }
 
-    fn on_context(&mut self, event: Event) -> Result<(), WindowError> {
+    fn installed(&self, program: &Program) -> Option<Program> {
+        applications().into_iter().find(|known| known.exec == program.exec)
+    }
+
+    fn pinning(&self, program: &Program) -> Entry {
+        let pinned = self
+            .panel
+            .items
+            .items()
+            .iter()
+            .position(|item| item.is_program(&program.id));
+        match pinned {
+            Some(index) => Entry::action(
+                "Remove from Taskbar",
+                &icons::PIN,
+                Command::Panel(PanelCommand::Remove(index)),
+            ),
+            None => Entry::Branch {
+                label: "Add to Taskbar".into(),
+                entries: self.panel.places(),
+            },
+        }
+    }
+
+    fn pin(&mut self, program: &Program, place: usize) -> Result<(), WindowError> {
+        if self.panel.items.insert(place, Item::program(&program.id)) {
+            println!("nook: pinned {} at {place}", program.id);
+            return self.keep_panel();
+        }
+        Ok(())
+    }
+
+    fn keep_panel(&mut self) -> Result<(), WindowError> {
+        if let Err(e) = save_panel(&self.panel.items) {
+            println!("nook: cannot save the taskbar: {e:?}");
+        }
+        self.popover.hide()?;
+        self.panel.assemble(self.connection)
+    }
+
+    fn open_panel_menu(&mut self, x: i32, y: i32) -> Result<(), WindowError> {
+        self.set_menu(false)?;
+        self.popover.hide()?;
+        let at = self.panel.window.on_screen(Rect::new(x, y, 0, 0));
+        let mut entries = self.panel.menu_at(x, y);
+        let program = self.panel.program_of_window(self.connection, x, y);
+        if let Some(program) = program.filter(|own| !self.panel.items.holds(&Item::program(&own.id))) {
+            entries.insert(0, self.pinning(&program));
+            entries.insert(1, Entry::Separator);
+            self.offered = Some(program);
+        }
+        self.context
+            .show(at.x, self.panel.strip.menu_line(TRAY_GAP), &entries)?;
+        println!("nook: taskbar menu open");
+        Ok(())
+    }
+
+    fn on_panel_command(&mut self, command: PanelCommand) -> Result<Action, WindowError> {
+        let has_changed = match command {
+            PanelCommand::Launch => {
+                if let Some(program) = self.offered.take() {
+                    self.request(Request::Launch(program));
+                }
+                false
+            }
+            PanelCommand::Start(item) => {
+                if let Some(program) = self.panel.program(item).cloned() {
+                    self.request(Request::Launch(program));
+                }
+                false
+            }
+            PanelCommand::Pin(place) => {
+                if let Some(program) = self.offered.take() {
+                    self.pin(&program, place)?;
+                }
+                false
+            }
+            PanelCommand::PutOnDesktop => {
+                if let Some(program) = self.offered.take() {
+                    self.desktop.receive(&program);
+                }
+                false
+            }
+            PanelCommand::Shift { from, to } => self.panel.items.carry(from, to),
+            PanelCommand::Choose { item, choice } => self.panel.items.choose(item, choice),
+            PanelCommand::Remove(item) => self.panel.items.remove(item),
+            PanelCommand::Separate(place) => {
+                let line = Separator {
+                    look: Look::Line,
+                    stretches: false,
+                };
+                self.panel.items.insert(place, Item::Separator(line))
+            }
+            PanelCommand::AddItems | PanelCommand::Edit => {
+                let page = match command {
+                    PanelCommand::AddItems => ADD_PAGE,
+                    _ => EDIT_PAGE,
+                };
+                let command = alloc::vec![String::from(SETTINGS), String::from(page)];
+                self.request(Request::Run(command, None));
+                false
+            }
+            PanelCommand::Leave => return Ok(Action::Leave),
+            PanelCommand::Restart => return Ok(Action::Restart),
+            PanelCommand::PowerOff => return Ok(Action::PowerOff),
+        };
+        if has_changed {
+            self.keep_panel()?;
+        }
+        Ok(Action::Stay)
+    }
+
+    fn on_context(&mut self, event: Event) -> Result<Action, WindowError> {
         let command = self.context.handle(event)?;
+        if !self.context.is_open() && core::mem::take(&mut self.menu_waits) {
+            self.set_menu(false)?;
+        }
+        if let Some(Command::Panel(command)) = command {
+            return self.on_panel_command(command);
+        }
         if let Some(Command::Layout(layout)) = command
             && let Err(e) = self.connection.choose_layout(layout.number())
         {
             println!("nook: cannot choose the layout: {e:?}");
         }
-        if let Some(command) = command
-            && let Some(request) = self.desktop.perform(command)
+        for request in command
+            .into_iter()
+            .flat_map(|command| self.desktop.perform(command))
+            .collect::<Vec<_>>()
         {
             self.request(request);
         }
+        Ok(Action::Stay)
+    }
+
+    fn settle(&mut self, strip: Strip) -> Result<(), WindowError> {
+        self.popover.hide()?;
+        self.panel.settle(strip)?;
+        self.menu.settle(strip)?;
+        self.context.set_bounds(strip.usable());
+        self.gauge.settle(strip.usable(), SHADOW_MARGIN)?;
+        self.desktop.settle(strip.screen(), strip.usable())?;
+        println!("nook: taskbar moved");
         Ok(())
     }
 
-    fn reconfigure(&mut self) {
+    fn follow_screen(&mut self) -> Result<(), WindowError> {
+        let screen = self.connection.screen()?;
+        let strip = Strip::chosen((screen.width, screen.height));
+        if strip == self.panel.strip {
+            return Ok(());
+        }
+        self.set_menu(false)?;
+        self.context.hide()?;
+        self.panel.desktops.settle(screen)?;
+        self.settle(strip)?;
+        println!("nook: desktop is {}x{}", screen.width, screen.height);
+        Ok(())
+    }
+
+    fn apply_resolution(&mut self) {
+        let chosen = chosen_resolution();
+        if chosen == self.resolution {
+            return;
+        }
+        self.resolution = chosen;
+        let offered = self.connection.resolutions().unwrap_or_default();
+        let wanted = chosen.map_or_else(
+            || offered.first().copied(),
+            |size| {
+                let size = Size {
+                    width: size.width,
+                    height: size.height,
+                };
+                offered.contains(&size).then_some(size)
+            },
+        );
+        let Some(size) = wanted else {
+            println!("nook: the screen does not offer the chosen resolution");
+            return;
+        };
+        if let Err(e) = self.connection.set_resolution(size) {
+            println!("nook: cannot set the resolution: {e:?}");
+        }
+    }
+
+    fn reconfigure(&mut self) -> Result<(), WindowError> {
         let config = read_config();
         if config == self.config {
-            return;
+            return Ok(());
         }
         self.config = config;
         self.desktop.reconfigure();
         self.panel.layouts.configure(self.connection);
         self.panel.tray.configure(self.panel.window.ui());
         self.apply_rest();
+        self.apply_resolution();
         self.panel.desktops.configure(self.connection);
-        self.clock.shown = None;
+        self.panel.clock.forget();
+        self.follow_screen()?;
+        let items = chosen_panel();
+        if items != self.panel.items {
+            self.panel.items = items;
+            self.popover.hide()?;
+            self.panel.assemble(self.connection)?;
+        }
         for window in [
             &mut self.panel.window,
             &mut self.panel.desktops.caption,
@@ -287,6 +384,8 @@ impl Shell<'_> {
         ] {
             window.refresh_theme();
         }
+        self.desktop.ghost().refresh_theme();
+        Ok(())
     }
 
     fn apply_rest(&self) {
@@ -356,8 +455,7 @@ impl Shell<'_> {
         }
         let window = &self.panel.window;
         let anchor = window.on_screen(window.frame_of(self.panel.tray.button(indicator)));
-        self.popover
-            .show(indicator, anchor, &self.panel.tray, self.panel.top - TRAY_GAP)
+        self.popover.show(indicator, anchor, &self.panel.tray, self.panel.strip)
     }
 
     fn on_popover(&mut self, event: Event) -> Result<(), WindowError> {
@@ -377,7 +475,8 @@ impl Shell<'_> {
         let window = &self.panel.window;
         let anchor = window.on_screen(window.frame_of(self.panel.layouts.node));
         let entries = self.panel.layouts.entries();
-        self.context.show(anchor.x, self.panel.top - TRAY_GAP, &entries)?;
+        self.context
+            .show(anchor.x, self.panel.strip.menu_line(TRAY_GAP), &entries)?;
         println!("nook: layout menu open");
         Ok(())
     }
@@ -393,10 +492,60 @@ impl Shell<'_> {
                     println!("nook: cannot start {}: {e}", entry.name);
                 }
             }
+            Some(Choice::Offer(program, x, y)) => self.offer(program, x, y)?,
             Some(Choice::Dismiss) => self.set_menu(false)?,
             None => {}
         }
         Ok(Action::Stay)
+    }
+
+    fn offer(&mut self, program: Program, x: i32, y: i32) -> Result<(), WindowError> {
+        let entries = [
+            Entry::action("Open", &icons::OPEN, Command::Panel(PanelCommand::Launch)),
+            Entry::Separator,
+            self.pinning(&program),
+            Entry::action(
+                "Add to Desktop",
+                &icons::DESKTOP,
+                Command::Panel(PanelCommand::PutOnDesktop),
+            ),
+        ];
+        let name = program.name.clone();
+        self.offered = Some(program);
+        self.menu_waits = true;
+        self.context.show(x, y, &entries)?;
+        println!("nook: program menu of {name} at {x},{y}");
+        Ok(())
+    }
+
+    fn on_panel_click(&mut self, id: NodeId) -> Result<(), WindowError> {
+        if id == self.panel.start {
+            let open = self.start_reopens && !self.menu.open;
+            return self.set_menu(open);
+        }
+        if id == self.panel.layouts.node {
+            return self.open_layouts();
+        }
+        if self.panel.tray.indicator(id).is_some() {
+            return self.toggle_popover(id);
+        }
+        self.set_menu(false)?;
+        if id == self.panel.session {
+            let anchor = self.panel.window.on_screen(self.panel.window.frame_of(id));
+            let entries = Panel::session_entries();
+            return self
+                .context
+                .show(anchor.x, self.panel.strip.menu_line(TRAY_GAP), &entries);
+        }
+        if id == self.panel.show_desktop {
+            return self.panel.toggle_desktop(self.connection);
+        }
+        if let Some(program) = self.panel.program_at(id).cloned() {
+            self.request(Request::Launch(program));
+            return Ok(());
+        }
+        let _ = self.panel.tasks.clicked(self.connection, id) || self.panel.desktops.clicked(self.connection, id);
+        Ok(())
     }
 
     fn dispatch(&mut self, event: Event, was_open: bool) -> Result<Action, WindowError> {
@@ -409,6 +558,10 @@ impl Shell<'_> {
                 panel.desktops.show(connection, panel.window.ui())?;
                 let desktop = panel.desktops.current();
                 panel.tasks.refresh(connection, panel.window.ui(), desktop)?;
+                return Ok(Action::Stay);
+            }
+            if event.kind == SCREEN {
+                self.follow_screen()?;
                 return Ok(Action::Stay);
             }
             if event.kind == SWITCH {
@@ -426,30 +579,19 @@ impl Shell<'_> {
                 self.start_reopens = !was_open;
             }
             match self.panel.window.handle(event) {
-                Some(Response::Clicked(id)) if id == self.panel.start => {
-                    let open = self.start_reopens && !self.menu.open;
-                    self.set_menu(open)?;
-                }
-                Some(Response::Clicked(id)) if self.panel.tasks.clicked(self.connection, id) => {
-                    self.set_menu(false)?;
-                }
-                Some(Response::Clicked(id)) if self.panel.desktops.clicked(self.connection, id) => {
-                    self.set_menu(false)?;
-                }
-                Some(Response::Clicked(id)) if id == self.panel.layouts.node => self.open_layouts()?,
-                Some(Response::Clicked(id)) if self.panel.tray.indicator(id).is_some() => {
-                    self.toggle_popover(id)?;
-                }
+                Some(Response::Clicked(id)) => self.on_panel_click(id)?,
+                Some(Response::Secondary(_, x, y)) => self.open_panel_menu(x, y)?,
+                Some(Response::Dropped(source, target)) if self.panel.carry(source, target) => self.keep_panel()?,
                 _ => {}
             }
         } else if event.surface == self.desktop.window.window().id() {
             self.on_desktop(event)?;
         } else if self.context.owns(&event) {
-            self.on_context(event)?;
+            return self.on_context(event);
         } else if self.popover.window.owns(&event) {
             self.on_popover(event)?;
         } else if event.surface == self.menu.window.window().id() {
-            if event.kind == FOCUS_OUT {
+            if event.kind == FOCUS_OUT && !self.menu_waits {
                 self.set_menu(false)?;
             }
             if let Some(response) = self.menu.window.handle(event) {
@@ -459,34 +601,30 @@ impl Shell<'_> {
         Ok(Action::Stay)
     }
 
-    fn tick(&mut self) -> Action {
+    fn tick(&mut self) -> Result<Action, WindowError> {
         self.launcher.reap();
         self.launcher.watch_wayland();
         let now = hxrt::time::monotonic_ns();
         if self.ticked.is_some_and(|at| now.saturating_sub(at) < TICK_NS) {
-            return Action::Stay;
+            return Ok(Action::Stay);
         }
         self.ticked = Some(now);
-        self.reconfigure();
+        self.reconfigure()?;
         self.desktop.refresh(false);
         if self.panel.tray.refresh(self.panel.window.ui()) {
             self.popover.sync(&self.panel.tray);
         }
-        if let Some((time, date)) = self.clock.changed() {
-            let ui = self.panel.window.ui();
-            ui.set_text(self.panel.clock, &time);
-            ui.set_tooltip(self.panel.clock, Some(&date));
-        }
-        match self.panel.tray.power_pressed() {
+        self.panel.show_time();
+        Ok(match self.panel.tray.power_pressed() {
             true => self.on_power_button(),
             false => Action::Stay,
-        }
+        })
     }
 
     fn pump(&mut self) -> Result<Action, WindowError> {
         let connection = self.connection;
         let was_open = self.menu.open;
-        let action = self.tick();
+        let action = self.tick()?;
         if action != Action::Stay {
             return Ok(action);
         }
@@ -509,9 +647,7 @@ impl Shell<'_> {
             window.redraw_if_dirty()?;
         }
         self.context.tick();
-        if self.panel.tasks.report(&self.panel.window) {
-            self.panel.desktops.report(&self.panel.window);
-        }
+        self.panel.report();
         Ok(Action::Stay)
     }
 }
@@ -553,46 +689,36 @@ fn run() -> Result<Action, WindowError> {
     let screen = connection.screen()?;
     let mut launcher = Launcher::new();
     launcher.listen_for_wayland(connection.waker_for(launch::WAYLAND_WAKER_BIT)?);
-    let desktop = Desktop::new(&connection, screen.width, screen.height, PANEL_HEIGHT, launcher.home())?;
-    let usable = Rect::new(0, 0, screen.width, screen.height - PANEL_HEIGHT);
+    let size = (screen.width, screen.height);
+    let strip = Strip::chosen(size);
+    let usable = strip.usable();
+    let desktop = Desktop::new(&connection, size, usable, launcher.home())?;
     let mut shell = Shell {
         connection: &connection,
         desktop,
         context: ContextMenu::new(&connection, usable)?,
         config: read_config(),
         ticked: None,
-        panel: panel(&connection, screen.width, screen.height)?,
-        menu: Menu::new(&connection, screen.height, PANEL_HEIGHT, MENU_GAP, SHADOW_MARGIN)?,
+        panel: Panel::new(&connection, strip)?,
+        menu: Menu::new(&connection, strip, MENU_GAP, SHADOW_MARGIN)?,
         popover: Popover::new(&connection, SHADOW_MARGIN)?,
         switcher: Switcher::new(&connection, SHADOW_MARGIN)?,
         gauge: Gauge::new(&connection, usable, SHADOW_MARGIN)?,
         launcher,
-        clock: Clock::default(),
+        resolution: None,
+        offered: None,
+        menu_waits: false,
         modifiers: Modifiers::default(),
         start_reopens: true,
     };
     shell.apply_rest();
-    let _ = shell.tick();
+    shell.apply_resolution();
+    shell.follow_screen()?;
+    let _ = shell.tick()?;
     shell.panel.window.redraw()?;
     let start_frame = shell.panel.window.ui().frame(shell.panel.start);
     let start = shell.panel.window.on_screen(start_frame);
-    let layout = shell.panel.window.frame_of(shell.panel.layouts.node);
-    let layout = shell.panel.window.on_screen(layout);
-    println!(
-        "nook: tray Layout at {},{}",
-        layout.x + layout.width as i32 / 2,
-        layout.y + layout.height as i32 / 2
-    );
-    for indicator in [Indicator::Sound, Indicator::Network, Indicator::Battery] {
-        let button = shell.panel.tray.button(indicator);
-        let frame = shell.panel.window.frame_of(button);
-        let at = shell.panel.window.on_screen(frame);
-        println!(
-            "nook: tray {indicator:?} at {},{}",
-            at.x + at.width as i32 / 2,
-            at.y + at.height as i32 / 2
-        );
-    }
+    shell.panel.report();
     if let Some((x, y)) = shell.desktop.tile_centre("Terminal.desktop") {
         println!("nook: terminal icon at {x},{y}");
     }

@@ -20,6 +20,9 @@ mod list;
 mod motion;
 mod nodes;
 mod paint;
+pub mod panel;
+pub mod places;
+pub mod resolution;
 mod roller;
 #[cfg(target_os = "hamixos")]
 pub mod session;

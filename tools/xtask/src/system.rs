@@ -601,6 +601,7 @@ fn reported(machine: &Machine, prefix: &str) -> Result<(usize, usize), String> {
 pub enum Part {
     Settings,
     Desktops,
+    Taskbar,
     Tray,
     Notepad,
     Files,
@@ -616,6 +617,7 @@ impl Part {
         Some(match name {
             "settings" => Self::Settings,
             "desktops" => Self::Desktops,
+            "taskbar" => Self::Taskbar,
             "tray" => Self::Tray,
             "notepad" => Self::Notepad,
             "files" => Self::Files,
@@ -663,6 +665,9 @@ fn nook(machine: &mut Machine, opts: &Options, dump: &Path, ports: Ports, record
     }
     if has(Part::Desktops) {
         desktops(machine, width, height)?;
+    }
+    if has(Part::Taskbar) {
+        taskbar(machine, (width, height))?;
     }
     if has(Part::Tray) {
         tray(machine, width, height)?;
@@ -798,6 +803,7 @@ fn desktop_menu(machine: &mut Machine, width: usize, height: usize, dump: &Path)
 
 const SETTINGS_FRAME: (usize, usize) = (780, 590);
 const TITLE_BAR_MIDDLE: usize = 14;
+const LARGE_TASKBAR: usize = 48;
 const DRAG_STEPS: usize = 40;
 const DRAG_BY: (usize, usize) = (60, 40);
 const DRAG_PATCH: (usize, usize) = (90, 30);
@@ -996,6 +1002,175 @@ fn desktops(machine: &mut Machine, width: usize, height: usize) -> Result<(), St
     close_unsaved(machine, (width, height))
 }
 
+fn press_keys(machine: &mut Machine, keys: &[&str]) -> Result<(), String> {
+    for key in keys {
+        machine.press(key)?;
+        std::thread::sleep(MOVE_SETTLE);
+    }
+    Ok(())
+}
+
+fn carry_icon(
+    machine: &mut Machine,
+    from: (usize, usize),
+    to: (usize, usize),
+    screen: (usize, usize),
+    picture: &str,
+) -> Result<(), String> {
+    move_pointer(machine, from, screen)?;
+    send_input(machine, &[button("left", true)])?;
+    move_pointer(machine, (from.0 + 20, from.1 + 10), screen)?;
+    move_pointer(machine, to, screen)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot(picture)?;
+    send_input(machine, &[button("left", false)])
+}
+
+fn desktop_icons(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let icon = reported(machine, "nook: terminal icon at ")?;
+    let aside = (icon.0 + 4 * ICON_PITCH.0, icon.1 + ICON_PITCH.1);
+    carry_icon(machine, icon, aside, screen, "icon-carried")?;
+    machine.expect("nook: Terminal.desktop moved to column 4, row 3", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("icon-moved")?;
+    let empty = (icon.0 + 2 * ICON_PITCH.0, icon.1);
+    let above = (icon.0 - 20, icon.1 - 2 * ICON_PITCH.1);
+    carry_icon(machine, empty, above, screen, "icons-banded")?;
+    machine.expect("nook: 2 icons chosen", STEP_BUDGET)?;
+    carry_icon(
+        machine,
+        aside,
+        (screen.0 / 2, screen.1 - 10),
+        screen,
+        "icon-over-taskbar",
+    )?;
+    machine.expect("nook: pinned nook-terminal.desktop at ", STEP_BUDGET)?;
+    machine.expect("nook: taskbar has 10 items", STEP_BUDGET)?;
+    carry_icon(machine, aside, icon, screen, "icon-carried-back")?;
+    machine.expect("nook: Terminal.desktop moved to column 0, row 2", STEP_BUDGET)
+}
+
+fn pin_from_menu(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let start = reported(machine, NOOK_START)?;
+    click(machine, start, screen.0, screen.1)?;
+    machine.expect(NOOK_MENU, STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    type_text(machine, "notepad")?;
+    std::thread::sleep(HOVER_SETTLE);
+    let menu = machine.log.rfind(NOOK_MENU).ok_or("the menu did not open")?;
+    let line = machine.log[menu..].lines().next().unwrap_or_default();
+    let prefix = line.rfind(" at ").map(|at| &line[..at + 4]).unwrap_or(NOOK_MENU);
+    let first = reported(machine, &String::from(prefix))?;
+    click_with(machine, first, screen, "right")?;
+    machine.expect("nook: program menu of Notepad at ", STEP_BUDGET)?;
+    press_keys(machine, &["down", "down", "right"])?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("pin-menu")?;
+    press_keys(machine, &["down", "ret"])?;
+    machine.expect("nook: pinned nook-notepad.desktop at 1", STEP_BUDGET)?;
+    machine.expect("nook: taskbar item Notepad at ", STEP_BUDGET)?;
+    machine.expect("nook: taskbar item Clock at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let pinned = reported(machine, "nook: taskbar item Notepad at ")?;
+    click(machine, pinned, screen.0, screen.1)?;
+    machine.expect("nook: started /bin/nook-notepad", STEP_BUDGET)?;
+    machine.expect("nook: 1 windows on the taskbar", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("pinned")?;
+    machine.press("ctrl-q")?;
+    machine.expect("nook: 0 windows on the taskbar", STEP_BUDGET)
+}
+
+fn edit_taskbar(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    let clock = reported(machine, "nook: taskbar item Clock at ")?;
+    click_with(machine, clock, screen, "right")?;
+    machine.expect("nook: taskbar menu open", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("taskbar-menu")?;
+    press_keys(machine, &["up", "ret"])?;
+    machine.expect("nook-settings: page panel", STEP_BUDGET)?;
+    machine.expect("nook-settings: item Clock at ", STEP_BUDGET)?;
+    machine.expect("nook-settings: ready", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("settings-taskbar")?;
+    for offer in ["Separator", "Desktop Numbers", "Show Desktop", "Session"] {
+        let add = reported(machine, "nook-settings: taskbar add at ")?;
+        click(machine, add, screen.0, screen.1)?;
+        machine.expect("nook-settings: page panel-items", STEP_BUDGET)?;
+        machine.expect(&format!("nook-settings: offer {offer} at "), STEP_BUDGET)?;
+        machine.expect("\n", STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+        if offer == "Separator" {
+            machine.snapshot("settings-taskbar-items")?;
+        }
+        let row = reported(machine, &format!("nook-settings: offer {offer} at "))?;
+        click(machine, row, screen.0, screen.1)?;
+        machine.expect("nook-settings: page panel\r", STEP_BUDGET)?;
+        machine.expect(&format!("nook: taskbar item {offer} at "), STEP_BUDGET)?;
+        machine.expect("\n", STEP_BUDGET)?;
+    }
+    for choice in ["large", "top"] {
+        let spot = reported(machine, &format!("nook-settings: taskbar {choice} at "))?;
+        click(machine, spot, screen.0, screen.1)?;
+        machine.expect("nook: taskbar moved", STEP_BUDGET)?;
+        machine.expect("nook: taskbar item Session at ", STEP_BUDGET)?;
+        machine.expect("\n", STEP_BUDGET)?;
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot(&format!("taskbar-{choice}"))?;
+    }
+    let title = (
+        screen.0 / 2,
+        (screen.1 - TASKBAR_HEIGHT - SETTINGS_FRAME.1) / 2 + TITLE_BAR_MIDDLE,
+    );
+    move_pointer(machine, title, screen)?;
+    send_input(machine, &[button("left", true)])?;
+    move_pointer(machine, (title.0, title.1 - 20), screen)?;
+    move_pointer(machine, (title.0, LARGE_TASKBAR + 1), screen)?;
+    machine.snapshot("maximize-under-taskbar")?;
+    send_input(machine, &[button("left", false)])?;
+    machine.expect(
+        &format!("nook-ui: window is {}x{}", screen.0, screen.1 - LARGE_TASKBAR),
+        STEP_BUDGET,
+    )?;
+    machine.press("meta_l-down")?;
+    machine.expect("nook-ui: window is ", STEP_BUDGET)?;
+    machine.press("meta_l-left")?;
+    machine.expect("nook-ui: window sits Left", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("settings-taskbar-half")?;
+    machine.press("meta_l-down")?;
+    machine.expect("nook-ui: window is ", STEP_BUDGET)?;
+    machine.expect("nook-settings: taskbar reset at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let show = reported(machine, "nook: taskbar item Show Desktop at ")?;
+    click(machine, show, screen.0, screen.1)?;
+    machine.expect("nook: the desktop is shown", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    machine.snapshot("desktop-shown")?;
+    click(machine, show, screen.0, screen.1)?;
+    machine.expect("nook: windows are back", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    for choice in ["bottom", "normal", "reset"] {
+        let spot = reported(machine, &format!("nook-settings: taskbar {choice} at "))?;
+        click(machine, spot, screen.0, screen.1)?;
+        let answer = if choice == "reset" {
+            "nook: taskbar has 9 items"
+        } else {
+            "nook: taskbar moved"
+        };
+        machine.expect(answer, STEP_BUDGET)?;
+        machine.expect("nook: taskbar item Clock at ", STEP_BUDGET)?;
+    }
+    machine.press("ctrl-q")?;
+    machine.expect("nook: 0 windows on the taskbar", STEP_BUDGET)
+}
+
+fn taskbar(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    desktop_icons(machine, screen)?;
+    pin_from_menu(machine, screen)?;
+    edit_taskbar(machine, screen)
+}
+
 fn swipe_the_overview(machine: &mut Machine) -> Result<(), String> {
     machine.press("meta_l-4")?;
     machine.expect("hxinput-probe: swiping up", STEP_BUDGET)?;
@@ -1069,7 +1244,27 @@ fn carry_in_overview(machine: &mut Machine, screen: (usize, usize)) -> Result<()
         machine.expect(&format!("hxdisplay: window goes to desktop {desktop}"), STEP_BUDGET)?;
         std::thread::sleep(HOVER_SETTLE);
     }
-    machine.snapshot("overview-dropped")
+    machine.snapshot("overview-dropped")?;
+    move_to(machine, middle)?;
+    send_input(machine, &[button("left", true)])?;
+    move_to(machine, (screen.0 / 2 + 40, middle.1))?;
+    move_to(machine, (screen.0 - 2, 2))?;
+    std::thread::sleep(CORNER_WAIT);
+    machine.snapshot("overview-corner")?;
+    send_input(machine, &[button("left", false)])?;
+    machine.expect("hxdisplay: window goes to desktop 3", STEP_BUDGET)?;
+    machine.press("right")?;
+    machine.expect("nook: overview marks desktop 3", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    move_to(machine, middle)?;
+    send_input(machine, &[button("left", true)])?;
+    move_to(machine, (screen.0 / 2 - 40, middle.1))?;
+    move_to(machine, (2, screen.1 - 2))?;
+    std::thread::sleep(CORNER_WAIT);
+    send_input(machine, &[button("left", false)])?;
+    machine.expect("hxdisplay: window goes to desktop 2", STEP_BUDGET)?;
+    machine.press("left")?;
+    machine.expect("nook: overview marks desktop 2", STEP_BUDGET)
 }
 
 fn login_mode_dialog(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
@@ -1087,6 +1282,18 @@ fn login_mode_dialog(machine: &mut Machine, screen: (usize, usize)) -> Result<()
 }
 
 fn layouts(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    settings_page(machine, "keyboard", screen)?;
+    machine.expect("nook-settings: switch none at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let list = reported(machine, "nook-settings: layout list at ")?;
+    click(machine, list, screen.0, screen.1)?;
+    machine.expect("nook-settings: page layouts", STEP_BUDGET)?;
+    machine.expect("nook-settings: layout fr at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let ukrainian = reported(machine, "nook-settings: layout ua at ")?;
+    click(machine, ukrainian, screen.0, screen.1)?;
+    machine.expect("nook-settings: layouts us ua", STEP_BUDGET)?;
+    machine.expect("nook: 2 layouts to switch between", STEP_BUDGET)?;
     settings_page(machine, "keyboard", screen)?;
     machine.expect("nook-settings: switch none at ", STEP_BUDGET)?;
     machine.expect("\n", STEP_BUDGET)?;
@@ -1130,6 +1337,7 @@ fn settings(machine: &mut Machine, width: usize, height: usize, dump: &Path) -> 
     time_zone(machine, (width, height))?;
     layouts(machine, (width, height))?;
     new_pages(machine, (width, height))?;
+    resolutions(machine, (width, height))?;
     settings_page(machine, "theme", (width, height))?;
     machine.expect("nook-settings: theme Nook-Walnut at ", STEP_BUDGET)?;
     machine.expect("\n", STEP_BUDGET)?;
@@ -1188,6 +1396,70 @@ fn power(machine: &mut Machine, width: usize, height: usize) -> Result<(), Strin
     machine.type_line("poweroff")?;
     machine.expect("hxacpi: power off requested", STEP_BUDGET)?;
     stops(machine)
+}
+
+struct ScreenTrial {
+    screen: (usize, usize),
+    shown: (usize, usize),
+    is_stretched: bool,
+}
+
+impl ScreenTrial {
+    fn choose(&mut self, machine: &mut Machine, rows_down: usize, chosen: (usize, usize)) -> Result<(), String> {
+        let (x, y) = reported(machine, "nook-settings: resolution at ")?;
+        match self.is_stretched {
+            true => {
+                let (beside, above) = (self.screen.0 - self.shown.0, self.screen.1 - self.shown.1);
+                click(machine, (x + beside / 2, y + above / 2), self.screen.0, self.screen.1)?;
+            }
+            false => click(machine, (x, y), self.shown.0, self.shown.1)?,
+        }
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot("settings-resolutions")?;
+        press_keys(machine, &vec!["down"; rows_down])?;
+        machine.press("ret")?;
+        let size = format!("{}x{}", chosen.0, chosen.1);
+        machine.expect(&format!("hxdisplay: the screen is {size}"), STEP_BUDGET)?;
+        machine.expect(&format!("nook-settings: trying {size}"), STEP_BUDGET)?;
+        machine.expect(&format!("nook: desktop is {size}"), STEP_BUDGET)?;
+        self.shown = chosen;
+        std::thread::sleep(HOVER_SETTLE);
+        machine.snapshot(&format!("resolution-{size}"))
+    }
+}
+
+fn resolutions(machine: &mut Machine, screen: (usize, usize)) -> Result<(), String> {
+    if screen != (1280, 800) {
+        return Err(format!("expected a 1280x800 screen, not {}x{}", screen.0, screen.1));
+    }
+    settings_page(machine, "display", screen)?;
+    machine.expect("nook-settings: resolution at ", STEP_BUDGET)?;
+    machine.expect("\n", STEP_BUDGET)?;
+    let is_stretched = machine.log.contains("hxgpu: output 0: framebuffer");
+    let (row, other) = match is_stretched {
+        true => (2, (1280, 720)),
+        false => (5, (1920, 1080)),
+    };
+    let mut trial = ScreenTrial {
+        screen,
+        shown: screen,
+        is_stretched,
+    };
+    trial.choose(machine, row, other)?;
+    machine.expect("nook-settings: back to 1280x800", STEP_BUDGET)?;
+    machine.expect("nook: desktop is 1280x800", STEP_BUDGET)?;
+    trial.shown = screen;
+    std::thread::sleep(HOVER_SETTLE);
+    trial.choose(machine, row, other)?;
+    machine.press("ret")?;
+    let kept = format!("nook-settings: resolution {}x{}", other.0, other.1);
+    machine.expect(&kept, STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    trial.choose(machine, 1, screen)?;
+    machine.press("ret")?;
+    machine.expect("nook-settings: resolution 1280x800", STEP_BUDGET)?;
+    std::thread::sleep(HOVER_SETTLE);
+    Ok(())
 }
 
 fn stops(machine: &mut Machine) -> Result<(), String> {
@@ -2831,6 +3103,8 @@ const WAV_HEADER: usize = 44;
 
 const MENU_POINTER: (usize, usize) = (60, 22);
 const MENU_PROBE: (usize, usize) = (165, 22);
+const ICON_PITCH: (usize, usize) = (110, 96);
+const CORNER_WAIT: Duration = Duration::from_millis(1_500);
 const HOVER_SETTLE: Duration = Duration::from_millis(800);
 const MOVE_SETTLE: Duration = Duration::from_millis(300);
 const HOVER_BRIGHTNESS: u8 = 0x58;

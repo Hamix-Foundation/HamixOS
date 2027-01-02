@@ -8,7 +8,7 @@ use hxdraw::{Color, Damage, ImageMut, Rect};
 use hxkeymap::{Key, Keymap, LayoutNumber};
 use hxproto::window::{
     BUTTONS, CLOSE_ASKED, CURSOR_DEFAULT, CURSOR_HIDDEN, CURSOR_MOVE, CURSOR_RESIZE_NESW, CURSOR_TEXT, ENTER, Event,
-    FOCUS_IN, FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, SCROLL, WHEEL,
+    FOCUS_IN, FOCUS_OUT, KEY, LAYER_NORMAL, LAYER_OVERLAY, LEAVE, MOTION, SCREEN, SCROLL, WHEEL,
 };
 
 use super::effects::{is_lively, snaps_windows};
@@ -20,7 +20,7 @@ use super::timer::Timer;
 use crate::cursor::Cursor;
 use crate::edit::Modifiers;
 use crate::icons::{self, Icon};
-use crate::snap::{Zone, attracted};
+use crate::snap::{Zone, attracted, brought_inside};
 use crate::ui::{NodeId, ROOT, Response, ScrollStep, Spec, Ui, Wheel};
 
 const CHOICE_COMMANDS: u32 = 0xffff_0000;
@@ -725,6 +725,10 @@ impl<'c> AppWindow<'c> {
             .collect()
     }
 
+    pub fn dismiss_dialog(&mut self) {
+        self.dialog = None;
+    }
+
     pub fn take_typed(&mut self) -> Option<String> {
         self.typed.take()
     }
@@ -1337,7 +1341,7 @@ impl<'c> AppWindow<'c> {
 
     fn mark_zone(&mut self, pointer: (i32, i32), work: Rect) {
         let screen = self.connection.screen().unwrap_or_default();
-        let zone = Zone::under(pointer, (screen.width, screen.height)).filter(|_| self.resizable);
+        let zone = Zone::under(pointer, (screen.width, screen.height), work).filter(|_| self.resizable);
         if zone != self.zone {
             self.zone = zone;
             let _ = self
@@ -1520,6 +1524,33 @@ impl<'c> AppWindow<'c> {
         self.reshape(target)?;
         hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
         Ok(())
+    }
+
+    pub fn follow_screen(&mut self) -> Option<Response> {
+        self.titlebar.as_ref()?;
+        self.close_popup();
+        let target = if self.is_fullscreen() {
+            let screen = self.connection.screen().ok()?;
+            self.around(Rect::sized(screen.width, screen.height))
+        } else {
+            let work = self.work_area()?;
+            match self.restore {
+                Some(_) => self.around(work),
+                None => {
+                    self.loose = None;
+                    self.around(brought_inside(self.frame_at(self.at), work, self.resizable))
+                }
+            }
+        };
+        if target == self.outer() {
+            return None;
+        }
+        let old = self.window.size();
+        self.reshape(target).ok()?;
+        (self.window.size() != old).then(|| {
+            hxrt::println!("nook-ui: window is {}x{}", self.area.width, self.area.height);
+            Response::Resized(self.area.width, self.area.height)
+        })
     }
 
     fn toggle_fullscreen(&mut self) -> Option<Response> {
@@ -1889,6 +1920,7 @@ impl<'c> AppWindow<'c> {
             }
             KEY => self.key(&event),
             CLOSE_ASKED => Some(Response::Close),
+            SCREEN => self.follow_screen(),
             _ => None,
         }
     }

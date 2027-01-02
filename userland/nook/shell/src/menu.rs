@@ -13,6 +13,8 @@ use nook_ui::desktop::Entry;
 use nook_ui::icons::Icon;
 use nook_ui::{Key, NodeId, ROOT, Response, Spec, Ui, icons};
 
+use crate::strip::Strip;
+
 const TILE_WIDTH: u32 = 100;
 const PROMPT: &str = "Type to search";
 const NOTHING: &str = "No applications found";
@@ -43,6 +45,7 @@ pub enum Choice {
     Restart,
     PowerOff,
     Dismiss,
+    Offer(Entry, i32, i32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,17 +97,16 @@ struct Parts {
 
 #[derive(Clone, Copy)]
 struct Place {
-    screen: u32,
-    panel: u32,
+    strip: Strip,
     gap: i32,
     margin: u32,
 }
 
 impl Place {
     fn area(self, size: (u32, u32)) -> Rect {
-        let room = self.screen.saturating_sub(self.panel + 2 * self.gap as u32);
+        let room = self.strip.usable().height.saturating_sub(2 * self.gap as u32);
         let outer = (size.0 + 2 * self.margin, size.1.min(room) + 2 * self.margin);
-        let y = self.screen as i32 - self.panel as i32 - self.gap - outer.1 as i32 + self.margin as i32;
+        let y = self.strip.beside(outer.1, self.margin, self.gap);
         Rect::new(self.gap - self.margin as i32, y, outer.0, outer.1)
     }
 }
@@ -225,19 +227,8 @@ fn add_launcher(ui: &mut Ui, style: LauncherStyle, list: NodeId, entry: &Entry) 
 }
 
 impl<'c> Menu<'c> {
-    pub fn new(
-        connection: &'c Connection,
-        height: u32,
-        panel: u32,
-        gap: i32,
-        margin: u32,
-    ) -> Result<Self, WindowError> {
-        let place = Place {
-            screen: height,
-            panel,
-            gap,
-            margin,
-        };
+    pub fn new(connection: &'c Connection, strip: Strip, gap: i32, margin: u32) -> Result<Self, WindowError> {
+        let place = Place { strip, gap, margin };
         let style = chosen_launcher();
         let size = chosen_launcher_size(style);
         let mut window = AppWindow::fixed(connection, Spec::new("menu"), place.area(size), margin)?;
@@ -259,6 +250,11 @@ impl<'c> Menu<'c> {
             catalog: Vec::new(),
             open: false,
         })
+    }
+
+    pub fn settle(&mut self, strip: Strip) -> Result<(), WindowError> {
+        self.place.strip = strip;
+        self.window.reshape(self.place.area(self.size))
     }
 
     fn rebuild(&mut self) -> Result<(), WindowError> {
@@ -464,6 +460,11 @@ impl<'c> Menu<'c> {
     pub fn respond(&mut self, response: Response) -> Option<Choice> {
         match response {
             Response::Clicked(id) => self.clicked(id),
+            Response::Secondary(node, x, y) => {
+                let entry = self.entry_of(node?)?;
+                let at = self.window.on_screen(Rect::new(x, y, 0, 0));
+                Some(Choice::Offer(entry, at.x, at.y))
+            }
             Response::Resized(width, height) => {
                 self.resize(width, height);
                 None

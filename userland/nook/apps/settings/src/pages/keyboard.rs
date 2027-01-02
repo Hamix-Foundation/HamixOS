@@ -68,8 +68,16 @@ impl KeyboardPage {
     pub fn spots(&self) -> Vec<(String, NodeId)> {
         let shortcuts = Shortcut::ALL.iter().zip(&self.shortcuts);
         let shortcuts = shortcuts.map(|(s, &node)| (format!("switch {}", s.id()), node));
-        let trial = [(String::from("keyboard trial"), self.trial)];
-        trial.into_iter().chain(shortcuts).collect()
+        let own = [
+            (String::from("keyboard trial"), self.trial),
+            (String::from("layout list"), self.link.row),
+        ];
+        own.into_iter().chain(shortcuts).collect()
+    }
+
+    pub fn layout_spots(&self) -> Vec<(String, NodeId)> {
+        let named = |&(node, number): &(NodeId, LayoutNumber)| (format!("layout {}", number.layout().id), node);
+        self.switches.iter().map(named).collect()
     }
 
     fn turn(&mut self, ui: &mut Ui, switch: NodeId, layout: LayoutNumber, on: bool) {
@@ -86,6 +94,8 @@ impl KeyboardPage {
             Ok(()) => {
                 self.chosen = wanted;
                 self.show_chosen(ui);
+                let ids: Vec<&str> = self.chosen.iter().map(|l| l.layout().id).collect();
+                println!("nook-settings: layouts {}", ids.join(" "));
             }
             Err(e) => {
                 println!("nook-settings: cannot save the layouts: {e:?}");

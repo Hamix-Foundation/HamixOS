@@ -105,7 +105,7 @@ ROADMAP у тій самій роботі й поясни відхилення �
 |---|---|
 | будь-що | `cargo xtask check --changed` |
 | один крейт | `cargo test -p <крейт>` |
-| частина столу | `cargo xtask system --kvm --part desktops` (також `settings`, `tray`, `notepad`, `files`, `pictures`, `browser`, `terminal`) |
+| частина столу | `cargo xtask system --kvm --part desktops` (також `settings`, `taskbar`, `tray`, `notepad`, `files`, `pictures`, `browser`, `terminal`) |
 | увесь стіл | `cargo xtask system --kvm --desktop` |
 | окрема команда чи сторінка | `cargo xtask system --kvm --run "…"`, `--browse <адреса>` |
 | ядро | `cargo xtask test --arch x86_64`, потім `--arch aarch64` |

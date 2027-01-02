@@ -7,6 +7,7 @@ pub mod login;
 pub mod motion;
 pub mod mouse;
 pub mod network;
+pub mod panel;
 pub mod power;
 mod rows;
 pub mod sound;
@@ -21,6 +22,7 @@ pub enum Page {
     Wallpaper,
     Motion,
     Desktop,
+    Panel,
     Display,
     Mouse,
     Keyboard,
@@ -32,6 +34,7 @@ pub enum Page {
     About,
     Layouts,
     Zones,
+    PanelItems,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +57,7 @@ const PERSONAL: Place = Place::Group("Personal");
 const DEVICES: Place = Place::Group("Devices");
 const SYSTEM: Place = Place::Group("System");
 
-pub const PAGES: [PageInfo; 15] = [
+pub const PAGES: [PageInfo; 17] = [
     PageInfo {
         page: Page::Theme,
         place: PERSONAL,
@@ -90,6 +93,15 @@ pub const PAGES: [PageInfo; 15] = [
         hint: "Icons, snapping, Alt + Tab and virtual desktops",
         icon: &icons::DESKTOP,
         words: "virtual workspaces icons panel overview snap edges alt tab switch windows",
+    },
+    PageInfo {
+        page: Page::Panel,
+        place: PERSONAL,
+        id: "panel",
+        title: "Taskbar",
+        hint: "What stands on the taskbar and in which order",
+        icon: &icons::WINDOWS,
+        words: "taskbar panel items launcher pin separator clock pager position height",
     },
     PageInfo {
         page: Page::Display,
@@ -188,6 +200,15 @@ pub const PAGES: [PageInfo; 15] = [
         title: "Time zone",
         hint: "Programs that are already open keep the old one",
         icon: &icons::CLOCK,
+        words: "",
+    },
+    PageInfo {
+        page: Page::PanelItems,
+        place: Place::Under(Page::Panel),
+        id: "panel-items",
+        title: "Add to the taskbar",
+        hint: "Click what you want to add, then move it where you like",
+        icon: &icons::NEW,
         words: "",
     },
 ];

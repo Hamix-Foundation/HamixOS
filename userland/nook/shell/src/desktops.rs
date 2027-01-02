@@ -1,8 +1,9 @@
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError, card_area, close_area};
 use hxdraw::Rect;
-use hxproto::window::{Desktops, Effects, LAYER_OVERLAY, Pointing, Toplevel};
+use hxproto::window::{Desktops, Effects, LAYER_OVERLAY, Pointing, Size, Toplevel};
 use hxrt::println;
 use nook_ui::app::{AppWindow, chosen_effects, chosen_pointing};
 use nook_ui::{NodeId, ROOT, Spec, Ui, icons};
@@ -18,23 +19,32 @@ pub struct DesktopSwitch<'c> {
     pub tag: AppWindow<'c>,
     pub cross: AppWindow<'c>,
     button: NodeId,
+    pager: NodeId,
+    numbers: Vec<NodeId>,
     name: NodeId,
     effects: Option<Effects>,
     pointing: Option<Pointing>,
     desktops: Desktops,
 }
 
+fn caption_area(screen: Size) -> Rect {
+    let card = card_area(screen);
+    let width = CAPTION_WIDTH.min(screen.width);
+    Rect::new(
+        (screen.width - width) as i32 / 2,
+        card.y + card.height as i32 + CAPTION_GAP,
+        width,
+        CAPTION_HEIGHT,
+    )
+}
+
 impl<'c> DesktopSwitch<'c> {
-    pub fn new(connection: &'c Connection, ui: &mut Ui, parent: NodeId) -> Result<Self, WindowError> {
-        let screen = connection.screen()?;
-        let card = card_area(screen);
-        let width = CAPTION_WIDTH.min(screen.width);
-        let area = Rect::new(
-            (screen.width - width) as i32 / 2,
-            card.y + card.height as i32 + CAPTION_GAP,
-            width,
-            CAPTION_HEIGHT,
-        );
+    pub fn settle(&mut self, screen: Size) -> Result<(), WindowError> {
+        self.caption.reshape(caption_area(screen))
+    }
+
+    pub fn new(connection: &'c Connection) -> Result<Self, WindowError> {
+        let area = caption_area(connection.screen()?);
         let mut caption = AppWindow::fixed(connection, Spec::new("overview"), area, 0)?;
         caption.set_layer(LAYER_OVERLAY)?;
         let name = caption.ui().add(ROOT, Spec::label("").class("overview-name"));
@@ -43,17 +53,50 @@ impl<'c> DesktopSwitch<'c> {
         let mut cross = AppWindow::fixed(connection, Spec::new("window-cross"), close_area(0, 0), 0)?;
         cross.set_layer(LAYER_OVERLAY)?;
         cross.ui().add(ROOT, Spec::label("").icon(&icons::CLOSE));
-        let spec = Spec::button("").class("desks").icon(&icons::DESKTOPS).tooltip(HINT);
         Ok(Self {
             caption,
             tag,
             cross,
-            button: ui.add(parent, spec),
+            button: NodeId::NONE,
+            pager: NodeId::NONE,
+            numbers: Vec::new(),
             name,
             effects: None,
             pointing: None,
             desktops: Desktops::default(),
         })
+    }
+
+    pub fn forget(&mut self) {
+        (self.button, self.pager) = (NodeId::NONE, NodeId::NONE);
+        self.numbers.clear();
+    }
+
+    pub fn place_overview(&mut self, ui: &mut Ui, parent: NodeId) -> NodeId {
+        let spec = Spec::button("").class("desks").icon(&icons::DESKTOPS).tooltip(HINT);
+        self.button = ui.add(parent, spec);
+        self.button
+    }
+
+    pub fn place_pager(&mut self, ui: &mut Ui, parent: NodeId) -> NodeId {
+        self.pager = ui.add(parent, Spec::new("box").row().class("pager"));
+        self.pager
+    }
+
+    fn show_pager(&mut self, ui: &mut Ui, desktops: &Desktops) {
+        if !ui.exists(self.pager) {
+            return;
+        }
+        let count = usize::from(desktops.count);
+        ui.set_hidden(self.pager, count < 2);
+        if self.numbers.len() != count {
+            ui.remove_children(self.pager);
+            let number = |n: usize| Spec::button(&alloc::format!("{n}")).class("desk-number");
+            self.numbers = (1..=count).map(|n| ui.add(self.pager, number(n))).collect();
+        }
+        for (index, &number) in self.numbers.iter().enumerate() {
+            ui.set_checked(number, index == usize::from(desktops.current));
+        }
     }
 
     pub fn configure(&mut self, connection: &Connection) {
@@ -77,6 +120,7 @@ impl<'c> DesktopSwitch<'c> {
         let windows = connection.toplevels()?;
         ui.set_hidden(self.button, desktops.count < 2);
         ui.set_checked(self.button, desktops.is_overview);
+        self.show_pager(ui, &desktops);
         if desktops.current != self.desktops.current {
             println!("nook: desktop {}", desktops.current + 1);
         }
@@ -137,6 +181,9 @@ impl<'c> DesktopSwitch<'c> {
     }
 
     pub fn report(&self, window: &AppWindow) {
+        if window.frame_of(self.button).is_empty() {
+            return;
+        }
         let at = window.on_screen(window.frame_of(self.button));
         println!(
             "nook: desktops button at {},{}",
@@ -146,6 +193,12 @@ impl<'c> DesktopSwitch<'c> {
     }
 
     pub fn clicked(&self, connection: &Connection, id: NodeId) -> bool {
+        if let Some(index) = self.numbers.iter().position(|&number| number == id) {
+            if let Err(e) = connection.choose_desktop(index as u8) {
+                println!("nook: cannot open desktop {}: {e:?}", index + 1);
+            }
+            return true;
+        }
         if id != self.button {
             return false;
         }

@@ -12,12 +12,15 @@ use nook_ui::app::{AppWindow, config_value};
 use nook_ui::system::{self, BATTERY_KEY, BatteryStyle, Charge, Mode, Network, Power, Sound};
 use nook_ui::{NodeId, ROOT, Response, Spec, Ui, icons};
 
+use crate::strip::Strip;
+
 const WIDTH: u32 = 300;
 const HEIGHT: u32 = 196;
 const SETTINGS: &str = "/bin/nook-settings";
 const VOLUME_STEP: u16 = 5;
 const LEAST_BRIGHTNESS: u32 = 5;
 const PERCENT: u32 = 100;
+const GAP: i32 = 4;
 const REOPEN_GUARD_NS: u64 = 300_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +36,14 @@ impl Indicator {
             Self::Sound => "Sound",
             Self::Network => "Network",
             Self::Battery => "Battery",
+        }
+    }
+
+    const fn class(self) -> &'static str {
+        match self {
+            Self::Sound => "sound",
+            Self::Network => "network",
+            Self::Battery => "battery",
         }
     }
 
@@ -63,7 +74,7 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(ui: &mut Ui, parent: NodeId) -> Self {
+    pub fn new() -> Self {
         let sound = Sound::connect();
         let network = Network::connect();
         let power = Power::connect();
@@ -74,14 +85,10 @@ impl Tray {
             .map_or(0, |supply| supply.power_presses);
         let output = sound.as_ref().and_then(Sound::output);
         let link = network.as_ref().and_then(Network::link);
-        let icon = |indicator| Spec::button("").class("tray").class(indicator);
-        let network_button = ui.add(parent, icon("network").icon(system::network_icon(link.as_ref())));
-        let sound_button = ui.add(parent, icon("sound").icon(system::volume_icon(output.as_ref())));
-        let battery_button = ui.add(parent, icon("battery").icon(&icons::BATTERY_FULL));
-        let mut tray = Self {
-            sound_button,
-            network_button,
-            battery_button,
+        Self {
+            sound_button: NodeId::NONE,
+            network_button: NodeId::NONE,
+            battery_button: NodeId::NONE,
             sound,
             network,
             power,
@@ -93,12 +100,21 @@ impl Tray {
             announced: None,
             announced_battery: None,
             resume: Mode::Wired,
-        };
-        tray.show_state(ui);
-        tray
+        }
     }
 
-    fn show_state(&mut self, ui: &mut Ui) {
+    pub fn place(&mut self, ui: &mut Ui, parent: NodeId, indicator: Indicator) -> NodeId {
+        let button = Spec::button("").class("tray").class(indicator.class());
+        let (slot, icon) = match indicator {
+            Indicator::Sound => (&mut self.sound_button, system::volume_icon(self.output.as_ref())),
+            Indicator::Network => (&mut self.network_button, system::network_icon(self.link.as_ref())),
+            Indicator::Battery => (&mut self.battery_button, &icons::BATTERY_FULL),
+        };
+        *slot = ui.add(parent, button.icon(icon));
+        *slot
+    }
+
+    pub fn show_state(&mut self, ui: &mut Ui) {
         let sound = system::describe_sound(self.output.as_ref());
         let network = system::describe_link(self.link.as_ref());
         ui.set_icon(self.sound_button, system::volume_icon(self.output.as_ref()));
@@ -305,13 +321,13 @@ impl<'c> Popover<'c> {
         }
     }
 
-    pub fn show(&mut self, indicator: Indicator, anchor: Rect, tray: &Tray, panel_top: i32) -> Result<(), WindowError> {
+    pub fn show(&mut self, indicator: Indicator, anchor: Rect, tray: &Tray, strip: Strip) -> Result<(), WindowError> {
         self.open = Some(indicator);
         self.sync(tray);
         let outer = (WIDTH + 2 * self.margin, HEIGHT + 2 * self.margin);
         let right = anchor.x + anchor.width as i32 + self.margin as i32;
         let x = (right - outer.0 as i32).max(0);
-        let y = panel_top - outer.1 as i32 + self.margin as i32;
+        let y = strip.beside(outer.1, self.margin, GAP);
         self.window.reshape(Rect::new(x, y, outer.0, outer.1))?;
         self.window.show()?;
         let slider = self.window.on_screen(self.window.frame_of(self.volume));

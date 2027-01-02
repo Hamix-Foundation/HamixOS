@@ -20,6 +20,12 @@ impl Ui {
         });
     }
 
+    pub fn accept_drops(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.spec.accepts_drops = true;
+        }
+    }
+
     pub fn is_carrying(&self) -> bool {
         self.held.is_some_and(|held| held.is_dragged)
     }

@@ -327,6 +327,21 @@ panel button.task {
 panel button.task:checked { background: var(--task-glow); border-bottom: 2px solid var(--accent); }
 panel button.task.minimized { color: var(--disabled-text); }
 label.clock { padding: 0 8px 0 10px; }
+panel button.task.untitled { width: 40px; padding: 2px 11px 0; }
+panel button.program { icon-size: 20px; padding: 0 8px; }
+panel button.desk-number { min-width: 24px; padding: 0 6px; }
+panel .drop-target, panel button.drop-target { background: var(--flat-pressed-bg); }
+panel button.dragging { background: var(--flat-hover-bg); }
+panel.large button { icon-size: 20px; padding: 0 12px; }
+panel.large button.start { icon-size: 20px; padding: 0 16px; }
+panel.large button.task { icon-size: 20px; padding: 2px 12px 0; }
+panel.large button.task.untitled { width: 46px; padding: 2px 12px 0; }
+panel.large button.program { icon-size: 30px; padding: 0 9px; }
+box.divider { width: 13px; }
+box.divider.space { width: 16px; }
+box.line { width: 1px; margin: 8px 0; background: color-mix(in srgb, var(--muted) 45%, transparent); }
+box.dots { width: 3px; gap: 3px; }
+box.dot { width: 3px; height: 3px; border-radius: 2px; background: var(--muted); }
 
 menu, popup {
   border-radius: var(--radius);
@@ -493,6 +508,10 @@ tile image {
   text-align: center;
   color: var(--desk-icon);
 }
+tile.dragging { background: var(--desk-hover); border-color: var(--desk-hover-edge); }
+tile.drop-target { background: var(--desk-selected); border-color: var(--accent); }
+icons { gap: 6px; }
+icons:root { color: var(--desk-text); }
 tile.folder image { color: var(--folder); }
 tile label { font-size: 12px; text-align: center; text-shadow: var(--desk-shadow); }
 tile textview.rename {

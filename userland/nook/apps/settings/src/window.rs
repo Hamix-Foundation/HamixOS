@@ -15,6 +15,7 @@ use crate::pages::login::LoginPage;
 use crate::pages::motion::MotionPage;
 use crate::pages::mouse::MousePage;
 use crate::pages::network::NetworkPage;
+use crate::pages::panel::PanelPage;
 use crate::pages::power::PowerPage;
 use crate::pages::sound::SoundPage;
 use crate::pages::theme::ThemePage;
@@ -47,6 +48,7 @@ pub struct Settings<'c> {
     wallpapers: Wallpapers,
     motion: MotionPage,
     desktop: DesktopPage,
+    panel: PanelPage,
     display: DisplayPage,
     power: PowerPage,
     mouse: MousePage,
@@ -88,7 +90,7 @@ impl<'c> Settings<'c> {
             let button = Spec::button(info.title).class("side-item").icon(info.icon);
             nav.push((ui.add(sidebar, button), i));
         }
-        let main = ui.add(body, Spec::new("box").class("settings-main").grow(1));
+        let main = ui.add(body, Spec::new("box").class("settings-main").grow(1).shrink());
         let head = ui.add(main, Spec::new("box").class("page-head").row());
         let back = ui.add(head, Spec::button("").class("tool").icon(&icons::BACK).tooltip("Back"));
         let words = ui.add(head, Spec::new("box").grow(1).shrink());
@@ -103,6 +105,7 @@ impl<'c> Settings<'c> {
         let wallpapers = Wallpapers::build(ui, page(Page::Wallpaper));
         let motion = MotionPage::build(ui, page(Page::Motion));
         let desktop = DesktopPage::build(ui, page(Page::Desktop));
+        let panel = PanelPage::build(ui, page(Page::Panel), page(Page::PanelItems));
         let display = DisplayPage::build(ui, page(Page::Display), connection, screen);
         let power = PowerPage::build(ui, page(Page::Power));
         let mouse = MousePage::build(ui, page(Page::Mouse));
@@ -127,6 +130,7 @@ impl<'c> Settings<'c> {
             wallpapers,
             motion,
             desktop,
+            panel,
             display,
             power,
             mouse,
@@ -188,12 +192,16 @@ impl<'c> Settings<'c> {
             Page::Theme => self.themes.spots(),
             Page::Motion => self.motion.spots(),
             Page::Desktop => self.desktop.spots(),
+            Page::Panel => self.panel.spots(),
+            Page::PanelItems => self.panel.item_spots(),
             Page::Power => self.power.spots(),
             Page::Mouse => self.mouse.spots(),
             Page::Keyboard => self.keyboard.spots(),
+            Page::Layouts => self.keyboard.layout_spots(),
             Page::Clock => self.clock.spots(),
             Page::Zones => self.clock.zone_spots(),
             Page::Login => self.login.spots(),
+            Page::Display => self.display.spots(),
             _ => Vec::new(),
         };
         self.reported = true;
@@ -220,16 +228,24 @@ impl<'c> Settings<'c> {
             self.mouse.save_when_still();
             self.window.wake_after(CHECK_NS);
         }
+        if self.display.is_waiting() {
+            self.display.end_trial_in_time(&mut self.window);
+            self.reported &= self.display.is_waiting();
+            self.window.wake_after(CHECK_NS);
+        }
         let now = hxrt::time::monotonic_ns();
-        if !matches!(page, Page::Sound | Page::Network | Page::Power | Page::Display)
-            || now.saturating_sub(self.refreshed) < REFRESH_NS / 2
-        {
+        let is_live = matches!(
+            page,
+            Page::Sound | Page::Network | Page::Power | Page::Display | Page::Panel
+        );
+        if !is_live || now.saturating_sub(self.refreshed) < REFRESH_NS / 2 {
             return;
         }
         self.refreshed = now;
         let ui = self.window.ui();
         match page {
             Page::Sound => self.sound.refresh(ui),
+            Page::Panel => self.reported &= !self.panel.refresh(ui),
             Page::Power => self.power.refresh(ui),
             Page::Display => self.display.refresh(ui, self.connection),
             _ => self.network.refresh(ui),
@@ -292,6 +308,17 @@ impl<'c> Settings<'c> {
         {
             return Next::Stay;
         }
+        if self.display.respond(&mut self.window, response) {
+            self.reported = false;
+            return Next::Stay;
+        }
+        if let Some(page) = self.panel.respond(self.window.ui(), response) {
+            match page == PAGES[self.current].page {
+                true => self.reported = false,
+                false => self.show_page(index_of(page)),
+            }
+            return Next::Stay;
+        }
         let ui = self.window.ui();
         if self.keyboard.respond(ui, response)
             || self.sound.respond(ui, response)
@@ -300,13 +327,13 @@ impl<'c> Settings<'c> {
             || self.mouse.respond(ui, response)
             || self.desktop.respond(ui, response)
             || self.power.respond(response)
-            || self.display.respond(ui, self.connection, response)
         {
             return Next::Stay;
         }
         match response {
             Response::Close | Response::Command('q') => {
                 self.mouse.save();
+                self.display.go_back(&mut self.window);
                 return Next::Quit;
             }
             Response::Command('f') => ui.focus(self.search),
@@ -321,6 +348,10 @@ impl<'c> Settings<'c> {
                 }
             }
             Response::Selected(id) => self.choose(id),
+            Response::Resized(..) => {
+                self.reported = false;
+                ui.mark_dirty();
+            }
             _ => {}
         }
         Next::Stay

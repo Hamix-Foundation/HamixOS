@@ -16,10 +16,10 @@ pub enum Zone {
 }
 
 impl Zone {
-    pub fn under((x, y): (i32, i32), screen: (u32, u32)) -> Option<Self> {
+    pub fn under((x, y): (i32, i32), screen: (u32, u32), work: Rect) -> Option<Self> {
         let (right, bottom) = (screen.0 as i32 - 1, screen.1 as i32 - 1);
         let (is_left, is_right) = (x <= EDGE, x >= right - EDGE);
-        let (is_high, is_low) = (y < CORNER, y > bottom - CORNER);
+        let (is_high, is_low) = (y < work.y + CORNER, y > bottom - CORNER);
         match (is_left, is_right) {
             (true, _) if is_high => Some(Self::TopLeft),
             (true, _) if is_low => Some(Self::BottomLeft),
@@ -27,7 +27,7 @@ impl Zone {
             (_, true) if is_high => Some(Self::TopRight),
             (_, true) if is_low => Some(Self::BottomRight),
             (_, true) => Some(Self::Right),
-            _ => (y <= EDGE).then_some(Self::Whole),
+            _ => (y <= work.y + EDGE).then_some(Self::Whole),
         }
     }
 
@@ -62,5 +62,19 @@ pub fn attracted(frame: Rect, work: Rect) -> (i32, i32) {
     (
         pull(frame.x, frame.width, work.x, work.width),
         pull(frame.y, frame.height, work.y, work.height),
+    )
+}
+
+pub fn brought_inside(window: Rect, work: Rect, shrinks: bool) -> Rect {
+    let (width, height) = match shrinks {
+        true => (window.width.min(work.width), window.height.min(work.height)),
+        false => (window.width, window.height),
+    };
+    let held = |at: i32, size: u32, start: i32, room: u32| at.min(start + room as i32 - size as i32).max(start);
+    Rect::new(
+        held(window.x, width, work.x, work.width),
+        held(window.y, height, work.y, work.height),
+        width,
+        height,
     )
 }

@@ -21,11 +21,19 @@ pub struct Gauge<'c> {
 }
 
 impl<'c> Gauge<'c> {
-    pub fn new(connection: &'c Connection, usable: Rect, margin: u32) -> Result<Self, WindowError> {
+    fn area(usable: Rect, margin: u32) -> Rect {
         let (width, height) = (WIDTH + 2 * margin, HEIGHT + 2 * margin);
         let x = usable.x + (usable.width as i32 - width as i32) / 2;
         let y = usable.y + usable.height as i32 - height as i32 - ABOVE_PANEL;
-        let area = Rect::new(x, y, width, height);
+        Rect::new(x, y, width, height)
+    }
+
+    pub fn settle(&mut self, usable: Rect, margin: u32) -> Result<(), WindowError> {
+        self.window.reshape(Self::area(usable, margin))
+    }
+
+    pub fn new(connection: &'c Connection, usable: Rect, margin: u32) -> Result<Self, WindowError> {
+        let area = Self::area(usable, margin);
         let root = Spec::new("menu").class("popover").class("gauge").row();
         let mut window = AppWindow::fixed(connection, root, area, margin)?;
         window.set_layer(LAYER_OVERLAY)?;

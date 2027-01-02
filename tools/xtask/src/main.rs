@@ -1849,7 +1849,8 @@ fn usage() -> ExitCode {
          --disk <virtio|nvme|sata>         system: how the hxfs volume is attached (default virtio)\n  \
          --sound <virtio|hda>              system: the sound card (default virtio)\n  \
          --desktop                         system: only the Nook desktop\n  \
-         --part <settings|desktops|tray|notepad|files|browser|terminal|sound|power>\n                                           system: start Nook and check this part alone (may be repeated)\n  \
+         --part <settings|desktops|taskbar|tray|notepad|files|browser|terminal|sound|power>\n                                           system: start Nook and check this part alone (may be repeated)\n  \
+         --one-screen                     system: one virtio-gpu screen, as in `run` (x86_64)\n  \
          --ps2                             system: x86_64 with only the PS/2 keyboard and mouse, input steps alone\n  \
          --kvm                             x86_64: run under KVM with the host CPU (needed for VMX guests)\n  \
          --cpu <max|cortex-a53>            aarch64: cortex-a53 also means GICv2, like small boards\n  \
@@ -1986,6 +1987,7 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--kvm" => opts.kvm = true,
+            "--one-screen" => opts.single_screen = true,
             "--first-start" => opts.first_start = true,
             "--encrypted" => opts.encrypted = true,
             "--serial" => opts.serial_only = true,

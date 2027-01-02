@@ -48,6 +48,10 @@ builtin!(PREFERENCES, "preferences-system");
 builtin!(MOUSE, "input-mouse");
 builtin!(APPLICATIONS, "view-app-grid");
 builtin!(DESKTOPS, "view-desktops");
+builtin!(PAGER, "view-pager");
+builtin!(WINDOWS, "view-windows");
+builtin!(SEPARATOR, "panel-separator");
+builtin!(PIN, "panel-pin");
 builtin!(EFFECTS, "preferences-desktop-effects");
 pub const TERMINAL: Icon = Icon {
     name: Cow::Borrowed("nook-terminal"),
@@ -109,7 +113,11 @@ pub const PICTURES: Icon = Icon {
     svg: Cow::Borrowed(include_str!("../../apps/pictures/data/nook-pictures.svg")),
 };
 
-pub const BUILTIN: [&Icon; 70] = [
+pub const BUILTIN: [&Icon; 74] = [
+    &PAGER,
+    &WINDOWS,
+    &SEPARATOR,
+    &PIN,
     &LOGO,
     &NOOK,
     &CLOSE,

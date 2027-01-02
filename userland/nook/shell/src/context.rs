@@ -1,10 +1,12 @@
+use alloc::borrow::Cow;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use hxdisplay::{Connection, WindowError};
 use hxdraw::Rect;
 use hxproto::window::Event;
 use nook_ui::LayoutNumber;
-use nook_ui::app::{Anchor, AppWindow, Choice, MenuItem, PopupMenu};
+use nook_ui::app::{Anchor, AppWindow, Choice, Menu, MenuItem, PopupMenu};
 use nook_ui::icons::Icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +22,27 @@ pub enum Command {
     OpenInTerminal(usize),
     Rename(usize),
     Delete(usize),
+    Arrange,
+    OpenSelected,
+    DeleteSelected,
+    Panel(PanelCommand),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelCommand {
+    Launch,
+    Pin(usize),
+    PutOnDesktop,
+    Start(usize),
+    Shift { from: usize, to: usize },
+    Choose { item: usize, choice: usize },
+    Remove(usize),
+    Separate(usize),
+    AddItems,
+    Edit,
+    Leave,
+    Restart,
+    PowerOff,
 }
 
 pub enum Entry {
@@ -33,6 +56,14 @@ pub enum Entry {
         label: &'static str,
         command: Command,
         is_chosen: bool,
+    },
+    Place {
+        label: String,
+        command: Command,
+    },
+    Branch {
+        label: Cow<'static, str>,
+        entries: Vec<Entry>,
     },
     Separator,
 }
@@ -86,7 +117,20 @@ impl<'c> ContextMenu<'c> {
 
     pub fn show(&mut self, x: i32, y: i32, entries: &[Entry]) -> Result<(), WindowError> {
         self.commands.clear();
-        let items: Vec<MenuItem> = entries
+        let items = self.items(entries);
+        self.menu.show(Anchor::Point(x, y), self.bounds, &items)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.menu.is_open()
+    }
+
+    pub fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+
+    fn items(&mut self, entries: &[Entry]) -> Vec<MenuItem> {
+        entries
             .iter()
             .map(|entry| match entry {
                 Entry::Action {
@@ -108,10 +152,17 @@ impl<'c> ContextMenu<'c> {
                     self.commands.push(*command);
                     item
                 }
+                Entry::Place { label, command } => {
+                    self.commands.push(*command);
+                    MenuItem::action(label, self.commands.len() as u32 - 1)
+                }
+                Entry::Branch { label, entries } => {
+                    let menu = Menu::new(label);
+                    MenuItem::Submenu(self.items(entries).into_iter().fold(menu, Menu::item))
+                }
                 Entry::Separator => MenuItem::Separator,
             })
-            .collect();
-        self.menu.show(Anchor::Point(x, y), self.bounds, &items)
+            .collect()
     }
 
     pub fn hide(&mut self) -> Result<(), WindowError> {

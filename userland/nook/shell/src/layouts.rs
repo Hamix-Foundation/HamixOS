@@ -15,13 +15,25 @@ pub struct LayoutButton {
 }
 
 impl LayoutButton {
-    pub fn new(ui: &mut Ui, parent: NodeId) -> Self {
+    pub const fn new() -> Self {
         Self {
-            node: ui.add(parent, Spec::button("").class("tray").class("layout")),
+            node: NodeId::NONE,
             layouts: Vec::new(),
             shortcut: None,
             current: None,
         }
+    }
+
+    pub fn place(&mut self, ui: &mut Ui, parent: NodeId) -> NodeId {
+        self.node = ui.add(parent, Spec::button("").class("tray").class("layout"));
+        self.name(ui);
+        self.node
+    }
+
+    fn name(&self, ui: &mut Ui) {
+        let layout = self.current.unwrap_or_default().layout();
+        ui.set_text(self.node, layout.short);
+        ui.set_tooltip(self.node, Some(layout.name));
     }
 
     pub fn configure(&mut self, connection: &Connection) {
@@ -34,6 +46,7 @@ impl LayoutButton {
         if let Err(e) = connection.set_keyboard(&numbers, wire) {
             println!("nook: cannot set the layouts: {e:?}");
         }
+        println!("nook: {} layouts to switch between", layouts.len());
         self.layouts = layouts;
         self.shortcut = shortcut;
     }
@@ -45,10 +58,8 @@ impl LayoutButton {
             return;
         }
         self.current = current;
-        let layout = current.unwrap_or_default().layout();
-        ui.set_text(self.node, layout.short);
-        ui.set_tooltip(self.node, Some(layout.name));
-        println!("nook: layout {}", layout.id);
+        self.name(ui);
+        println!("nook: layout {}", current.unwrap_or_default().layout().id);
     }
 
     pub fn entries(&self) -> Vec<Entry> {

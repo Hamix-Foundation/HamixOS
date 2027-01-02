@@ -13,7 +13,7 @@ pub const ROOT: NodeId = NodeId {
 };
 
 impl NodeId {
-    pub(crate) const NONE: Self = Self {
+    pub const NONE: Self = Self {
         index: u32::MAX,
         generation: u32::MAX,
     };

@@ -29,6 +29,7 @@ pub struct Taskbar {
     tasks: Vec<Task>,
     buttons: Vec<NodeId>,
     moved: bool,
+    have_titles: bool,
 }
 
 pub fn icon_name(app: &[u8]) -> Option<&str> {
@@ -36,15 +37,29 @@ pub fn icon_name(app: &[u8]) -> Option<&str> {
 }
 
 impl Taskbar {
-    pub fn new(ui: &mut Ui, parent: NodeId) -> Self {
-        let strip = ui.add(parent, Spec::new("box").row().class("tasks").shrink());
-        ui.set_hidden(strip, true);
+    pub const fn new() -> Self {
         Self {
-            strip,
+            strip: NodeId::NONE,
             tasks: Vec::new(),
             buttons: Vec::new(),
             moved: false,
+            have_titles: true,
         }
+    }
+
+    pub fn place(&mut self, ui: &mut Ui, parent: NodeId, have_titles: bool) -> NodeId {
+        let strip = ui.add(parent, Spec::new("box").row().class("tasks").shrink());
+        ui.set_hidden(strip, true);
+        self.have_titles = have_titles;
+        self.strip = strip;
+        self.tasks.clear();
+        self.buttons.clear();
+        strip
+    }
+
+    pub fn window_of(&self, id: NodeId) -> Option<u32> {
+        let index = self.buttons.iter().position(|&button| button == id)?;
+        self.tasks.get(index).map(|task| task.surface)
     }
 
     pub fn refresh(&mut self, connection: &Connection, ui: &mut Ui, desktop: u8) -> Result<(), WindowError> {
@@ -59,7 +74,9 @@ impl Taskbar {
         if same_windows {
             for ((new, old), &button) in tasks.iter().zip(&self.tasks).zip(&self.buttons) {
                 if new.title != old.title {
-                    ui.set_text(button, &new.title);
+                    if self.have_titles {
+                        ui.set_text(button, &new.title);
+                    }
                     ui.set_tooltip(button, Some(&new.title));
                 }
             }
@@ -70,14 +87,11 @@ impl Taskbar {
                 .map(|t| {
                     let app = connection.identity(t.surface).unwrap_or_default();
                     let icon = load_icon(icon_name(&app));
-                    ui.add(
-                        self.strip,
-                        Spec::button(&t.title)
-                            .class("task")
-                            .icon(&icon)
-                            .tooltip(&t.title)
-                            .shrink(),
-                    )
+                    let button = match self.have_titles {
+                        true => Spec::button(&t.title).class("task"),
+                        false => Spec::button("").class("task").class("untitled"),
+                    };
+                    ui.add(self.strip, button.icon(&icon).tooltip(&t.title).shrink())
                 })
                 .collect();
             ui.set_hidden(self.strip, tasks.is_empty());

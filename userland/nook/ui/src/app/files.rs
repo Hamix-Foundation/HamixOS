@@ -11,11 +11,13 @@ use crate::desktop::{self, Entry};
 use crate::fonts::{Face, Fonts};
 use crate::icons;
 use crate::icons::Icon;
+use crate::places::Places;
 
 const VFS: &str = "/svc/vfs";
 const SYSTEM_CONFIG: &str = "/etc/nook.conf";
 const USER_CONFIG_DIRECTORY: &str = ".config";
 const USER_CONFIG: &str = "nook.conf";
+const ICON_PLACES: &str = "nook-icons";
 pub const THEMES: &str = "/usr/share/nook/themes";
 const SANS: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
 const SANS_BOLD: &str = "/usr/share/fonts/noto/NotoSans-Bold.ttf";
@@ -273,9 +275,29 @@ fn user_config_directory() -> Option<String> {
 }
 
 fn user_config() -> String {
+    read_user_file(USER_CONFIG)
+}
+
+fn read_user_file(name: &str) -> String {
     user_config_directory()
-        .and_then(|directory| read_file(&alloc::format!("{directory}/{USER_CONFIG}")))
+        .and_then(|directory| read_file(&alloc::format!("{directory}/{name}")))
         .unwrap_or_default()
+}
+
+fn write_user_file(name: &str, text: &str) -> Result<(), FileError> {
+    let directory = user_config_directory().ok_or(FileError::Open)?;
+    if !is_directory(&directory) {
+        make_dir(&directory)?;
+    }
+    write_file(&alloc::format!("{directory}/{name}"), text.as_bytes())
+}
+
+pub fn icon_places() -> Places {
+    Places::parse(&read_user_file(ICON_PLACES))
+}
+
+pub fn save_icon_places(places: &Places) -> Result<(), FileError> {
+    write_user_file(ICON_PLACES, &places.text())
 }
 
 pub fn read_config() -> String {
@@ -292,10 +314,6 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), FileError> {
 }
 
 pub fn save_settings(settings: &[(&str, String)]) -> Result<(), FileError> {
-    let directory = user_config_directory().ok_or(FileError::Open)?;
-    if !is_directory(&directory) {
-        make_dir(&directory)?;
-    }
     let current = user_config();
     let mut lines: Vec<String> = current
         .lines()
@@ -308,7 +326,7 @@ pub fn save_settings(settings: &[(&str, String)]) -> Result<(), FileError> {
     lines.extend(settings.iter().map(|(key, value)| alloc::format!("{key} = {value}")));
     let mut text = lines.join("\n");
     text.push('\n');
-    write_file(&alloc::format!("{directory}/{USER_CONFIG}"), text.as_bytes())
+    write_user_file(USER_CONFIG, &text)
 }
 
 struct FontFiles {
