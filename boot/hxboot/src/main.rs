@@ -31,7 +31,6 @@ use microhx_boot::PhysRange;
 use uefi::Error;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CONFIG_PATH: &str = "/boot/hxboot.cfg";
 const OPTIONS_MAX: usize = 512;
 const WARNING_US: usize = 5_000_000;
 
@@ -92,7 +91,13 @@ fn run() -> Result<Never, Error> {
     stage("reading the menu");
     let (config_path, fallback_path) = match wanted_path {
         Some(path) => (path, None),
-        None => slot::menus(&boot_volume),
+        None => {
+            let marker = boot_volume.exists(slot::MARKER).then(|| boot_volume.read(slot::MARKER));
+            let letter = marker
+                .as_ref()
+                .map(|read| read.as_ref().map_or(&[][..], |file| file.bytes()));
+            slot::menus(letter)
+        }
     };
     let menu_file = boot_volume.read(config_path);
     let menu = menu_file

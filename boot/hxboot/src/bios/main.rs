@@ -22,6 +22,8 @@ mod menu;
 mod platform;
 mod rm;
 mod screen;
+#[path = "../slot.rs"]
+mod slot;
 mod video;
 mod volumes;
 
@@ -33,7 +35,6 @@ use error::Error;
 use microhx_boot::PhysRange;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CONFIG_PATH: &str = "/boot/hxboot.cfg";
 const SPARE_REGIONS: usize = 8;
 
 enum Never {}
@@ -56,6 +57,12 @@ extern "C" fn hxboot_bios_main(drive: u32) -> ! {
     }
 }
 
+fn read_menu(fs: &fat::Fat, path: &str) -> Result<config::Config<'static>, Error> {
+    let file = fs.read(path)?;
+    let text = core::str::from_utf8(file.bytes()).map_err(|_| Error::Config(0, "not UTF-8"))?;
+    config::Config::parse(text)
+}
+
 fn run(drive: u8) -> Result<Never, Error> {
     let regions = memory::init()?;
     let disk = disk::Disk::open(drive)?;
@@ -67,9 +74,16 @@ fn run(drive: u8) -> Result<Never, Error> {
         fs.start,
         volumes::disks()
     );
-    let config_file = fs.read(CONFIG_PATH)?;
-    let text = core::str::from_utf8(config_file.bytes()).map_err(|_| Error::Config(0, "not UTF-8"))?;
-    let mut config = config::Config::parse(text)?;
+    let marker = fs.read(slot::MARKER).ok();
+    let (path, spare_path) = slot::menus(marker.as_ref().map(fat::Loaded::bytes));
+    let mut config = match (read_menu(&fs, path), spare_path) {
+        (Ok(config), _) => config,
+        (Err(e), None) => return Err(e),
+        (Err(e), Some(spare)) => {
+            println!("hxboot: {path}: {e}; trying {spare}");
+            read_menu(&fs, spare)?
+        }
+    };
     if config.autodetect {
         volumes::detect(&mut config, drive);
     }

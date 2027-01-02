@@ -1,16 +1,13 @@
-use crate::CONFIG_PATH;
-use crate::fs::Volume;
-
-const MARKER: &str = "/boot/active";
+const PLAIN_MENU: &str = "/boot/hxboot.cfg";
 const MENU_A: &str = "/boot/a/hxboot.cfg";
 const MENU_B: &str = "/boot/b/hxboot.cfg";
 
-pub fn menus(volume: &Volume) -> (&'static str, Option<&'static str>) {
-    if !volume.exists(MARKER) {
-        return (CONFIG_PATH, None);
-    }
-    match volume.read(MARKER) {
-        Ok(marker) if marker.bytes().first() == Some(&b'b') => (MENU_B, Some(MENU_A)),
-        _ => (MENU_A, Some(MENU_B)),
+pub const MARKER: &str = "/boot/active";
+
+pub fn menus(marker: Option<&[u8]>) -> (&'static str, Option<&'static str>) {
+    match marker.map(<[u8]>::first) {
+        None => (PLAIN_MENU, None),
+        Some(Some(b'b')) => (MENU_B, Some(MENU_A)),
+        Some(_) => (MENU_A, Some(MENU_B)),
     }
 }
