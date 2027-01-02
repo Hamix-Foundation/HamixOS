@@ -2464,11 +2464,19 @@ fn wayland_client(machine: &mut Machine) -> Result<(), String> {
     for key in typed.chain([String::from("ret")]) {
         machine.press(&key)?;
     }
-    machine.expect("hxwayland: listening on /var/run/user/1001/", STEP_BUDGET)?;
-    machine.expect("hxwayland: client 1 connected", STEP_BUDGET)?;
-    machine.expect("hxwayland: client 1 shows \"hello\" at 200x120", STEP_BUDGET)?;
+    const CONNECTED: &str = " connected";
+    let earlier = machine.log[..machine.seen]
+        .lines()
+        .filter(|line| line.starts_with("hxwayland: client ") && line.ends_with(CONNECTED))
+        .count();
+    if earlier == 0 {
+        machine.expect("hxwayland: listening on /var/run/user/1001/", STEP_BUDGET)?;
+    }
+    let client = format!("hxwayland: client {}", earlier + 1);
+    machine.expect(&format!("{client}{CONNECTED}"), STEP_BUDGET)?;
+    machine.expect(&format!("{client} shows \"hello\" at 200x120"), STEP_BUDGET)?;
     machine.snapshot("wayland-client")?;
-    machine.expect("hxwayland: client 1 broke the protocol", STEP_BUDGET)?;
+    machine.expect(&format!("{client} broke the protocol"), STEP_BUDGET)?;
     machine.expect("nook: 1 windows on the taskbar", STEP_BUDGET)
 }
 
